@@ -1,0 +1,1220 @@
+# -*- coding: utf-8 -*-
+"""Public, no-key NBA schedule, score, injury and market-line connectors."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from config import TEAMS, normalize_abbr, now_iso, SETTINGS, nba_season_str
+
+LOG = logging.getLogger("volcker.data")
+ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+ESPN_CORE = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba"
+ESPN_CORE_ALT = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba"
+STATS_NBA = "https://stats.nba.com/stats"
+NBA_SCOREBOARD = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
+ODDS_API = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
+
+# ============================================================================
+# Circuit Breaker y reintentos con backoff exponencial
+# ============================================================================
+class CircuitBreaker:
+    """Circuit breaker ligero para fuentes de datos externas."""
+    
+    def __init__(self, failure_threshold: int = 3, cooldown_sec: int = 120):
+        self.failure_threshold = failure_threshold
+        self.cooldown_sec = cooldown_sec
+        self.failures: Dict[str, int] = {}
+        self.open_until: Dict[str, float] = {}
+        self._lock = threading.Lock()
+    
+    def allow(self, source: str) -> bool:
+        with self._lock:
+            if source in self.open_until:
+                if time.monotonic() >= self.open_until[source]:
+                    self.failures[source] = 0
+                    del self.open_until[source]
+                    return True
+                return False
+            return True
+    
+    def record_success(self, source: str) -> None:
+        with self._lock:
+            self.failures[source] = 0
+            if source in self.open_until:
+                del self.open_until[source]
+    
+    def record_failure(self, source: str) -> None:
+        with self._lock:
+            n = self.failures.get(source, 0) + 1
+            self.failures[source] = n
+            if n >= self.failure_threshold:
+                self.open_until[source] = time.monotonic() + self.cooldown_sec
+                LOG.warning("Circuit breaker abierto para %s (%d fallos, cooldown %ds)", 
+                           source, n, self.cooldown_sec)
+
+
+_circuit_breaker = CircuitBreaker()
+
+
+def fetch_json_backoff(url: str, headers: Optional[Dict[str, str]] = None, 
+                       timeout: float = 8.0, max_attempts: int = 3,
+                       source: str = "unknown") -> Optional[Dict[str, Any]]:
+    """
+    Fetch JSON con reintentos exponenciales y circuit breaker.
+    
+    Args:
+        url: URL a consultar
+        headers: Headers HTTP opcionales
+        timeout: Timeout por intento en segundos
+        max_attempts: Máximo número de intentos
+        source: Identificador de la fuente para circuit breaker
+    
+    Returns:
+        Dict con respuesta JSON o None si falla
+    """
+    if not _circuit_breaker.allow(source):
+        LOG.debug("Circuit breaker bloquea %s", source)
+        return None
+    
+    default_headers = {
+        "User-Agent": "MAVERICKS/2.0 (local analytics dashboard)",
+        "Accept": "application/json",
+    }
+    if headers:
+        default_headers.update(headers)
+    
+    for attempt in range(max_attempts):
+        try:
+            request = Request(url, headers=default_headers)
+            with urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"HTTP {response.status} al consultar {url}")
+                data = json.loads(response.read().decode("utf-8"))
+                _circuit_breaker.record_success(source)
+                return data
+        except Exception as exc:
+            if attempt < max_attempts - 1:
+                backoff = 0.4 * (2 ** attempt)  # 0.4s, 0.8s, 1.6s...
+                LOG.debug("Reintento %d/%d para %s tras %.1fs: %s", 
+                         attempt + 1, max_attempts, source, backoff, exc)
+                time.sleep(backoff)
+            else:
+                _circuit_breaker.record_failure(source)
+                LOG.warning("Falló %s tras %d intentos: %s", source, max_attempts, exc)
+    
+    return None
+
+
+def _fetch_json(url: str, timeout: float = 6.0) -> Any:
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "MAVERICKS/2.0 (local analytics dashboard)",
+            "Accept": "application/json",
+        },
+    )
+    with urlopen(request, timeout=timeout) as response:
+        if response.status != 200:
+            raise RuntimeError(f"HTTP {response.status} al consultar {url}")
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _as_int(value: Any) -> Optional[int]:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _iso_local_time(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone()
+        return parsed.strftime("%H:%M")
+    except ValueError:
+        return None
+
+
+def _state(status: Dict[str, Any]) -> str:
+    state = str(status.get("state") or "").lower()
+    name = str(status.get("name") or "").lower()
+    if state == "post" or "final" in name:
+        return "Final"
+    if state == "in" or "progress" in name or "halftime" in name:
+        return "In Progress"
+    return "Scheduled"
+
+
+def _team_abbr(team: Dict[str, Any]) -> str:
+    abbr = team.get("abbreviation") or team.get("shortDisplayName") or ""
+    result = normalize_abbr(str(abbr))
+    aliases = {"WSH": "WAS", "PHO": "PHX", "GS": "GSW", "NO": "NOP"}
+    return aliases.get(result, result)
+
+
+def _parse_espn_odds(event: Dict[str, Any], home_abbr: str, away_abbr: str) -> List[Dict[str, Any]]:
+    competition = (event.get("competitions") or [{}])[0]
+    offers = competition.get("odds") or event.get("odds") or []
+    if isinstance(offers, dict):
+        offers = [offers]
+    odds_value = competition.get("odds")
+    if not offers and isinstance(odds_value, dict) and odds_value.get("$ref"):
+        try:
+            offers = [_fetch_json(odds_value["$ref"])]
+        except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+            LOG.debug("No se pudo consultar la cuota ESPN del evento: %s", exc)
+    if not isinstance(offers, list):
+        return []
+    parsed: List[Dict[str, Any]] = []
+    for offer in offers:
+        if not isinstance(offer, dict):
+            continue
+        provider = offer.get("provider") or {}
+        book = provider.get("name") or offer.get("providerName") or "ESPN"
+        spread = offer.get("spread")
+        total = offer.get("overUnder")
+        point_spread = offer.get("pointSpread") or {}
+        ml_block = offer.get("moneyline") or {}
+        total_block = offer.get("total") or {}
+
+        home_odds = offer.get("homeTeamOdds") or {}
+        away_odds = offer.get("awayTeamOdds") or {}
+        home_ml = (
+            ((ml_block.get("home") or {}).get("close") or {}).get("odds")
+            or home_odds.get("moneyLine")
+        )
+        away_ml = (
+            ((ml_block.get("away") or {}).get("close") or {}).get("odds")
+            or away_odds.get("moneyLine")
+        )
+        home_spread_block = (point_spread.get("home") or {}).get("close") or {}
+        away_spread_block = (point_spread.get("away") or {}).get("close") or {}
+        home_spread = _number(home_spread_block.get("line"))
+        away_spread = _number(away_spread_block.get("line"))
+        if home_spread is None:
+            home_spread = _number(spread)
+        if away_spread is None:
+            away_spread = -home_spread if home_spread is not None else None
+
+        over_block = (total_block.get("over") or {}).get("close") or {}
+        under_block = (total_block.get("under") or {}).get("close") or {}
+        if total is None:
+            total = _number(over_block.get("line"))
+        if total is None:
+            total = _number(under_block.get("line"))
+        over_odds = over_block.get("odds") or offer.get("overOdds")
+        under_odds = under_block.get("odds") or offer.get("underOdds")
+        for key, selection, line, odds in (
+            ("ml", "home", None, home_ml),
+            ("ml", "away", None, away_ml),
+            ("spread", "home", home_spread,
+             home_spread_block.get("odds") or home_odds.get("spreadOdds")),
+            ("spread", "away", away_spread,
+             away_spread_block.get("odds") or away_odds.get("spreadOdds")),
+            ("total", "over", float(total) if total is not None else None, over_odds),
+            ("total", "under", float(total) if total is not None else None, under_odds),
+        ):
+            if line is None and odds is None:
+                continue
+            decimal = _american_to_decimal(odds)
+            parsed.append({
+                "market": key, "selection": selection, "line": line,
+                "odds": decimal, "odds_input": str(odds or ""),
+                "source": "espn", "bookmaker": str(book),
+            })
+    return parsed
+
+
+def _number(value: Any) -> Optional[float]:
+    try:
+        if value is None or value == "":
+            return None
+        return float(str(value).replace("+", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _american_to_decimal(value: Any) -> Optional[float]:
+    number = _number(value)
+    if number is None or number == 0:
+        return None
+    if abs(number) < 100:
+        return number if number > 1 else None
+    return 1 + (number / 100 if number > 0 else 100 / abs(number))
+
+
+def _parse_espn_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    competition = (event.get("competitions") or [{}])[0]
+    competitors = competition.get("competitors") or []
+    by_home = {str(c.get("homeAway")): c for c in competitors}
+    home = by_home.get("home", {})
+    away = by_home.get("away", {})
+    home_team = home.get("team") or {}
+    away_team = away.get("team") or {}
+    home_abbr = _team_abbr(home_team)
+    away_abbr = _team_abbr(away_team)
+    status_obj = ((event.get("status") or {}).get("type") or {})
+    status = _state(status_obj)
+    period = _as_int((event.get("status") or {}).get("period"))
+    clock = (event.get("status") or {}).get("displayClock")
+    event_id = str(event.get("id") or "")
+    plays: List[Dict[str, Any]] = []
+    summary = str(status_obj.get("shortDetail") or status_obj.get("detail") or status)
+    game = {
+        "game_id": event_id,
+        "source_game_id": event_id,
+        "game_date": scheduled_date,
+        "start_time": _iso_local_time(event.get("date")),
+        "season": str((event.get("season") or {}).get("year") or ""),
+        "home_abbr": home_abbr,
+        "away_abbr": away_abbr,
+        "home_team_id": home_team.get("id"),
+        "away_team_id": away_team.get("id"),
+        "status": status,
+        "status_detail": str(status_obj.get("shortDetail") or summary),
+        "home_score": _as_int(home.get("score")),
+        "away_score": _as_int(away.get("score")),
+        "period": period,
+        "clock": str(clock) if clock is not None else None,
+        "venue": (competition.get("venue") or {}).get("fullName"),
+        "live_summary": summary,
+        "live_plays": plays,
+        "source": "espn",
+    }
+    return game, _parse_espn_odds(event, home_abbr, away_abbr)
+
+
+def _parse_oddsapi_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Parse event from The Odds API format."""
+    home_team = event.get("home_team") or ""
+    away_team = event.get("away_team") or ""
+    home_abbr = _normalize_oddsapi_team(home_team)
+    away_abbr = _normalize_oddsapi_team(away_team)
+    commence_time = event.get("commence_time")
+    event_id = f"oddsapi_{event.get('id')}"
+    
+    # Build game dict
+    game = {
+        "game_id": event_id,
+        "source_game_id": str(event.get("id") or ""),
+        "game_date": scheduled_date,
+        "start_time": _iso_local_time(commence_time),
+        "season": nba_season_str(date.fromisoformat(scheduled_date)),
+        "home_abbr": home_abbr,
+        "away_abbr": away_abbr,
+        "home_team_id": None,
+        "away_team_id": None,
+        "status": "Scheduled",
+        "status_detail": "",
+        "home_score": None,
+        "away_score": None,
+        "period": None,
+        "clock": None,
+        "venue": None,
+        "live_summary": "",
+        "live_plays": [],
+        "source": "oddsapi",
+    }
+    
+    # Parse bookmakers
+    parsed: List[Dict[str, Any]] = []
+    for bookmaker in event.get("bookmakers", []):
+        book = bookmaker.get("title") or "Unknown"
+        for market in bookmaker.get("markets", []):
+            key = market.get("key")
+            outcomes = market.get("outcomes", [])
+            if key == "h2h":
+                for outcome in outcomes:
+                    name = outcome.get("name") or ""
+                    selection = "home" if name == home_team else "away" if name == away_team else None
+                    if selection:
+                        decimal = _american_to_decimal(outcome.get("price"))
+                        parsed.append({
+                            "market": "ml", "selection": selection, "line": None,
+                            "odds": decimal, "odds_input": str(outcome.get("price") or ""),
+                            "source": "oddsapi", "bookmaker": book,
+                        })
+            elif key == "spreads":
+                for outcome in outcomes:
+                    name = outcome.get("name") or ""
+                    selection = "home" if name == home_team else "away" if name == away_team else None
+                    if selection:
+                        line = _number(outcome.get("point"))
+                        decimal = _american_to_decimal(outcome.get("price"))
+                        parsed.append({
+                            "market": "spread", "selection": selection, "line": line,
+                            "odds": decimal, "odds_input": str(outcome.get("price") or ""),
+                            "source": "oddsapi", "bookmaker": book,
+                        })
+            elif key == "totals":
+                for outcome in outcomes:
+                    name = outcome.get("name") or ""
+                    selection = "over" if name == "Over" else "under" if name == "Under" else None
+                    if selection:
+                        line = _number(outcome.get("point"))
+                        decimal = _american_to_decimal(outcome.get("price"))
+                        parsed.append({
+                            "market": "total", "selection": selection, "line": line,
+                            "odds": decimal, "odds_input": str(outcome.get("price") or ""),
+                            "source": "oddsapi", "bookmaker": book,
+                        })
+    return game, parsed
+
+
+def _normalize_oddsapi_team(name: str) -> str:
+    """Normalize team names from The Odds API to our abbreviations."""
+    name_map = {
+        "Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN",
+        "Charlotte Hornets": "CHA", "Chicago Bulls": "CHI", "Cleveland Cavaliers": "CLE",
+        "Dallas Mavericks": "DAL", "Denver Nuggets": "DEN", "Detroit Pistons": "DET",
+        "Golden State Warriors": "GSW", "Houston Rockets": "HOU", "Indiana Pacers": "IND",
+        "LA Clippers": "LAC", "Los Angeles Clippers": "LAC", "Los Angeles Lakers": "LAL",
+        "Memphis Grizzlies": "MEM", "Miami Heat": "MIA", "Milwaukee Bucks": "MIL",
+        "Minnesota Timberwolves": "MIN", "New Orleans Pelicans": "NOP",
+        "New York Knicks": "NYK", "Oklahoma City Thunder": "OKC", "Orlando Magic": "ORL",
+        "Philadelphia 76ers": "PHI", "Phoenix Suns": "PHX", "Portland Trail Blazers": "POR",
+        "Sacramento Kings": "SAC", "San Antonio Spurs": "SAS", "Toronto Raptors": "TOR",
+        "Utah Jazz": "UTA", "Washington Wizards": "WAS",
+    }
+    return name_map.get(name, normalize_abbr(name))
+
+
+def _parse_nba_scoreboard(payload: Dict[str, Any], scheduled_date: str) -> List[Dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    scoreboard = payload.get("scoreboard") or {}
+    if not isinstance(scoreboard, dict):
+        return []
+    output: List[Dict[str, Any]] = []
+    for event in scoreboard.get("games") or []:
+        if not isinstance(event, dict):
+            continue
+        home = event.get("homeTeam") or {}
+        away = event.get("awayTeam") or {}
+        if not isinstance(home, dict):
+            home = {}
+        if not isinstance(away, dict):
+            away = {}
+        game_status = _as_int(event.get("gameStatus"))
+        status = "Scheduled" if game_status == 1 else "In Progress" if game_status == 2 else "Final"
+        output.append({
+            "game_id": str(event.get("gameId") or ""),
+            "source_game_id": str(event.get("gameId") or ""),
+            "game_date": scheduled_date,
+            "start_time": _iso_local_time(event.get("gameTimeUTC")),
+            "season": str(event.get("seasonYear") or ""),
+            "home_abbr": _team_abbr(home),
+            "away_abbr": _team_abbr(away),
+            "home_team_id": home.get("teamId"),
+            "away_team_id": away.get("teamId"),
+            "status": status,
+            "status_detail": str(event.get("gameStatusText") or status),
+            "home_score": _as_int(home.get("score")),
+            "away_score": _as_int(away.get("score")),
+            "period": _as_int(event.get("period")),
+            "clock": event.get("gameClock"),
+            "venue": event.get("arenaName"),
+            "source": "nba-cdn",
+        })
+    return output
+
+
+def _period_clock(game: Dict[str, Any]) -> Tuple[int, int]:
+    period = int(game.get("period") or 0)
+    clock = str(game.get("clock") or "")
+    try:
+        if clock.startswith("PT") and "M" in clock:
+            minute_text, rest = clock[2:].split("M", 1)
+            second_text = rest.rstrip("S")
+            seconds_left = int(float(minute_text) * 60 + float(second_text))
+        else:
+            minute, second = clock.split(":")[-2:]
+            seconds_left = int(minute) * 60 + int(float(second))
+    except (ValueError, TypeError):
+        seconds_left = 99_999
+    return period, -seconds_left
+
+
+def _merge_live(old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> Dict[str, Any]:
+    if not old:
+        return new
+    old_status = str(old.get("status") or "").lower()
+    new_status = str(new.get("status") or "").lower()
+    rank = {"scheduled": 0, "pre": 0, "in progress": 1, "final": 2}
+    if rank.get(new_status, 0) < rank.get(old_status, 0):
+        return {**new, **old, "source": old.get("source")}
+    if old_status == "in progress" and new_status == "in progress":
+        if _period_clock(new) < _period_clock(old):
+            merged = dict(new)
+            for key in ("period", "clock", "home_score", "away_score", "status_detail",
+                        "live_summary", "live_plays", "period_scores"):
+                if old.get(key) is not None:
+                    merged[key] = old[key]
+            merged["source"] = old.get("source") or new.get("source")
+            return merged
+    return new
+
+
+class DataConnector:
+    """Fetches public ESPN/NBA data and writes normalized snapshots to SQLite."""
+
+    def __init__(self, db: Any):
+        self.db = db
+        self._lock = threading.Lock()
+        self._last_request = 0.0
+        self.last_sync: Optional[str] = None
+        self.last_error: Optional[str] = None
+        self.last_sources: List[str] = []
+        # Cache simple en memoria con TTL
+        self._cache: Dict[str, Tuple[Any, float]] = {}
+        self._cache_ttl: Dict[str, int] = {
+            "schedule_far": 20 * 60,      # 20 min para juegos lejanos
+            "schedule_near": 3 * 60,      # 3 min dentro de la última hora
+            "live_scores": 6,             # 6 seg para live (marcadores casi en vivo)
+            "injuries": 10 * 60,          # 10 min para lesiones
+            "odds": 5 * 60,               # 5 min para cuotas
+        }
+
+    def _get_cache(self, key: str) -> Optional[Any]:
+        if key in self._cache:
+            value, expires = self._cache[key]
+            if time.monotonic() < expires:
+                return value
+            else:
+                del self._cache[key]
+        return None
+
+    def _set_cache(self, key: str, value: Any, ttl_key: str = "schedule_far") -> None:
+        ttl = self._cache_ttl.get(ttl_key, 60)
+        self._cache[key] = (value, time.monotonic() + ttl)
+
+    def _paced_json(self, url: str, source: str = "espn", ttl_key: str = "schedule_far") -> Any:
+        # Verificar cache
+        cached = self._get_cache(url)
+        if cached is not None:
+            LOG.debug("Cache hit para %s", source)
+            return cached
+        
+        with self._lock:
+            delay = 0.35 - (time.monotonic() - self._last_request)
+            if delay > 0:
+                time.sleep(delay)
+            self._last_request = time.monotonic()
+
+        # cdn.nba.com exige/agradece Referer de nba.com (no afecta a stats.nba.com).
+        req_headers = {"Referer": "https://www.nba.com/"} if "cdn.nba.com" in url else None
+        data = fetch_json_backoff(url, headers=req_headers, source=source)
+        if data is not None:
+            self._set_cache(url, data, ttl_key)
+        return data
+
+    def _espn_date(self, day: str) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+        url = f"{ESPN}/scoreboard?{urlencode({'dates': day.replace('-', '')})}"
+        # TTL dinámico: hoy = live_scores (15 s) para marcadores en vivo casi
+        # en tiempo real; mañana = 60 s; lejano = 20 min.
+        from datetime import date
+        today = date.today().isoformat()
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        if day == today:
+            ttl_key = "live_scores"
+        elif day == tomorrow:
+            ttl_key = "schedule_near"
+        else:
+            ttl_key = "schedule_far"
+        payload = self._paced_json(url, source="espn", ttl_key=ttl_key)
+        if not isinstance(payload, dict):
+            return []
+        return [
+            _parse_espn_event(event, day)
+            for event in payload.get("events", [])
+            if isinstance(event, dict)
+        ]
+
+    def _oddsapi_date(self, day: str) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+        """Fetch odds from The Odds API for a specific date."""
+        odds_key = SETTINGS.odds_key
+        if not odds_key:
+            return []
+        params = {
+            "apiKey": odds_key,
+            "regions": SETTINGS.get("odds_regions", "us"),
+            "markets": "h2h,spreads,totals",
+            "dateFormat": "iso",
+            "oddsFormat": "american",
+        }
+        # The Odds API doesn't support date filtering directly, so we fetch all and filter
+        try:
+            payload = self._paced_json(f"{ODDS_API}?{urlencode(params)}")
+        except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+            LOG.debug("Odds API error: %s", exc)
+            return []
+        if not isinstance(payload, list):
+            return []
+        results = []
+        for event in payload:
+            if not isinstance(event, dict):
+                continue
+            commence = event.get("commence_time") or ""
+            if not commence.startswith(day):
+                continue
+            try:
+                game, lines = _parse_oddsapi_event(event, day)
+                if game.get("home_abbr") and game.get("away_abbr"):
+                    results.append((game, lines))
+            except Exception as exc:
+                LOG.debug("Error parsing Odds API event: %s", exc)
+        return results
+
+    # ------------------------------------------------------------------
+    # Fuentes gratuitas adicionales (stats.nba.com, ESPN core) con as-of
+    # ------------------------------------------------------------------
+    def _disk_cache_path(self, key: str) -> str:
+        import hashlib
+        cache_dir = os.path.join(os.path.dirname(str(self.db.path)), ".cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        h = hashlib.md5(key.encode("utf-8")).hexdigest()
+        return os.path.join(cache_dir, h + ".json")
+
+    def _disk_cache_get(self, key: str, ttl_sec: int) -> Optional[Any]:
+        path = self._disk_cache_path(key)
+        try:
+            if os.path.exists(path) and (time.time() - os.path.getmtime(path)) < ttl_sec:
+                with open(path, "r", encoding="utf-8") as fh:
+                    return json.load(fh)
+        except Exception:
+            pass
+        return None
+
+    def _disk_cache_set(self, key: str, data: Any) -> None:
+        try:
+            with open(self._disk_cache_path(key), "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+        except Exception:
+            pass
+
+    def _statsnba_get(self, endpoint: str, params: Dict[str, Any],
+                      ttl_sec: int = 6 * 3600) -> Optional[Dict[str, Any]]:
+        """GET a stats.nba.com con pausa aleatoria 2-4s, timeout amplio y caché.
+        No cachea respuestas con resultSet vacío."""
+        import random
+        key = "statsnba:" + endpoint + ":" + urlencode(sorted(params.items()))
+        cached = self._disk_cache_get(key, ttl_sec)
+        if cached is not None:
+            return cached
+        if not _circuit_breaker.allow("stats_nba"):
+            return None
+        time.sleep(random.uniform(2.0, 4.0))  # pausa aleatoria obligatoria
+        url = "%s/%s?%s" % (STATS_NBA, endpoint, urlencode(params))
+        data = fetch_json_backoff(
+            url,
+            headers={
+                "Referer": "https://www.nba.com/",
+                "Origin": "https://www.nba.com",
+                "Accept": "application/json, text/plain, */*",
+            },
+            timeout=20.0,
+            max_attempts=2,
+            source="stats_nba",
+        )
+        if not isinstance(data, dict):
+            return None
+        # Evitar cachear/propagar resultSet vacío.
+        rs = data.get("resultSets") or data.get("resultSet")
+        if isinstance(rs, list):
+            if len(rs) == 0 or all((not r.get("rowSet")) for r in rs if isinstance(r, dict)):
+                LOG.debug("stats.nba.com resultSet vacío para %s; no se cachea", endpoint)
+                return None
+        elif rs is not None and not rs:
+            return None
+        self._disk_cache_set(key, data)
+        return data
+
+    def fetch_team_gamelogs(self, team_id: str, season: str) -> List[Dict[str, Any]]:
+        """teamgamelogs de stats.nba.com (free). Devuelve lista de juegos (as-of)."""
+        data = self._statsnba_get(
+            "teamgamelogs",
+            {
+                "TeamID": team_id,
+                "Season": season,
+                "SeasonType": "Regular Season",
+                "PerMode": "Totals",
+            },
+        )
+        if not data:
+            return []
+        out: List[Dict[str, Any]] = []
+        for rs in (data.get("resultSets") or []):
+            headers = rs.get("headers") or []
+            for row in (rs.get("rowSet") or []):
+                rec = {headers[i]: row[i] for i in range(min(len(headers), len(row)))}
+                out.append(rec)
+        return out
+
+    def espn_core_odds(self, limit: int = 300) -> List[Dict[str, Any]]:
+        """Historial/movimiento de cuotas desde ESPN core (free). Alterna host ante 403."""
+        cached = self._disk_cache_get("espn_core_odds", 10 * 60)
+        if cached is not None:
+            return cached
+        events: List[Dict[str, Any]] = []
+        for host in (ESPN_CORE, ESPN_CORE_ALT):
+            url = "%s/events?limit=%d" % (host, max(1, min(int(limit), 300)))
+            data = fetch_json_backoff(url, timeout=12.0, max_attempts=2, source="espn_core")
+            if isinstance(data, dict):
+                items = data.get("items") or data.get("events") or []
+                if items:
+                    events = items
+                    break
+            # 403 u host caído: probar el alterno.
+        if events:
+            self._disk_cache_set("espn_core_odds", events)
+        return events
+
+    def refresh_scores(self, start_date: Optional[str] = None, days: int = 7) -> Dict[str, Any]:
+        start = date.fromisoformat(start_date) if start_date else date.today()
+        days = max(1, min(int(days), 14))
+        games: Dict[str, Dict[str, Any]] = {}
+        lines: List[Tuple[str, Dict[str, Any]]] = []
+        errors: List[str] = []
+        sources: List[str] = []
+        
+        def fetch_day(current: str) -> Tuple[List[Tuple[Dict, List]], List[Tuple[Dict, List]], Optional[Dict]]:
+            """Fetch all sources for a single day in parallel."""
+            espn_result = []
+            oddsapi_result = []
+            nba_cdn_result = None
+            
+            # ESPN
+            try:
+                espn_result = self._espn_date(current)
+            except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                errors.append(f"ESPN {current}: {type(exc).__name__}: {exc}")
+            
+            # OddsAPI
+            try:
+                oddsapi_result = self._oddsapi_date(current)
+            except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                errors.append(f"OddsAPI {current}: {type(exc).__name__}: {exc}")
+            
+            # NBA CDN (solo para hoy)
+            today = date.today().isoformat()
+            if current == today:
+                try:
+                    payload = self._paced_json(NBA_SCOREBOARD, source="nba_cdn", ttl_key="live_scores")
+                    nba_cdn_result = _parse_nba_scoreboard(payload, today)
+                except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                    LOG.debug("NBA CDN fallback no disponible para %s: %s", current, exc)
+            
+            return espn_result, oddsapi_result, nba_cdn_result
+        
+        # Procesar días en paralelo (máx 4 workers)
+        day_results = {}
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            future_to_day = {
+                executor.submit(fetch_day, (start + timedelta(days=offset)).isoformat()): offset
+                for offset in range(days)
+            }
+            for future in as_completed(future_to_day):
+                offset = future_to_day[future]
+                try:
+                    day_results[offset] = future.result()
+                except Exception as exc:
+                    errors.append(f"Day {offset}: {type(exc).__name__}: {exc}")
+        
+        # Procesar resultados por día
+        for offset in range(days):
+            current = (start + timedelta(days=offset)).isoformat()
+            espn_parsed, oddsapi_parsed, nba_cdn_parsed = day_results.get(offset, ([], [], None))
+            
+            # ESPN
+            if espn_parsed:
+                sources.append("ESPN")
+                for game, game_lines in espn_parsed:
+                    if game["game_id"] and game["home_abbr"] and game["away_abbr"]:
+                        old = self.db.get_game(game["game_id"])
+                        games[game["game_id"]] = _merge_live(old, game)
+                        lines.extend((game["game_id"], line) for line in game_lines)
+            
+            # OddsAPI
+            if oddsapi_parsed:
+                sources.append("OddsAPI")
+                for game, game_lines in oddsapi_parsed:
+                    game_id = game.get("game_id") or f"oddsapi_{game['home_abbr']}{game['away_abbr']}{current}"
+                    if game_id and game["home_abbr"] and game["away_abbr"]:
+                        old = self.db.get_game(game_id)
+                        merged = _merge_live(old, game)
+                        games[merged["game_id"]] = merged
+                        lines.extend((merged["game_id"], line) for line in game_lines)
+            
+            # NBA CDN (solo hoy)
+            if nba_cdn_parsed:
+                sources.append("NBA CDN")
+                for fallback in nba_cdn_parsed:
+                    if not fallback.get("game_id") or not fallback.get("home_abbr"):
+                        continue
+                    matching = next((
+                        candidate for candidate in games.values()
+                        if candidate.get("game_date") == current
+                        and candidate.get("home_abbr") == fallback.get("home_abbr")
+                        and candidate.get("away_abbr") == fallback.get("away_abbr")
+                    ), None)
+                    if matching:
+                        fallback["game_id"] = matching["game_id"]
+                    old = games.get(fallback["game_id"]) or self.db.get_game(fallback["game_id"])
+                    merged = _merge_live(old, fallback)
+                    games[merged["game_id"]] = merged
+        
+        # Paralelizar refresh de injuries, lineups, team_stats
+        if games:
+            self.db.upsert_games(games.values())
+            for game_id, line in lines:
+                self.db.save_market_line(
+                    game_id, line["market"], line["selection"], line.get("line"),
+                    line.get("odds"), line.get("odds_input"), source=line["source"],
+                    respect_manual=True, respect_frozen=True, bookmaker=line.get("bookmaker"),
+                )
+            # Freeze lines for games that are about to start (next 2 hours)
+            self._freeze_upcoming_games(games.values())
+            
+            # Descargas paralelas de datos complementarios
+            game_list = list(games.values())
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                futures = [
+                    executor.submit(self._refresh_injuries, game_list),
+                    executor.submit(self._refresh_lineups, game_list),
+                    executor.submit(self._refresh_team_stats, game_list),
+                ]
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except Exception as exc:
+                        LOG.warning("Error en refresh paralelo: %s", exc)
+            
+            self.last_sync = now_iso()
+            self.last_sources = sorted(set(sources))
+            self.last_error = "; ".join(errors) if errors else None
+            self.db.set_meta("last_live_sync", self.last_sync)
+            self.db.set_meta("last_live_sources", self.last_sources)
+            self.db.set_meta("last_live_error", self.last_error)
+        elif errors:
+            self.last_error = "; ".join(errors)
+        return {
+            "games": len(games), "sources": self.last_sources,
+            "last_sync": self.last_sync, "error": self.last_error,
+        }
+
+    def _freeze_upcoming_games(self, games: Iterable[Dict[str, Any]]) -> None:
+        """Freeze market lines for games starting within the next 2 hours."""
+        now = datetime.now()
+        freeze_window = timedelta(hours=2)
+        for game in games:
+            if str(game.get("status") or "").lower() in ("in progress", "final", "post"):
+                continue
+            start_time = game.get("start_time")
+            game_date = game.get("game_date")
+            if not start_time or not game_date:
+                continue
+            try:
+                start_dt = datetime.fromisoformat(f"{game_date}T{start_time}")
+                time_until_start = (start_dt - now).total_seconds() / 3600
+                if 0 <= time_until_start <= 2.0:
+                    self.db.freeze_market_lines(game["game_id"])
+                    LOG.info("Líneas congeladas para %s (%s @ %s) - falta <2h",
+                             game["game_id"], game.get("away_abbr"), game.get("home_abbr"))
+            except (ValueError, TypeError):
+                pass
+
+    def _refresh_injuries(self, games: Iterable[Dict[str, Any]]) -> None:
+        try:
+            payload = self._paced_json(f"{ESPN}/injuries")
+        except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+            LOG.warning("No se pudieron actualizar las bajas ESPN: %s", exc)
+            return
+        records = _parse_injuries(payload)
+        if not records:
+            return
+        by_team: Dict[str, List[Dict[str, Any]]] = {}
+        for item in records:
+            by_team.setdefault(item["team_abbr"], []).append(item)
+        for game in games:
+            if game.get("game_date") not in (date.today().isoformat(),
+                                             (date.today() + timedelta(days=1)).isoformat()):
+                continue
+            selected = (
+                by_team.get(game["home_abbr"], []) + by_team.get(game["away_abbr"], [])
+            )
+            if selected:
+                self.db.save_injury_snapshot(
+                    [dict(item, game_id=game["game_id"]) for item in selected],
+                    game_id=game["game_id"], source="espn",
+                )
+
+    def _refresh_lineups(self, games: Iterable[Dict[str, Any]]) -> None:
+        for game in games:
+            if str(game.get("game_date") or "") not in (
+                date.today().isoformat(),
+                (date.today() + timedelta(days=1)).isoformat(),
+            ):
+                continue
+            lineups: Dict[str, Any] = {"confirmed": False, "home": [], "away": [], "source": "espn"}
+            confirmed = False
+            if str(game.get("game_id") or "").isdigit():
+                try:
+                    summary = self._paced_json(
+                        f"{ESPN}/summary?event={game['game_id']}"
+                    )
+                    for team_key in ("home", "away"):
+                        abbr = game[f"{team_key}_abbr"]
+                        team_players = _parse_confirmed_lineup(summary, abbr)
+                        lineups[team_key] = team_players
+                        if team_players:
+                            confirmed = True
+                except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                    LOG.debug("No se pudo consultar alineación confirmada: %s", exc)
+            for team_key in ("home", "away"):
+                abbr = game[f"{team_key}_abbr"]
+                if lineups[team_key]:
+                    continue
+                team = TEAMS.get(abbr) or {}
+                espn_id = team.get("espn_id")
+                if not espn_id:
+                    continue
+                try:
+                    roster = self._paced_json(f"{ESPN}/teams/{espn_id}/roster")
+                    lineups[team_key] = _parse_roster_preview(roster)
+                except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                    LOG.debug("No se pudo consultar plantilla de %s: %s", abbr, exc)
+            lineups["confirmed"] = confirmed
+            lineups["updated_at"] = now_iso()
+            self.db.save_game_lineups(str(game["game_id"]), lineups)
+
+    def _refresh_team_stats(self, games: Iterable[Dict[str, Any]]) -> None:
+        teams = {abbr for game in games for abbr in
+                 (game.get("home_abbr"), game.get("away_abbr")) if abbr}
+        today = date.today().isoformat()
+        for abbr in sorted(teams):
+            cached = self.db.get_team_stats(abbr, today)
+            if cached and cached.get("as_of_date") == today and cached.get("source") == "espn-public":
+                continue
+            team = TEAMS.get(abbr) or {}
+            espn_id = team.get("espn_id")
+            if not espn_id:
+                continue
+            try:
+                payload = self._paced_json(f"{ESPN}/teams/{espn_id}/statistics")
+                row = _parse_espn_team_stats(payload, abbr)
+                if row:
+                    self.db.save_team_stats([row])
+            except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                LOG.warning("No se pudieron actualizar estadísticas de %s: %s", abbr, exc)
+
+
+def _parse_injuries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    cutoff = date.today() - timedelta(days=7)
+    raw = payload.get("injuries") or payload.get("teams") or []
+    if isinstance(raw, dict):
+        raw = list(raw.values())
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        team = item.get("team") or {}
+        team_name = str(item.get("displayName") or item.get("name") or "").lower()
+        if not team.get("abbreviation") and team_name:
+            for abbreviation, metadata in TEAMS.items():
+                if str(metadata.get("name") or "").lower() == team_name:
+                    team = {"abbreviation": abbreviation}
+                    break
+        injuries = item.get("injuries") or item.get("athletes") or [item]
+        for report in injuries:
+            if not isinstance(report, dict):
+                continue
+            athlete = report.get("athlete") or report.get("player") or {}
+            name = athlete.get("displayName") or athlete.get("fullName") or report.get("name")
+            status_obj = report.get("status") or report.get("type") or {}
+            status = (
+                status_obj.get("name") or status_obj.get("description")
+                if isinstance(status_obj, dict) else str(status_obj)
+            )
+            status_lower = str(status or "").lower()
+            if not name or not any(token in status_lower for token in
+                                   ("out", "doubt", "question", "day-to-day")):
+                continue
+            # Impact por defecto segun estado (ESPN no aporta estadisticas del jugador)
+            _default_impact = {
+                "out": 3.0, "suspended": 3.0, "injured reserve": 3.0,
+                "doubtful": 2.0, "questionable": 1.0, "day-to-day": 0.5,
+            }.get(status_lower, 0.0)
+            report_date = str(report.get("date") or "")
+            if report_date:
+                try:
+                    parsed_date = datetime.fromisoformat(report_date.replace("Z", "+00:00")).date()
+                    if parsed_date < cutoff:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            team_abbr = _team_abbr(team)
+            if not team_abbr:
+                team_abbr = normalize_abbr(str(report.get("teamAbbreviation") or ""))
+            if not team_abbr:
+                continue
+            records.append({
+                "team_abbr": team_abbr,
+                "player_name": str(name),
+                "status": status_lower,
+                "reason": str(report.get("shortComment") or report.get("longComment")
+                              or report.get("comment") or ""),
+                "impact_pts": _default_impact,
+                "off_impact_pts": round(_default_impact * 0.72, 2),
+                "def_impact_pts": round(_default_impact * 0.28, 2),
+                "is_key_player": status_lower == "out",
+                "player_context": {},
+                "source": "espn",
+            })
+    return records
+
+
+def _parse_confirmed_lineup(payload: Dict[str, Any], abbr: str) -> List[Dict[str, Any]]:
+    boxscore = payload.get("boxscore") or {}
+    players_blocks = boxscore.get("players") or []
+    if isinstance(players_blocks, dict):
+        players_blocks = list(players_blocks.values())
+    result: List[Dict[str, Any]] = []
+    for block in players_blocks:
+        if not isinstance(block, dict):
+            continue
+        team = block.get("team") or {}
+        block_abbr = _team_abbr(team)
+        if block_abbr and block_abbr != abbr:
+            continue
+        for stats in block.get("statistics") or []:
+            for athlete_row in stats.get("athletes") or []:
+                athlete = athlete_row.get("athlete") or athlete_row
+                name = athlete.get("displayName") or athlete.get("name")
+                if not name:
+                    continue
+                result.append({
+                    "name": str(name),
+                    "jersey": str(athlete.get("jersey") or athlete_row.get("jersey") or ""),
+                    "position": str(
+                        (athlete.get("position") or {}).get("abbreviation")
+                        if isinstance(athlete.get("position"), dict)
+                        else athlete.get("positionAbbreviation")
+                        or ""
+                    ),
+                    "starter": bool(athlete_row.get("starter")),
+                    "status": "Confirmed",
+                    "source": "espn",
+                })
+    return result
+
+
+def _parse_roster_preview(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    players: List[Dict[str, Any]] = []
+    athletes = payload.get("athletes") or []
+    if isinstance(athletes, dict):
+        athletes = list(athletes.values())
+    for athlete in athletes:
+        if not isinstance(athlete, dict):
+            continue
+        status_obj = athlete.get("status") or {}
+        status_name = (
+            status_obj.get("name") or status_obj.get("description")
+            if isinstance(status_obj, dict) else str(status_obj)
+        )
+        if status_name and str(status_name).lower() not in ("active", "available", ""):
+            continue
+        position_obj = athlete.get("position") or {}
+        position = (
+            position_obj.get("abbreviation") or position_obj.get("name")
+            if isinstance(position_obj, dict) else str(position_obj)
+        )
+        players.append({
+            "name": str(athlete.get("displayName") or athlete.get("fullName") or ""),
+            "jersey": str(athlete.get("jersey") or ""),
+            "position": str(position or ""),
+            "starter": False,
+            "status": "Plantilla",
+            "source": "espn-roster",
+        })
+    return [p for p in players if p["name"]][:16]
+
+
+def _parse_espn_team_stats(payload: Dict[str, Any], abbr: str) -> Optional[Dict[str, Any]]:
+    categories = (
+        (payload.get("results") or {}).get("stats") or {}
+    ).get("categories") or []
+    values: Dict[str, float] = {}
+    for category in categories:
+        for item in category.get("stats") or []:
+            name = str(item.get("name") or "")
+            value = _number(item.get("value"))
+            if value is not None:
+                values[name] = value
+    points = values.get("avgPoints")
+    fga = values.get("avgFieldGoalsAttempted")
+    fta = values.get("avgFreeThrowsAttempted")
+    offensive_rebounds = values.get("avgOffensiveRebounds")
+    turnovers = values.get("avgTurnovers")
+    if points is None or fga is None or fta is None or offensive_rebounds is None or turnovers is None:
+        return None
+    possessions = fga + 0.44 * fta - offensive_rebounds + turnovers
+    if possessions <= 0:
+        return None
+    row: Dict[str, Any] = {
+        "team_abbr": abbr,
+        "as_of_date": date.today().isoformat(),
+        "season": str((payload.get("season") or {}).get("displayName") or ""),
+        "gp": _as_int(values.get("gamesPlayed")) or 0,
+        "pts_pg": points,
+        "pace": possessions,
+        "ortg": points * 100.0 / possessions,
+        "source": "espn-public",
+        "ff_opp_estimated": 1,
+    }
+    team_payload = payload.get("team") or {}
+    record_summary = str(team_payload.get("recordSummary") or "")
+    if "-" in record_summary:
+        wins_text, losses_text = record_summary.split("-", 1)
+        wins = _as_int(wins_text)
+        losses = _as_int(losses_text)
+        if wins is not None:
+            row["wins"] = wins
+        if losses is not None:
+            row["losses"] = losses
+    made = values.get("avgFieldGoalsMade")
+    three_made = values.get("avgThreePointFieldGoalsMade")
+    if made is not None and three_made is not None and fga:
+        row["efg_pct"] = 100.0 * (made + 0.5 * three_made) / fga
+    if fga:
+        row["ft_rate"] = 100.0 * fta / fga
+    if possessions:
+        row["tov_pct"] = 100.0 * turnovers / possessions
+    row["drtg"] = values.get("avgPointsAllowed")
+    return row
+
+
+# Normalización de siglas NBA CDN -> abreviatura estándar
+_NBA_ABBR = {"GS": "GSW", "NO": "NOP", "SA": "SAS", "UTAH": "UTA", "PHO": "PHX", "WSH": "WAS"}
+
+
+def _norm_abbr(a: str) -> str:
+    a = str(a or "").strip().upper()
+    return _NBA_ABBR.get(a, a)
+
+
+class LiveConnector:
+    """Detalles en vivo (ESPN summary, con Referer/headers limpios y fallback).
+    Devuelve solo contexto (cuarto/reloj, líderes, última jugada, box) — NO mercados."""
+
+    def __init__(self, timeout: float = 8.0):
+        self.timeout = timeout
+
+    def _get(self, url: str) -> Optional[Dict[str, Any]]:
+        return fetch_json_backoff(
+            url,
+            headers={"Referer": "https://www.espn.com/", "Accept": "application/json"},
+            timeout=self.timeout, max_attempts=2, source="espn_summary",
+        )
+
+    def summary(self, espn_id: str) -> Dict[str, Any]:
+        """Resumen en vivo desde ESPN (box/líderes/jugadas/estado)."""
+        data = self._get(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/"
+            "summary?event=%s" % espn_id
+        )
+        if not isinstance(data, dict):
+            return {}
+        out: Dict[str, Any] = {"leaders": [], "plays": [], "box": [], "status": {}, "teams": [], "linescores": {}}
+        header = data.get("header", {}) if isinstance(data.get("header"), dict) else {}
+        comps = (header.get("competitions") or [{}])[0] if header else {}
+        st = comps.get("status", {}) if isinstance(comps, dict) else {}
+        out["status"] = {
+            "period": st.get("period"), "clock": st.get("displayClock"),
+            "type": (st.get("type") or {}).get("description"),
+        }
+        # Competidores: siglas, marcador y parciales por cuarto
+        for comp in (comps.get("competitors") or []):
+            if not isinstance(comp, dict):
+                continue
+            team = comp.get("team") or {}
+            out["teams"].append({
+                "abbr": team.get("abbreviation") or team.get("shortDisplayName"),
+                "name": team.get("displayName"),
+                "score": comp.get("score"),
+                "homeAway": comp.get("homeAway"),
+            })
+            ls = comp.get("linescores") or []
+            out["linescores"].setdefault(comp.get("homeAway") or "", [])
+            out["linescores"][comp.get("homeAway") or ""] = [
+                (x.get("value") if isinstance(x, dict) and x.get("value") is not None
+                 else (x.get("displayValue") if isinstance(x, dict) else x)) for x in ls
+            ]
+        # Líderes por equipo (display, no apuestas)
+        for team in (data.get("boxscore", {}) or {}).get("players", []) or []:
+            stats = (team.get("statistics") or [{}])[0]
+            names = stats.get("names") or []
+            keys = stats.get("keys") or []
+            rows = stats.get("athletes") or []
+            leaders = {}
+            for i, k in enumerate(keys):
+                if k in ("points", "rebounds", "assists"):
+                    best = None
+                    for a in rows:
+                        vals = a.get("stats") or []
+                        if i < len(vals):
+                            try:
+                                v = float(vals[i])
+                            except (TypeError, ValueError):
+                                continue
+                            if best is None or v > best[0]:
+                                best = (v, a.get("athlete", {}).get("displayName"))
+                    if best:
+                        leaders[k] = {"player": best[1], "value": best[0]}
+            out["leaders"].append({"team": team.get("team", {}).get("abbreviation"), "leaders": leaders})
+        # Box score en vivo (display, no apuestas)
+        for team in (data.get("boxscore", {}) or {}).get("players", []) or []:
+            stats = (team.get("statistics") or [{}])[0]
+            keys = stats.get("keys") or []
+            idx = {k: i for i, k in enumerate(keys)}
+            players = []
+            for a in (stats.get("athletes") or []):
+                vals = a.get("stats") or []
+                def gv(k):
+                    i = idx.get(k)
+                    if i is None or i >= len(vals):
+                        return None
+                    try:
+                        return float(vals[i])
+                    except (TypeError, ValueError):
+                        return vals[i]
+                ath = a.get("athlete") or {}
+                players.append({
+                    "name": ath.get("displayName"), "onCourt": bool(ath.get("onCourt")),
+                    "min": gv("minutes"), "pts": gv("points"), "reb": gv("rebounds"),
+                    "ast": gv("assists"), "fg": gv("fieldGoalsMadeFieldGoalAttempts"),
+                    "pf": gv("foulsPersonal"), "pm": gv("plusMinusPoints"),
+                })
+            out["box"].append({"team": team.get("team", {}).get("abbreviation"), "players": players})
+        # Jugadas recientes
+        for p in (data.get("plays") or [])[:12]:
+            out["plays"].append({
+                "text": p.get("text"), "clock": p.get("clock", {}).get("displayValue")
+                if isinstance(p.get("clock"), dict) else p.get("clock"),
+                "period": p.get("period", {}).get("number") if isinstance(p.get("period"), dict) else p.get("period"),
+                "score": p.get("score"),
+            })
+        return out

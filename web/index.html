@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0d12">
+  <title>MAVERICKS · NBA MATCH CENTER</title>
+  <script>(function(){try{var t=localStorage.getItem("mavericks-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark";}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
+  <link rel="stylesheet" href="/style.css?v=46">
+</head>
+<body>
+  <div class="app">
+
+    <!-- HEADER -->
+    <header class="header" role="banner">
+      <a class="logo" href="/" aria-label="MAVERICKS inicio">
+        <span class="logo-mark"><img src="/assets/mavericks-icon.png?v=1" alt=""></span>
+        <span class="logo-text">MAVERICKS</span>
+      </a>
+      <nav class="nav" aria-label="Principal">
+        <button class="nav-btn active" data-view="dashboard" role="tab" aria-selected="true">Dashboard</button>
+        <button class="nav-btn" data-view="results" role="tab" aria-selected="false">En Vivo</button>
+        <button class="nav-btn" data-view="performance" role="tab" aria-selected="false">Rendimiento</button>
+        <button class="nav-btn" data-view="learning" role="tab" aria-selected="false">Aprendizaje</button>
+        <button class="nav-btn" data-view="parley" role="tab" aria-selected="false">Parley</button>
+      </nav>
+      <div class="header-right">
+        <div class="date-nav" role="group" aria-label="Fecha">
+          <button class="date-btn" data-range="-1">Ayer</button>
+          <button class="date-btn active" data-range="0">Hoy</button>
+          <button class="date-btn" data-range="1">Mañana</button>
+          <button class="date-btn" data-range="7">7 días</button>
+          <input id="date-picker" type="date" aria-label="Fecha">
+        </div>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Tema">☀️</button>
+        <button id="refresh" class="icon-btn" type="button" aria-label="Actualizar">↻</button>
+      </div>
+    </header>
+
+    <div id="status-bar" class="status-bar" aria-live="polite">
+      <span class="status-dot"></span><span id="sync-label">Conectando...</span>
+      <span id="error-label" class="status-error"></span>
+    </div>
+
+    <!-- ===================== 3-ZONE MATCH CENTER ===================== -->
+    <div class="mc3">
+
+      <!-- LEFT: jornada -->
+      <aside class="mc-left">
+        <div class="mc-left-head">
+          <h1 class="mc-title">Partidos <span id="game-count" class="count">0</span></h1>
+        </div>
+        <div class="filters">
+          <button class="filter active" data-filter="ALL">Todos</button>
+          <button class="filter" data-filter="ev">+EV</button>
+          <button class="filter" data-filter="conf">Alta conf.</button>
+        </div>
+        <div id="day-summary" class="day-summary"></div>
+        <div id="game-list" class="game-list" role="list"><div class="loading">Cargando...</div></div>
+      </aside>
+
+      <!-- CENTER: partido seleccionado -->
+      <section class="mc-center">
+        <div id="center-score" class="center-score"><div class="empty">Selecciona un partido</div></div>
+        <div class="center-tabs">
+          <button class="ctab active" data-ctab="resumen" type="button">Resumen</button>
+          <button class="ctab" data-ctab="box" type="button">Box Score</button>
+          <button class="ctab" data-ctab="plays" type="button">Jugadas</button>
+          <button class="ctab" data-ctab="compare" type="button">Comparativa</button>
+        </div>
+        <div id="ct-resumen" class="ct-panel active">
+          <div id="quick-analysis" class="quick-analysis"></div>
+          <div class="analysis-section"><div id="team-metrics" class="metrics-grid"></div><div id="why-list" class="why-list"></div></div>
+          <div class="analysis-section"><h2 class="analysis-title">Modelo vs Mercado</h2><div id="market-compare" class="compare-list"></div></div>
+          <div class="analysis-section"><h2 class="analysis-title">Pick Principal</h2><div id="quick-picks" class="picks-list"></div></div>
+          <div id="lineups-section" class="analysis-section"><h2 class="analysis-title">Alineaciones</h2><div id="lineups-list" class="lineups-list"></div></div>
+          <div id="injuries-section" class="analysis-section"><h2 class="analysis-title">Bajas <span id="injury-count" class="count-sm">0</span></h2><div id="injury-list" class="injury-list"></div></div>
+        </div>
+        <div id="ct-box" class="ct-panel"><div id="rt-box" class="rz-panel active"></div></div>
+        <div id="ct-plays" class="ct-panel"><div id="rt-plays" class="rz-panel"></div></div>
+        <div id="ct-compare" class="ct-panel"><div id="rt-compare" class="rz-panel"></div></div>
+      </section>
+
+      <!-- RIGHT: mercados + parlay -->
+      <aside class="mc-right">
+        <div class="mc-right-head">
+          <h2 class="mc-title">Mercados</h2>
+          <span id="frozen-badge" class="frozen-badge" hidden>FROZEN</span>
+        </div>
+        <div class="market-table-wrap">
+          <table class="market-table">
+            <thead><tr><th>Mercado</th><th>Selección</th><th>Línea</th><th>Cuota</th><th>EV</th><th></th></tr></thead>
+            <tbody id="market-rows"><tr><td colspan="6" class="empty-cell">Selecciona un partido</td></tr></tbody>
+          </table>
+        </div>
+        <div class="parlay-mini">
+          <div class="pm-head">Constructor de Parley <span id="leg-count" class="count-sm">0</span></div>
+          <div id="parlay-legs" class="parlay-legs"><div class="empty">Añade selecciones</div></div>
+          <label class="stake-row">Stake <input id="stake" type="number" min="0" step="1" value="10"> u.</label>
+          <div id="parlay-metrics" class="parlay-metrics"></div>
+          <div id="parlay-warnings" class="parlay-warn neutral">Añade 2+ selecciones</div>
+          <button id="save-parlay" class="btn-primary" disabled>Guardar</button>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ===================== VIEWS EXTRA ===================== -->
+    <main id="view-performance" class="view" role="main" hidden>
+      <div class="view-header"><h1 class="view-title">Rendimiento</h1></div>
+      <div class="view-grid">
+        <section class="view-panel"><h2 class="panel-title">Resumen</h2><div id="performance-content"></div></section>
+        <section class="view-panel"><h2 class="panel-title">Calibración</h2><div id="calibration-content"></div></section>
+        <section class="view-panel"><h2 class="panel-title">Historial de Picks</h2><div id="pick-performance-content"></div></section>
+      </div>
+    </main>
+
+    <main id="view-learning" class="view" role="main" hidden>
+      <div class="view-header"><h1 class="view-title">Aprendizaje</h1></div>
+      <div class="view-grid">
+        <section class="view-panel"><h2 class="panel-title">Resultados diarios</h2><div id="daily-learning-content"></div></section>
+        <section class="view-panel"><h2 class="panel-title">Análisis de fallos</h2><div id="learning-content"></div></section>
+        <section class="view-panel"><h2 class="panel-title">Datos</h2><div id="model-info"></div></section>
+      </div>
+    </main>
+
+    <main id="view-parley" class="view" role="main" hidden>
+      <div class="view-header"><h1 class="view-title">Parley</h1></div>
+      <section class="panel top-picks-panel"><div class="panel-heading"><h2 class="section-title">🔥 Top 3 del día</h2><span id="top-picks-count" class="count">0</span></div><div id="top-picks" class="top-picks"></div></section>
+      <section class="panel dream-panel"><div class="panel-heading"><h2 class="section-title">🌙 Parley soñador · 6</h2><span id="dream-count" class="count">0</span></div><div id="dream-parley" class="dream-parley"></div></section>
+    </main>
+
+    <div id="toast" class="toast" role="status"></div>
+  </div>
+  <script src="/app.js?v=54" defer></script>
+</body>
+</html>

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10151d">
+  <title>VOLCKER PARLAY · NBA</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="VOLCKER PARLAY inicio">
+        <span class="brand-mark">V</span>
+        <span><b>VOLCKER</b><small>PARLAY · NBA TEAM MARKETS</small></span>
+      </a>
+      <nav class="main-nav" aria-label="Navegación">
+        <button class="nav-link active" data-tab="dashboard">Dashboard</button>
+        <button class="nav-link" data-tab="markets">Líneas y mercados</button>
+        <button class="nav-link" data-tab="parlay">Parley</button>
+        <button class="nav-link" data-tab="performance">Rendimiento</button>
+      </nav>
+      <div class="toolbar">
+        <div class="date-shortcuts" role="group" aria-label="Rango de fechas">
+          <button data-range="0">Hoy</button>
+          <button data-range="1">Mañana</button>
+          <button data-range="7" class="selected">7 días</button>
+        </div>
+        <input id="date-picker" type="date" aria-label="Elegir fecha">
+        <button id="refresh" class="refresh-button"><span class="refresh-icon">↻</span> Actualizar</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="status-strip" class="status-strip">
+        <span class="live-dot"></span>
+        <span id="sync-label">Conectando con fuentes públicas…</span>
+        <span id="source-label" class="source-label"></span>
+        <span id="error-label" class="error-label"></span>
+      </section>
+
+      <section id="match-banner" class="match-banner">
+        <div class="banner-match">
+          <div class="banner-team"><span id="banner-away-logo" class="team-mark">NBA</span><div><small>VISITANTE</small><b id="banner-away">—</b></div></div>
+          <div class="banner-score"><span id="banner-away-score">—</span><i>:</i><span id="banner-home-score">—</span><small id="banner-state">Selecciona un partido</small></div>
+          <div class="banner-team home-team"><span id="banner-home-logo" class="team-mark">NBA</span><div><small>LOCAL</small><b id="banner-home">—</b></div></div>
+        </div>
+        <div class="banner-right">
+          <div class="banner-period"><span id="banner-period">—</span><small id="banner-updated">Sincronización pendiente</small></div>
+          <div class="win-prob"><div class="win-prob-head"><span id="banner-winner-label">Equipo con mayor probabilidad</span><b id="banner-prob">—</b></div><div class="prob-track"><i id="banner-prob-bar"></i></div></div>
+          <div class="banner-lines"><span>SPREAD <b id="banner-spread">N/D</b></span><span>MONEYLINE <b id="banner-ml">N/D</b></span><span>O/U <b id="banner-total">N/D</b></span><span>TEAM TOTALS <b id="banner-teamtotals">N/D</b></span></div>
+        </div>
+      </section>
+
+      <div class="dashboard-grid">
+        <aside class="panel games-panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">AGENDA NBA</p><h2>Partidos</h2></div>
+            <span id="game-count" class="count-badge">0</span>
+          </div>
+          <div id="game-list" class="game-list"><div class="empty-state">Cargando calendario…</div></div>
+          <div class="panel-foot">Orden cronológico · horario local</div>
+        </aside>
+
+        <section class="center-column">
+          <section id="analysis-panel" class="panel analysis-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">LECTURA DEL MODELO</p><h2>Análisis del partido</h2></div>
+              <span id="stats-badge" class="soft-badge">Proyección base</span>
+            </div>
+            <div id="quick-picks" class="picks-grid"><div class="empty-state">Elige un partido para ver el análisis.</div></div>
+            <div id="market-insight" class="market-insight"></div>
+            <div class="section-title"><div><p class="eyebrow">CONTEXTO CUANTITATIVO</p><h3>Métricas y por qué</h3></div></div>
+            <div id="team-metrics" class="team-metrics"></div>
+            <div id="why-list" class="why-list"></div>
+          </section>
+
+          <section id="lineups-panel" class="panel lineups-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">ALINEACIONES</p><h2>Plantilla y confirmación</h2></div>
+              <span id="lineups-status" class="soft-badge">Actualización pendiente</span>
+            </div>
+            <div id="lineups-list" class="lineups-list">
+              <div class="empty-state">Consultando alineación pública…</div>
+            </div>
+          </section>
+
+          <section id="injuries-panel" class="panel injuries-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">DISPONIBILIDAD</p><h2>Bajas reportadas</h2></div>
+              <span id="injury-count" class="soft-badge">0 reportes</span>
+            </div>
+            <div id="injury-list" class="injury-list"><div class="empty-state">Sin reportes para el partido seleccionado.</div></div>
+          </section>
+
+          <section id="markets-panel" class="panel markets-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">LÍNEA REAL VS MODELO</p><h2>Líneas y mercados</h2></div>
+              <span class="soft-badge">Solo mercados de equipo</span>
+            </div>
+            <div class="market-legend"><span><i class="legend-market"></i> Mercado real</span><span><i class="legend-model"></i> Proyección del modelo</span><span>Sin dato = línea no publicada</span></div>
+            <div class="table-wrap">
+              <table class="market-table">
+                <thead><tr><th>Mercado</th><th>Selección</th><th>Línea real</th><th>Proyección</th><th>Δ</th><th>Prob.</th><th>Implícita</th><th>EV</th><th>Valor</th><th></th></tr></thead>
+                <tbody id="market-rows"><tr><td colspan="10" class="empty-cell">Selecciona un partido para ver sus mercados.</td></tr></tbody>
+              </table>
+            </div>
+            <details class="manual-editor">
+              <summary>Ingresar o ajustar líneas manualmente</summary>
+              <p>Las líneas automáticas no reemplazan entradas manuales. Usa cuota americana (−110 / +120) o decimal (1.91).</p>
+              <form id="manual-lines"></form>
+            </details>
+          </section>
+        </section>
+
+        <aside class="right-column">
+          <section id="parlay-panel" class="panel parlay-panel">
+            <div class="panel-heading">
+              <div><p class="eyebrow">COMBINADOR</p><h2>Constructor de parley</h2></div>
+              <span id="leg-count" class="count-badge">0</span>
+            </div>
+            <div id="parlay-legs" class="parlay-legs"><div class="empty-state">Añade selecciones desde la tabla de mercados.</div></div>
+            <label class="stake-field">Stake <span><input id="stake" type="number" min="0" step="1" value="10"> unidades</span></label>
+            <div id="parlay-metrics" class="parlay-metrics"></div>
+            <div id="parlay-warnings" class="parlay-warnings">Añade dos o más selecciones para calcular el riesgo.</div>
+            <button id="save-parlay" class="primary-button" disabled>Guardar parley</button>
+          </section>
+
+          <section id="performance-panel" class="panel performance-panel">
+            <div class="panel-heading"><div><p class="eyebrow">SEGUIMIENTO</p><h2>Rendimiento reciente</h2></div></div>
+            <div id="performance-content" class="performance-content"><div class="empty-state">Aún no hay resultados liquidados.</div></div>
+          </section>
+
+          <section class="panel data-panel">
+            <div class="panel-heading"><div><p class="eyebrow">TRANSPARENCIA</p><h2>Datos y calibración</h2></div></div>
+            <div id="model-info" class="model-info">—</div>
+            <p class="disclaimer">Las probabilidades son estimaciones estadísticas, no garantías. La disponibilidad de cuotas depende de la cobertura pública de cada fuente.</p>
+          </section>
+        </aside>
+      </div>
+    </main>
+    <div id="toast" class="toast" role="status"></div>
+  </div>
+  <script src="/app.js" defer></script>
+</body>
+</html>

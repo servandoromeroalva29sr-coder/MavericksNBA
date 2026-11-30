@@ -1,0 +1,15 @@
+# Dependencias principales (obligatorias)
+nba_api>=1.11.0
+requests>=2.31.0
+customtkinter>=5.2.2
+python-dotenv>=1.0.0
+numpy>=1.26.0
+pandas>=2.0.0
+
+# Opcionales recomendadas
+scipy>=1.11.0
+pypdf>=4.0.0
+
+# Opcional: reporte oficial de lesiones de la NBA.
+# Requiere Java (JVM) instalado; si no esta, la app usa ESPN/PDF automaticamente.
+# nbainjuries>=0.3.0

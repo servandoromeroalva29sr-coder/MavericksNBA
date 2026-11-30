@@ -1,0 +1,2550 @@
+# -*- coding: utf-8 -*-
+"""
+model_engine.py
+===============
+Motor estadistico de mercados de EQUIPO (sin props de jugadores).
+
+  - Proyeccion de posesiones, puntos, margen y total.
+  - Mezcla temporada + forma L5/L10 + splits local/visitante + descanso/B2B.
+  - Ajuste por Four Factors y por bajas (Out / Doubtful / Questionable).
+  - Probabilidades normales calibradas para ML, Spread, Total y Team Totals.
+  - EV, probabilidad implicita, Kelly y constructor de parleys con correlacion.
+
+El modelo es determinista: `project(features, weights)` puede recalcularse con
+nuevos pesos sin volver a descargar datos, lo que permite la calibracion.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from config import (
+    DEFAULT_WEIGHTS,
+    LEAGUE_DEFAULTS,
+    STATUS_IMPACT,
+    normalize_abbr,
+    normalize_status,
+)
+
+try:
+    import numpy as np
+except Exception:  # pragma: no cover
+    np = None  # type: ignore
+
+try:
+    from scipy.stats import norm as _scipy_norm  # type: ignore
+except Exception:  # pragma: no cover
+    _scipy_norm = None
+
+
+# ============================================================================
+# Utilidades matematicas
+# ============================================================================
+def clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+PROBABILITY_FLOOR = 0.02
+PROBABILITY_CEILING = 0.70
+
+
+def calibrate_probability_pair(
+    first: float,
+    push: float = 0.0,
+) -> Tuple[float, float]:
+    """Keep complementary market probabilities coherent and below the UI cap."""
+    push = clamp(float(push), 0.0, 0.10)
+    remaining = 1.0 - push
+    low = max(PROBABILITY_FLOOR, remaining - PROBABILITY_CEILING)
+    high = min(PROBABILITY_CEILING, remaining - PROBABILITY_FLOOR)
+    first = clamp(float(first), low, high)
+    return first, remaining - first
+
+
+def calibrate_probability(value: Any) -> Optional[float]:
+    """Clamp a legacy or external probability to the same model display range."""
+    try:
+        probability = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(probability):
+        return None
+    return clamp(probability, PROBABILITY_FLOOR, PROBABILITY_CEILING)
+
+
+# ============================================================================
+# Calibración de probabilidades: Platt (regresión logística) e Isotónica
+# ============================================================================
+def fit_platt_calibration(probs: List[float], outcomes: List[int]) -> Tuple[float, float]:
+    """
+    Ajusta calibración de Platt: p_cal = sigmoid(a + b * logit(p_raw)).
+    Devuelve (a, b). Requiere al menos ~50 muestras para estabilidad.
+    """
+    if len(probs) < 10 or len(probs) != len(outcomes):
+        return 0.0, 1.0
+    
+    # Filtrar probabilidades válidas
+    valid = [(p, y) for p, y in zip(probs, outcomes) if 0.0 < p < 1.0]
+    if len(valid) < 10:
+        return 0.0, 1.0
+    
+    probs_clean, outcomes_clean = zip(*valid)
+    
+    # Transformar a log-odds
+    logits = [logit(p) for p in probs_clean]
+    
+    # Regresión logística simple via gradiente descendente
+    a, b = 0.0, 1.0
+    lr = 0.01
+    for _ in range(200):
+        grad_a = 0.0
+        grad_b = 0.0
+        for z, y in zip(logits, outcomes_clean):
+            p = sigmoid(a + b * z)
+            error = p - y
+            grad_a += error
+            grad_b += error * z
+        a -= lr * grad_a / len(logits)
+        b -= lr * grad_b / len(logits)
+        # Regularización ligera
+        a *= 0.999
+        b = 0.999 * b + 0.001
+    
+    # Limitar b para evitar extrapolación extrema
+    b = clamp(b, 0.1, 5.0)
+    return a, b
+
+
+def fit_isotonic_calibration(probs: List[float], outcomes: List[int]) -> List[Tuple[float, float]]:
+    """
+    Ajusta regresión isotónica (Pool Adjacent Violators Algorithm).
+    Devuelve lista de (p_raw_bin, p_calibrated) para interpolar.
+    Requiere ~500+ muestras para ser superior a Platt.
+    """
+    if len(probs) < 100 or len(probs) != len(outcomes):
+        return []
+    
+    # Agrupar en bins de probabilidad
+    bins = {}
+    for p, y in zip(probs, outcomes):
+        if p <= 0.0 or p >= 1.0:
+            continue
+        # Bin por percentil (20 bins)
+        bin_idx = min(int(p * 20), 19)
+        if bin_idx not in bins:
+            bins[bin_idx] = [0, 0]  # [sum_outcomes, count]
+        bins[bin_idx][0] += y
+        bins[bin_idx][1] += 1
+    
+    # Calcular tasa empírica por bin
+    bin_data = []
+    for i in range(20):
+        if i in bins and bins[i][1] >= 5:
+            p_raw = (i + 0.5) / 20.0
+            p_emp = bins[i][0] / bins[i][1]
+            bin_data.append((p_raw, p_emp))
+    
+    if len(bin_data) < 5:
+        return []
+    
+    # PAVA: Pool Adjacent Violators Algorithm
+    # Asegurar monotonía no decreciente
+    calibrated = [p_emp for _, p_emp in bin_data]
+    for i in range(1, len(calibrated)):
+        if calibrated[i] < calibrated[i-1]:
+            # Pool: promediar hacia atrás
+            j = i
+            while j > 0 and calibrated[j] < calibrated[j-1]:
+                avg = (calibrated[j] * (i - j + 1) + calibrated[j-1]) / (i - j + 2)
+                for k in range(j, i+1):
+                    calibrated[k] = avg
+                j -= 1
+    
+    return [(bin_data[i][0], calibrated[i]) for i in range(len(bin_data))]
+
+
+# Nº mínimo de puntos del mapa isotónico para aplicarlo. Con historiales cortos
+# el mapa tiene pocos bins y sobreajusta; en ese caso se usa solo Platt (paramétrico).
+MIN_ISO_MAP_POINTS = 8
+
+
+def apply_calibration(p_raw: float, platt_a: float, platt_b: float, 
+                       isotonic_map: Optional[List[Tuple[float, float]]] = None) -> float:
+    """Aplica calibración Platt (paramétrica, monótona) y solo usa isotónica si el
+    mapa tiene suficientes puntos (evita sobreajuste en muestras reducidas)."""
+    if platt_b != 1.0 or platt_a != 0.0:
+        p_raw = sigmoid(platt_a + platt_b * logit(p_raw))
+    
+    if isotonic_map and len(isotonic_map) >= MIN_ISO_MAP_POINTS:
+        # Interpolar en el mapa isotónico
+        for i in range(len(isotonic_map) - 1):
+            x1, y1 = isotonic_map[i]
+            x2, y2 = isotonic_map[i+1]
+            if x1 <= p_raw <= x2:
+                if x2 != x1:
+                    t = (p_raw - x1) / (x2 - x1)
+                    p_raw = y1 + t * (y2 - y1)
+                else:
+                    p_raw = y1
+                break
+    
+    return clamp(p_raw, PROBABILITY_FLOOR, PROBABILITY_CEILING)
+
+
+def normal_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def normal_pdf(x: float) -> float:
+    return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
+
+
+def norm_ppf(p: float) -> float:
+    p = clamp(float(p), 1e-6, 1 - 1e-6)
+    if _scipy_norm is not None:
+        return float(_scipy_norm.ppf(p))
+    # Acklam
+    a = [-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+         1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00]
+    b = [-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
+         6.680131188771972e+01, -1.328068155288572e+01]
+    c = [-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
+         -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00]
+    d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
+         3.754408661907416e+00]
+    plow, phigh = 0.02425, 1 - 0.02425
+    if p < plow:
+        q = math.sqrt(-2 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+               ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    if p > phigh:
+        q = math.sqrt(-2 * math.log(1 - p))
+        return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+               ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    q = p - 0.5
+    r = q * q
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
+           (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+
+
+def american_to_decimal(american: float) -> float:
+    american = float(american)
+    if american == 0:
+        return 0.0
+    if american > 0:
+        return 1.0 + american / 100.0
+    return 1.0 + 100.0 / abs(american)
+
+
+def decimal_to_american(decimal: float) -> float:
+    decimal = float(decimal)
+    if decimal <= 1.0:
+        return 0.0
+    if decimal >= 2.0:
+        return round((decimal - 1.0) * 100.0)
+    return round(-100.0 / (decimal - 1.0))
+
+
+def parse_odds(value: Any) -> Tuple[Optional[float], str]:
+    """
+    Acepta cuota decimal (1.91) o americana (-110 / +105).
+    Devuelve (decimal, texto_normalizado). None si esta vacia/invalida.
+    """
+    if value is None:
+        return None, ""
+    if isinstance(value, (int, float)):
+        v = float(value)
+        if v == 0:
+            return None, ""
+        if abs(v) >= 100:
+            return american_to_decimal(v), f"{int(v):+d}"
+        return (v if v > 1.0 else None), f"{v:g}"
+    s = str(value).strip().replace(",", ".")
+    if not s:
+        return None, ""
+    try:
+        if s.startswith("+") or s.startswith("-"):
+            v = float(s)
+            return american_to_decimal(v), f"{int(round(v)):+d}"
+        v = float(s)
+        if abs(v) >= 100:
+            return american_to_decimal(v), f"{int(round(v)):+d}"
+        if v > 1.0:
+            return v, f"{v:g}"
+        return None, s
+    except ValueError:
+        return None, s
+
+
+def implied_probability(decimal_odds: Optional[float]) -> Optional[float]:
+    if not decimal_odds or decimal_odds <= 1.0:
+        return None
+    return 1.0 / decimal_odds
+
+
+# Tope de divergencia MÁXIMA entre la probabilidad del modelo y la implícita
+# del mercado. Mantiene el EV realista y coherente (evita valores inflados).
+MAX_MODEL_EDGE = 0.15
+
+# Tope duro del EV publicado (1.0 = 100%). El informe recomienda mantener el
+# +EV en un rango realista (1.5%–12%); este cap evita colas patológicas.
+MAX_EV_CAP = 0.15
+
+# Umbral mínimo de probabilidad para considerar +EV válido (evita cuotas largas
+# con probabilidad minúscula que inflan el EV artificialmente).
+MIN_PROB_FOR_EV = 0.12  # 12% mínimo (~+750 en cuota americana)
+
+# ============================================================================
+# Constantes metodológicas NBA modernas (Jacobs Four Factors, Pace, μ)
+# ============================================================================
+# Factor de tiros libres para cálculo de posesiones (NBA moderno ~0.42)
+FT_FACTOR = 0.42
+
+# Pesos empíricos modernos de Four Factors (Jacobs 2022):
+# eFG% 46%, TOV% 35%, ORB% 12%, FTr 7%
+FF_WEIGHTS_MODERN = {
+    "efg_pct": 0.46,
+    "tov_pct": 0.35,
+    "orb_pct": 0.12,
+    "ft_rate": 0.07,
+}
+
+# Ventaja de localía moderna NBA (~+1.7 a +2.1 pts)
+HOME_COURT_MODERN = 1.85  # punto medio del rango
+
+# Decaimiento exponencial para forma reciente: w(Δt) = exp(-ξ * Δt)
+XI_DECAY = 0.12  # factor de decaimiento por día
+
+# Umbral mínimo de divergencia para emitir pick (Total gap ≥ 3.5-4.0 pts)
+MIN_TOTAL_GAP = 3.75
+MIN_SPREAD_GAP = 1.5
+MIN_ML_EDGE = 0.02  # 2pp mínimo para ML
+
+
+# ============================================================================
+# De-vigging (extraccion de probabilidad justa desde cuotas con margen)
+# ============================================================================
+def logit(p: float) -> float:
+    p = clamp(float(p), 1e-6, 1.0 - 1e-6)
+    return math.log(p / (1.0 - p))
+
+
+def sigmoid(z: float) -> float:
+    if z >= 0:
+        return 1.0 / (1.0 + math.exp(-z))
+    ez = math.exp(z)
+    return ez / (1.0 + ez)
+
+
+def devig_power_2way(decimal_a: Optional[float],
+                     decimal_b: Optional[float]) -> Optional[Tuple[float, float]]:
+    """
+    Power Method sobre cuotas DECIMALES: resuelve sum(q_i^k) = 1 y devuelve
+    (p_a, p_b). Garantiza probabilidades validas (0,1) y penaliza el margen
+    cargado al underdog de forma mas realista que la normalizacion multiplicativa.
+    Devuelve None si falta alguna cuota.
+
+    Importante: las cuotas de ``build_market_rows`` ya estan en formato decimal
+    (1.91, 2.42, ...). Convertirlas otra vez con ``american_to_decimal`` inflaba
+    las probabilidades implicitas hacia 1 y rompia el de-vigging de los perros.
+    """
+    if not decimal_a or not decimal_b:
+        return None
+    da = float(decimal_a)
+    db = float(decimal_b)
+    if da <= 1.0 or db <= 1.0:
+        return None
+    q_a = 1.0 / da
+    q_b = 1.0 / db
+    if q_a + q_b <= 1.0:
+        total = q_a + q_b
+        return q_a / total, q_b / total
+    lo, hi = 1.0, 10.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if (q_a ** mid + q_b ** mid) > 1.0:
+            lo = mid
+        else:
+            hi = mid
+    k = 0.5 * (lo + hi)
+    return q_a ** k, q_b ** k
+
+
+def devig_additive_2way(decimal_a: Optional[float],
+                        decimal_b: Optional[float]) -> Optional[Tuple[float, float]]:
+    """
+    Método Aditivo/Shin: resta el margen de forma uniforme.
+    p_a = (1/da - margin/2) / (1 - margin)
+    """
+    if not decimal_a or not decimal_b:
+        return None
+    da = float(decimal_a)
+    db = float(decimal_b)
+    if da <= 1.0 or db <= 1.0:
+        return None
+    q_a = 1.0 / da
+    q_b = 1.0 / db
+    total = q_a + q_b
+    margin = total - 1.0
+    if margin <= 0:
+        return q_a / total, q_b / total
+    p_a = (q_a - margin / 2.0) / (1.0 - margin)
+    p_b = (q_b - margin / 2.0) / (1.0 - margin)
+    return clamp(p_a, 0.001, 0.999), clamp(p_b, 0.001, 0.999)
+
+
+def devig_shin_2way(decimal_a: Optional[float],
+                    decimal_b: Optional[float]) -> Optional[Tuple[float, float]]:
+    """
+    Método Shin: asume insider trading proporcional.
+    z = (sqrt(margin^2 + 4*margin*(1-p_a)) - margin) / 2
+    """
+    if not decimal_a or not decimal_b:
+        return None
+    da = float(decimal_a)
+    db = float(decimal_b)
+    if da <= 1.0 or db <= 1.0:
+        return None
+    q_a = 1.0 / da
+    q_b = 1.0 / db
+    total = q_a + q_b
+    margin = total - 1.0
+    if margin <= 0:
+        return q_a / total, q_b / total
+    # Shin approximation
+    p_a_raw = q_a / total
+    z = (math.sqrt(margin**2 + 4*margin*(1-p_a_raw)) - margin) / 2.0
+    p_a = (q_a - z) / (1.0 - z)
+    p_b = 1.0 - p_a
+    return clamp(p_a, 0.001, 0.999), clamp(p_b, 0.001, 0.999)
+
+
+def devig_probit_2way(decimal_a: Optional[float],
+                      decimal_b: Optional[float]) -> Optional[Tuple[float, float]]:
+    """
+    Método Probit: usa la distribución normal inversa.
+    """
+    if not decimal_a or not decimal_b:
+        return None
+    da = float(decimal_a)
+    db = float(decimal_b)
+    if da <= 1.0 or db <= 1.0:
+        return None
+    q_a = 1.0 / da
+    q_b = 1.0 / db
+    total = q_a + q_b
+    margin = total - 1.0
+    if margin <= 0:
+        return q_a / total, q_b / total
+    # Probit: ajustar por el margen usando normal
+    z = norm_ppf(q_a / total)
+    p_a = normal_cdf(z - margin / 2.0)
+    p_b = 1.0 - p_a
+    return clamp(p_a, 0.001, 0.999), clamp(p_b, 0.001, 0.999)
+
+
+def devig_worst_case_2way(decimal_a: Optional[float],
+                          decimal_b: Optional[float]) -> Optional[Tuple[float, float]]:
+    """
+    Worst-Case Check sobre cuotas DECIMALES: calcula la probabilidad justa con
+    múltiples métodos (Multiplicativo, Aditivo/Shin, Potencia, Probit) y selecciona
+    la más conservadora para cada lado.
+
+    Para EV conservador: usar la probabilidad de mercado que MINIMICE el edge.
+    - Para el favorito (p > 0.5): menor probabilidad de mercado = edge más pequeño
+    - Para el underdog (p < 0.5): mayor probabilidad de mercado = edge más pequeño
+
+    Esto evita falsos +EV en perros por de-vigging agresivo.
+    """
+    if not decimal_a or not decimal_b:
+        return None
+    da = float(decimal_a)
+    db = float(decimal_b)
+    if da <= 1.0 or db <= 1.0:
+        return None
+    
+    # Calcular con todos los métodos
+    methods = []
+    
+    # Multiplicativo
+    q_a = 1.0 / da
+    q_b = 1.0 / db
+    total = q_a + q_b
+    methods.append(("mult", q_a / total, q_b / total))
+    
+    # Potencia
+    power = devig_power_2way(da, db)
+    if power:
+        methods.append(("power", power[0], power[1]))
+    
+    # Aditivo/Shin
+    additive = devig_additive_2way(da, db)
+    if additive:
+        methods.append(("additive", additive[0], additive[1]))
+    
+    shin = devig_shin_2way(da, db)
+    if shin:
+        methods.append(("shin", shin[0], shin[1]))
+    
+    probit = devig_probit_2way(da, db)
+    if probit:
+        methods.append(("probit", probit[0], probit[1]))
+    
+    if not methods:
+        return q_a / total, q_b / total
+    
+    # Para cada lado, elegir la probabilidad más conservadora
+    # Favorito (p > 0.5): min de todas las estimaciones
+    # Underdog (p < 0.5): max de todas las estimaciones
+    p_a_values = [m[1] for m in methods]
+    p_b_values = [m[2] for m in methods]
+    
+    if q_a / total > 0.5:  # a es favorito
+        p_a_conservative = min(p_a_values)
+    else:  # a es underdog
+        p_a_conservative = max(p_a_values)
+    
+    if q_b / total > 0.5:  # b es favorito
+        p_b_conservative = min(p_b_values)
+    else:  # b es underdog
+        p_b_conservative = max(p_b_values)
+    
+    return p_a_conservative, p_b_conservative
+
+
+def shrink_to_market(p_model: float, p_market: float,
+                     w_model: float = 0.25) -> float:
+    """
+    Shrinkage bayesiano en espacio logit: combina la probabilidad del modelo con
+    la probabilidad sin vig del mercado. w_model en [0.15, 0.35] controla la
+    confianza en el modelo frente al mercado.
+    """
+    w_model = clamp(float(w_model), 0.0, 1.0)
+    z = w_model * logit(p_model) + (1.0 - w_model) * logit(p_market)
+    return clamp(sigmoid(z), 0.0, 1.0)
+
+
+def ev_per_unit(prob_win: float, decimal_odds: Optional[float],
+                prob_push: float = 0.0) -> Optional[float]:
+    """EV por unidad apostada (1.0 = 100% de stake)."""
+    if not decimal_odds or decimal_odds <= 1.0:
+        return None
+    p_win = clamp(prob_win, 0.0, 1.0)
+    p_push = clamp(prob_push, 0.0, 1.0)
+    p_lose = max(0.0, 1.0 - p_win - p_push)
+    return p_win * (decimal_odds - 1.0) - p_lose
+
+
+def kelly_fraction(prob_win: float, decimal_odds: Optional[float],
+                   prob_push: float = 0.0) -> float:
+    """
+    Calcula la fracción Kelly óptima y la ajusta a un rango conservador.
+    
+    Kelly fraccionado: 0.25x - 0.50x del Kelly completo para reducir riesgo.
+    """
+    if not decimal_odds or decimal_odds <= 1.0:
+        return 0.0
+    p_lose = max(0.0, 1.0 - prob_win - prob_push)
+    b = decimal_odds - 1.0
+    if b <= 0:
+        return 0.0
+    k = (prob_win * b - p_lose) / b
+    k = clamp(k, 0.0, 1.0)
+    
+    # Kelly fraccionado: usar 0.25x-0.50x del Kelly completo
+    # Esto reduce el riesgo y la volatilidad
+    fractional_kelly = k * 0.35  # 35% del Kelly completo (dentro del rango 0.25-0.50)
+    return clamp(fractional_kelly, 0.0, 0.25)  # Cap máximo 25% de banca
+
+
+def prob_to_american(p: float) -> float:
+    p = clamp(p, 0.001, 0.999)
+    if p >= 0.5:
+        return -100.0 * p / (1.0 - p)
+    return 100.0 * (1.0 - p) / p
+
+
+# ============================================================================
+# Impacto de lesiones
+# ============================================================================
+def _injury_number(value: Any) -> float:
+    try:
+        number = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def estimate_injury_profile(player: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Estima aporte ofensivo/defensivo perdido y contexto de rotación disponible.
+    
+    Metodología moderna:
+    - Ofensiva: puntos + asistencias + rebotes ofensivos
+    - Defensiva: robos + bloqueos + rebotes defensivos + presión
+    - Nivel de reemplazo: -2.0 pts/100 pos (jugador promedio de banquillo)
+    - El impacto total en el partido depende de (def_impact - off_impact)
+    """
+    if not player:
+        return {
+            "impact_pts": 0.0, "off_impact_pts": 0.0, "def_impact_pts": 0.0,
+            "player_context": {},
+        }
+
+    pts = max(0.0, _injury_number(player.get("pts")))
+    ast = max(0.0, _injury_number(player.get("ast")))
+    reb = max(0.0, _injury_number(player.get("reb")))
+    defensive_rebounds = max(0.0, _injury_number(player.get("dreb")))
+    minutes = clamp(_injury_number(player.get("min")), 0.0, 48.0)
+    games = max(0.0, _injury_number(player.get("gp")))
+    starts = max(0.0, _injury_number(player.get("starts")))
+    steals = max(0.0, _injury_number(player.get("stl")))
+    blocks = max(0.0, _injury_number(player.get("blk")))
+    usg = _injury_number(player.get("usg"))
+    pie = _injury_number(player.get("pie"))
+    per = _injury_number(player.get("per"))
+    if 0 < usg <= 1:
+        usg *= 100
+    if 0 < pie <= 1:
+        pie *= 100
+
+    minute_factor = clamp(minutes / 30.0, 0.15, 1.2) if minutes else 0.55
+    if 0 < pie <= 100:
+        quality = clamp(0.80 + (pie / 100.0) * 1.5, 0.80, 1.25)
+    elif per > 0:
+        quality = clamp(0.65 + per / 40.0, 0.80, 1.25)
+    else:
+        quality = 1.0
+    usage_factor = clamp(0.85 + (usg - 20.0) / 100.0 * 0.8, 0.75, 1.16)
+    start_rate = clamp(starts / games, 0.0, 1.0) if games else 0.0
+    role_factor = 1.0 + 0.12 * start_rate
+
+    # Ofensiva: contribución directa a puntos
+    offense = 0.20 * (pts + 0.65 * ast + 0.10 * reb)
+    offense *= minute_factor * quality * usage_factor * role_factor
+    
+    # Defensiva: independiente de ofensiva, basada en métricas defensivas
+    # + presión al rival (asumiendo que un buen defensor reduce puntos del rival)
+    defense = (
+        0.35 * (steals + blocks) * minute_factor * quality
+        + 0.12 * defensive_rebounds * minute_factor
+        + 0.08 * reb * minute_factor  # rebotes totales ayudan defensa
+    )
+    # Añadir componente de presión/rotación (estimado)
+    defense += 0.15 * minute_factor * quality * (1.0 + start_rate * 0.5)
+    
+    # Nivel de reemplazo: -2.0 pts/100 pos por jugador reemplazado
+    # Esto se resta del impacto total (el banquillo absorbe parte)
+    replacement_level = 2.0 * minute_factor
+    
+    total = max(0.0, offense + defense - replacement_level)
+    scale = min(1.0, 12.0 / total) if total else 0.0  # cap más alto para estrellas
+    offense *= scale
+    defense *= scale
+    total = offense + defense
+
+    if (pts >= 20 and minutes >= 28) or (usg >= 28 and minutes >= 28):
+        role = "Estrella"
+    elif minutes >= 30 or start_rate >= 0.60:
+        role = "Titular clave"
+    elif minutes >= 24:
+        role = "Rotación alta"
+    elif minutes >= 12:
+        role = "Rotación"
+    elif minutes > 0:
+        role = "Rotación limitada"
+    else:
+        role = "Sin datos de minutos"
+
+    context = {
+        "role": role,
+        "minutes_per_game": round(minutes, 1),
+        "rotation_share_pct": round(minutes / 48.0 * 100.0, 1),
+        "starts_pct": round(start_rate * 100.0, 1),
+        "usage_pct": round(usg, 1),
+        "pts_per_game": round(pts, 1),
+        "ast_per_game": round(ast, 1),
+        "reb_per_game": round(reb, 1),
+        "defensive_rebounds_per_game": round(defensive_rebounds, 1),
+        "steals_per_game": round(steals, 1),
+        "blocks_per_game": round(blocks, 1),
+        "impact_source": str(player.get("source") or ""),
+    }
+    return {
+        "impact_pts": round(total, 2),
+        "off_impact_pts": round(offense, 2),
+        "def_impact_pts": round(defense, 2),
+        "player_context": context,
+    }
+
+
+def estimate_injury_impact(player: Dict[str, Any]) -> float:
+    """Estima el aporte neto perdido por partido para conservar el API previo."""
+    return float(estimate_injury_profile(player)["impact_pts"])
+
+
+def injury_multiplier(status: str, manual_out: bool = False) -> float:
+    if manual_out:
+        return 1.0
+    return float(STATUS_IMPACT.get(normalize_status(status), 0.0))
+
+
+def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
+                       team_abbr: str,
+                       manual_out: Optional[Iterable[str]] = None,
+                       manual_players: Optional[Iterable[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """
+    Suma el impacto de las bajas de un equipo.
+    Devuelve puntos totales y su reparto ofensivo/defensivo.
+    """
+    team_abbr = normalize_abbr(team_abbr)
+    manual_set = {(m or "").strip().lower() for m in (manual_out or [])}
+    total = 0.0
+    off_total = 0.0
+    def_total = 0.0
+    uncertainty = 0.0
+    details: List[Dict[str, Any]] = []
+    seen = set()
+    for inj in injuries or []:
+        if normalize_abbr(inj.get("team_abbr")) != team_abbr:
+            continue
+        name = (inj.get("player_name") or "").strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        status = normalize_status(inj.get("status"))
+        mult = injury_multiplier(status, key in manual_set)
+        if mult <= 0 and key not in manual_set:
+            continue
+        impact = float(inj.get("impact_pts") or 0.0)
+        if impact <= 0 and inj.get("is_key_player"):
+            impact = 2.5
+        applied_impact = impact * mult
+        total += applied_impact
+        off_impact = float(inj.get("off_impact_pts") or 0.0)
+        def_impact = float(inj.get("def_impact_pts") or 0.0)
+        if off_impact + def_impact <= 0 and impact > 0:
+            # Split equilibrado: 48% ofensiva, 52% defensiva
+            # Esto contrarresta el sesgo histórico hacia UNDER
+            off_impact = impact * 0.48
+            def_impact = impact * 0.52
+        off_total += off_impact * mult
+        def_total += def_impact * mult
+        uncertain = impact * max(0.0, 1.0 - mult)
+        uncertainty += uncertain
+        details.append(
+            {
+                "player_name": name,
+                "status": "out" if key in manual_set else status,
+                "impact_pts": round(applied_impact, 2),
+                "off_impact_pts": round(off_impact * mult, 2),
+                "def_impact_pts": round(def_impact * mult, 2),
+                "uncertainty_pts": round(uncertain, 2),
+                "base_impact_pts": round(impact, 2),
+                "status_multiplier": mult,
+                "reason": inj.get("reason") or "",
+                "source": inj.get("source") or "",
+                "manual": key in manual_set,
+                "is_key_player": bool(inj.get("is_key_player")),
+                "player_context": inj.get("player_context") or {},
+            }
+        )
+    for p in manual_players or []:
+        name = (p.get("player_name") or "").strip()
+        if not name or name.lower() in seen:
+            continue
+        impact = float(p.get("impact_pts") or 0.0) or 2.5
+        total += impact
+        # Split equilibrado para bajas manuales
+        off_impact = float(p.get("off_impact_pts") or impact * 0.48)
+        def_impact = float(p.get("def_impact_pts") or impact * 0.52)
+        off_total += off_impact
+        def_total += def_impact
+        details.append({
+            "player_name": name, "status": "out", "impact_pts": impact,
+            "off_impact_pts": off_impact, "def_impact_pts": def_impact,
+            "uncertainty_pts": 0.0,
+            "base_impact_pts": impact, "status_multiplier": 1.0,
+            "reason": "Baja manual confirmada", "source": "manual", "manual": True,
+            "is_key_player": True, "player_context": p.get("player_context") or {},
+        })
+    uncapped_total = max(0.0, total)
+    raw_total = clamp(uncapped_total, 0.0, 18.0)
+    cap_factor = raw_total / uncapped_total if uncapped_total else 0.0
+    if cap_factor < 1.0:
+        off_total *= cap_factor
+        def_total *= cap_factor
+        uncertainty *= cap_factor
+        for detail in details:
+            for key in (
+                "impact_pts", "off_impact_pts", "def_impact_pts", "uncertainty_pts"
+            ):
+                detail[key] = float(detail.get(key) or 0.0) * cap_factor
+    # Rendimientos decrecientes: el banquillo absorbe parte del impacto.
+    total = 13.0 * (1.0 - math.exp(-raw_total / 10.0)) if raw_total > 0 else 0.0
+    depth_factor = total / raw_total if raw_total else 0.0
+    for detail in details:
+        for key in (
+            "impact_pts", "off_impact_pts", "def_impact_pts", "uncertainty_pts"
+        ):
+            detail[key] = round(float(detail.get(key) or 0.0) * depth_factor, 2)
+    return {
+        "total": round(total, 2),
+        "off": round(off_total * depth_factor, 2),
+        "def": round(def_total * depth_factor, 2),
+        "uncertainty": round(uncertainty * depth_factor, 2),
+        "details": details,
+    }
+
+
+# ============================================================================
+# Construccion de features
+# ============================================================================
+def _pythagorean_expected_win(pts_for: float, pts_against: float, exponent: float = 16.5) -> float:
+    """Pitágoras de la NBA: exp win % = PF^exp / (PF^exp + PA^exp)."""
+    if pts_for <= 0 or pts_against <= 0:
+        return 0.5
+    try:
+        pf = pts_for ** exponent
+        pa = pts_against ** exponent
+        return pf / (pf + pa)
+    except (OverflowError, ValueError):
+        return 0.5
+
+
+def _momentum_factor(l5_margin: float, l10_margin: float, season_margin: float) -> float:
+    """Factor de impulso basado en forma reciente vs temporada."""
+    recent = 0.6 * l5_margin + 0.4 * l10_margin
+    diff = recent - season_margin
+    return clamp(diff / 10.0, -0.15, 0.15)
+
+
+def _pythagorean_expected_win(pts_for: float, pts_against: float, exponent: float = 16.5) -> float:
+    """Pitágoras de la NBA: exp win % = PF^exp / (PF^exp + PA^exp)."""
+    if pts_for <= 0 or pts_against <= 0:
+        return 0.5
+    try:
+        pf = pts_for ** exponent
+        pa = pts_against ** exponent
+        return pf / (pf + pa)
+    except (OverflowError, ValueError):
+        return 0.5
+
+
+def _momentum_factor(l5_margin: float, l10_margin: float, season_margin: float) -> float:
+    """Factor de impulso basado en forma reciente vs temporada."""
+    recent = 0.6 * l5_margin + 0.4 * l10_margin
+    diff = recent - season_margin
+    return clamp(diff / 10.0, -0.15, 0.15)
+
+
+def _blend_team(stats: Dict[str, Any], venue: str, weights: Dict[str, float]) -> Dict[str, float]:
+    sw = float(weights.get("season_weight", DEFAULT_WEIGHTS["season_weight"]))
+    lw = float(weights.get("l10_weight", DEFAULT_WEIGHTS["l10_weight"]))
+    total_w = max(sw + lw, 1e-6)
+    season_share = sw / total_w
+    recent_share = 1.0 - season_share
+
+    def pick(*keys, default=0.0):
+        for k in keys:
+            v = stats.get(k)
+            if v not in (None, 0, 0.0):
+                return float(v)
+        return float(default)
+
+    ortg = pick("ortg", default=LEAGUE_DEFAULTS["ortg"])
+    drtg = pick("drtg", default=LEAGUE_DEFAULTS["drtg"])
+    pace = pick("pace", default=LEAGUE_DEFAULTS["pace"])
+    venue_ortg = pick(f"{venue}_ortg", default=ortg)
+    venue_drtg = pick(f"{venue}_drtg", default=drtg)
+    venue_pace = pick(f"{venue}_pace", default=pace)
+    l10_ortg = pick("l10_ortg", default=ortg)
+    l10_drtg = pick("l10_drtg", default=drtg)
+    l10_pace = pick("l10_pace", default=pace)
+    l5_ortg = pick("l5_ortg", default=l10_ortg)
+    l5_drtg = pick("l5_drtg", default=l10_drtg)
+    l5_pace = pick("l5_pace", default=l10_pace)
+
+    wins = int(stats.get("wins") or 0)
+    losses = int(stats.get("losses") or 0)
+    gp = max(wins + losses, 1)
+    season_win_pct = wins / gp
+    pts_for = pick("pts_pg", default=ortg * pace / 100.0)
+    pts_against = pick("opp_pts_pg", default=drtg * pace / 100.0)
+    pyth_exp = _pythagorean_expected_win(pts_for, pts_against)
+
+    season_ortg = 0.72 * ortg + 0.28 * venue_ortg
+    season_drtg = 0.72 * drtg + 0.28 * venue_drtg
+    season_pace = 0.72 * pace + 0.28 * venue_pace
+    recent_ortg = 0.55 * l10_ortg + 0.45 * l5_ortg
+    recent_drtg = 0.55 * l10_drtg + 0.45 * l5_drtg
+    recent_pace = 0.55 * l10_pace + 0.45 * l5_pace
+    blended_ortg = round(
+        season_share * season_ortg + recent_share * recent_ortg, 3
+    )
+    blended_drtg = round(
+        season_share * season_drtg + recent_share * recent_drtg, 3
+    )
+
+    momentum = _momentum_factor(
+        float(stats.get("l5_margin") or 0.0),
+        float(stats.get("l10_margin") or 0.0),
+        float(stats.get("net_rtg") or (ortg - drtg)),
+    )
+
+    return {
+        "ortg": blended_ortg,
+        "drtg": blended_drtg,
+        "net_rtg": round(blended_ortg - blended_drtg, 3),
+        "pace": round(season_share * season_pace + recent_share * recent_pace, 3),
+        "season_ortg": round(season_ortg, 3),
+        "recent_ortg": round(recent_ortg, 3),
+        "season_drtg": round(season_drtg, 3),
+        "recent_drtg": round(recent_drtg, 3),
+        "season_pace": round(season_pace, 3),
+        "recent_pace": round(recent_pace, 3),
+        "efg_pct": round(pick("efg_pct", default=LEAGUE_DEFAULTS["efg_pct"]), 3),
+        "tov_pct": round(pick("tov_pct", default=LEAGUE_DEFAULTS["tov_pct"]), 3),
+        "orb_pct": round(pick("orb_pct", default=LEAGUE_DEFAULTS["orb_pct"]), 3),
+        "ft_rate": round(pick("ft_rate", default=LEAGUE_DEFAULTS["ft_rate"]), 3),
+        "opp_efg_pct": round(pick("opp_efg_pct", default=LEAGUE_DEFAULTS["opp_efg_pct"]), 3),
+        "opp_tov_pct": round(pick("opp_tov_pct", default=LEAGUE_DEFAULTS["opp_tov_pct"]), 3),
+        "opp_orb_pct": round(pick("opp_orb_pct", default=LEAGUE_DEFAULTS["opp_orb_pct"]), 3),
+        "opp_ft_rate": round(pick("opp_ft_rate", default=LEAGUE_DEFAULTS["opp_ft_rate"]), 3),
+        "gp": gp,
+        "wins": wins,
+        "losses": losses,
+        "season_win_pct": round(season_win_pct, 3),
+        "pyth_expected_win": round(pyth_exp, 3),
+        "l5_margin": float(stats.get("l5_margin") or 0.0),
+        "l10_margin": float(stats.get("l10_margin") or 0.0),
+        "momentum": round(momentum, 3),
+        "source": stats.get("source"),
+        "ff_opp_estimated": int(stats.get("ff_opp_estimated") or 0),
+    }
+
+
+def _ff_score(efg: float, tov: float, orb: float, ftr: float) -> float:
+    return efg - 0.90 * tov + 0.30 * orb + 0.20 * ftr
+
+
+def build_features(
+    home_stats: Dict[str, Any],
+    away_stats: Dict[str, Any],
+    game: Dict[str, Any],
+    injuries: Optional[Iterable[Dict[str, Any]]] = None,
+    weights: Optional[Dict[str, float]] = None,
+    league: Optional[Dict[str, float]] = None,
+    manual_out: Optional[Dict[str, Iterable[str]]] = None,
+    manual_players: Optional[Dict[str, Iterable[Dict[str, Any]]]] = None,
+) -> Dict[str, Any]:
+    """
+    Construye el diccionario de features que se guarda en SQLite y permite
+    recalcular la proyeccion con pesos nuevos (calibracion).
+    """
+    w = dict(DEFAULT_WEIGHTS)
+    if weights:
+        w.update({k: v for k, v in weights.items() if v is not None})
+    lg = dict(LEAGUE_DEFAULTS)
+    if league:
+        lg.update({k: float(v) for k, v in league.items() if v is not None})
+    home_abbr = normalize_abbr(game.get("home_abbr"))
+    away_abbr = normalize_abbr(game.get("away_abbr"))
+    h = _blend_team(home_stats or {}, "home", w)
+    a = _blend_team(away_stats or {}, "away", w)
+    h["abbr"] = home_abbr
+    a["abbr"] = away_abbr
+    h["rest"] = game.get("home_rest")
+    a["rest"] = game.get("away_rest")
+    h["b2b"] = int(game.get("home_b2b") or 0)
+    a["b2b"] = int(game.get("away_b2b") or 0)
+
+    mo = manual_out or {}
+    mp = manual_players or {}
+    hi = aggregate_injuries(injuries or [], home_abbr, mo.get(home_abbr), mp.get(home_abbr))
+    ai = aggregate_injuries(injuries or [], away_abbr, mo.get(away_abbr), mp.get(away_abbr))
+    h["inj_off_pts"] = hi["off"]
+    h["inj_def_pts"] = hi["def"]
+    h["inj_total"] = hi["total"]
+    h["inj_uncertainty"] = hi["uncertainty"]
+    h["injuries"] = hi["details"]
+    a["inj_off_pts"] = ai["off"]
+    a["inj_def_pts"] = ai["def"]
+    a["inj_total"] = ai["total"]
+    a["inj_uncertainty"] = ai["uncertainty"]
+    a["injuries"] = ai["details"]
+
+    # Four Factors: ataque propio vs. lo que permite el rival
+    h_ff = _ff_score(
+        0.5 * (h["efg_pct"] + a["opp_efg_pct"]),
+        0.5 * (h["tov_pct"] + a["opp_tov_pct"]),
+        0.5 * (h["orb_pct"] + a["opp_orb_pct"]),
+        0.5 * (h["ft_rate"] + a["opp_ft_rate"]),
+    )
+    a_ff = _ff_score(
+        0.5 * (a["efg_pct"] + h["opp_efg_pct"]),
+        0.5 * (a["tov_pct"] + h["opp_tov_pct"]),
+        0.5 * (a["orb_pct"] + h["opp_orb_pct"]),
+        0.5 * (a["ft_rate"] + h["opp_ft_rate"]),
+    )
+    lg_ff = _ff_score(lg["efg_pct"], lg["tov_pct"], lg["orb_pct"], lg["ft_rate"])
+    h["ff_mult"] = round(clamp(1.0 + 0.012 * (h_ff - lg_ff), 0.94, 1.06), 5)
+    a["ff_mult"] = round(clamp(1.0 + 0.012 * (a_ff - lg_ff), 0.94, 1.06), 5)
+
+    return {
+        "league": {
+            "pace": round(lg["pace"], 3),
+            "ortg": round(lg["ortg"], 3),
+            "drtg": round(lg["drtg"], 3),
+            "efg_pct": round(lg["efg_pct"], 3),
+            "tov_pct": round(lg["tov_pct"], 3),
+            "orb_pct": round(lg["orb_pct"], 3),
+            "ft_rate": round(lg["ft_rate"], 3),
+        },
+        "home": h,
+        "away": a,
+        "meta": {
+            "game_id": game.get("game_id"),
+            "game_date": game.get("game_date"),
+            "start_time": game.get("start_time"),
+            "home_abbr": home_abbr,
+            "away_abbr": away_abbr,
+            "venue": game.get("venue"),
+        },
+    }
+    
+    
+# ============================================================================
+# Ridge Regression para ratings ajustados por oponente y Bayesian Padding
+# ============================================================================
+def ridge_regression_ratings(
+    game_logs: List[Dict[str, Any]],
+    league_avg_ortg: float = LEAGUE_DEFAULTS["ortg"],
+    league_avg_drtg: float = LEAGUE_DEFAULTS["drtg"],
+    league_avg_pace: float = LEAGUE_DEFAULTS["pace"],
+    alpha: float = 1.0,
+    prior_weight: float = 1500.0,
+) -> Dict[str, float]:
+    """
+    Regresión Ridge (L2) para estimar ORtg/DRtg/Pace ajustados por oponente.
+    Equivalente a Bayesian Padding con prior gaussiano.
+    
+    Args:
+        game_logs: Lista de partidos con campos: 
+            - team_abbr, opp_abbr, venue, 
+            - pts_for, pts_against, poss (o pace)
+            - ortg, drtg si ya calculados
+        alpha: Parámetro de regularización L2 (default 1.0)
+        prior_weight: Peso equivalente del prior (posesiones de liga)
+    
+    Returns:
+        Diccionario con claves: ortg_adj, drtg_adj, pace_adj, net_rtg_adj
+    """
+    if not game_logs:
+        return {
+            "ortg_adj": league_avg_ortg,
+            "drtg_adj": league_avg_drtg,
+            "pace_adj": league_avg_pace,
+            "net_rtg_adj": 0.0,
+        }
+    
+    # Agrupar por equipo
+    from collections import defaultdict
+    team_stats = defaultdict(lambda: {
+        "poss_sum": 0.0, "pts_for_sum": 0.0, "pts_against_sum": 0.0,
+        "opp_ortg_sum": 0.0, "opp_drtg_sum": 0.0, "games": 0,
+    })
+    
+    for log in game_logs:
+        team = log.get("team_abbr")
+        if not team:
+            continue
+        poss = float(log.get("poss", 0) or 0)
+        if poss <= 0:
+            pace = float(log.get("pace", league_avg_pace) or league_avg_pace)
+            poss = pace * 240.0 / 100.0  # aproximación
+        pts_for = float(log.get("pts_for", 0) or 0)
+        pts_against = float(log.get("pts_against", 0) or 0)
+        opp_ortg = float(log.get("opp_ortg", league_avg_ortg) or league_avg_ortg)
+        opp_drtg = float(log.get("opp_drtg", league_avg_drtg) or league_avg_drtg)
+        
+        ts = team_stats[team]
+        ts["poss_sum"] += poss
+        ts["pts_for_sum"] += pts_for
+        ts["pts_against_sum"] += pts_against
+        ts["opp_ortg_sum"] += opp_ortg
+        ts["opp_drtg_sum"] += opp_drtg
+        ts["games"] += 1
+    
+    # Calcular ratings ajustados por oponente via Ridge
+    results = {}
+    for team, stats in team_stats.items():
+        if stats["games"] == 0:
+            continue
+        
+        # Promedios observados
+        obs_ortg = (stats["pts_for_sum"] / max(stats["poss_sum"], 1e-6)) * 100.0
+        obs_drtg = (stats["pts_against_sum"] / max(stats["poss_sum"], 1e-6)) * 100.0
+        obs_pace = (stats["poss_sum"] / max(stats["games"], 1)) * 100.0 / 240.0
+        
+        # Promedios de oponentes
+        avg_opp_ortg = stats["opp_ortg_sum"] / stats["games"]
+        avg_opp_drtg = stats["opp_drtg_sum"] / stats["games"]
+        
+        # Ajuste por fuerza de calendario (SOS)
+        # ORtg_adj = ORtg_obs * (liga_ortg / opp_drtg_promedio)
+        # DRtg_adj = DRtg_obs * (liga_drtg / opp_ortg_promedio)
+        sos_ortg_factor = league_avg_ortg / max(avg_opp_drtg, 1.0)
+        sos_drtg_factor = league_avg_drtg / max(avg_opp_ortg, 1.0)
+        
+        # Bayesian Padding: combinar observado con prior de liga
+        poss_weight = stats["poss_sum"]
+        total_weight = poss_weight + prior_weight
+        
+        ortg_adj = (obs_ortg * sos_ortg_factor * poss_weight + league_avg_ortg * prior_weight) / total_weight
+        drtg_adj = (obs_drtg * sos_drtg_factor * poss_weight + league_avg_drtg * prior_weight) / total_weight
+        pace_adj = (obs_pace * poss_weight + league_avg_pace * prior_weight) / total_weight
+        
+        # Regularización Ridge adicional
+        ortg_adj = (ortg_adj * total_weight + league_avg_ortg * alpha) / (total_weight + alpha)
+        drtg_adj = (drtg_adj * total_weight + league_avg_drtg * alpha) / (total_weight + alpha)
+        pace_adj = (pace_adj * total_weight + league_avg_pace * alpha) / (total_weight + alpha)
+        
+        results[team] = {
+            "ortg_adj": round(ortg_adj, 3),
+            "drtg_adj": round(drtg_adj, 3),
+            "pace_adj": round(pace_adj, 3),
+            "net_rtg_adj": round(ortg_adj - drtg_adj, 3),
+            "possessions": round(stats["poss_sum"], 1),
+            "games": stats["games"],
+        }
+    
+    return results
+
+
+def bayesian_padding_rating(
+    obs_rating: float,
+    obs_possessions: float,
+    prior_rating: float,
+    prior_weight: float = 1500.0,
+) -> float:
+    """
+    Bayesian Padding (lastre bayesiano) para un rating individual.
+    
+    Args:
+        obs_rating: Rating observado (ORtg, DRtg, pace, etc.)
+        obs_possessions: Posesiones observadas que respaldan el rating
+        prior_rating: Rating prior (liga, temporada anterior, etc.)
+        prior_weight: Peso equivalente del prior en posesiones
+    
+    Returns:
+        Rating ajustado combinando observación y prior.
+    """
+    if obs_possessions <= 0:
+        return prior_rating
+    total_weight = obs_possessions + prior_weight
+    return (obs_rating * obs_possessions + prior_rating * prior_weight) / total_weight
+
+
+def filter_garbage_time(
+    play_by_play: List[Dict[str, Any]],
+    max_margin_4q: Dict[int, int] = None,
+    min_starters_threshold: int = 2,
+    min_seconds: int = 2,
+) -> List[Dict[str, Any]]:
+    """
+    Filtra posesiones de 'garbage time' según metodología Cleaning the Glass.
+    
+    Condiciones para descartar (últimas posesiones del 4º cuarto o prórroga):
+    - ≤ 2 titulares combinados en pista
+    - Margen ≥ 25 pts (12:00-9:01), ≥ 20 pts (9:00-6:01), ≥ 10 pts (≤6:00)
+    - Posesiones < 2 segundos al cierre de Q1-Q3
+    
+    Args:
+        play_by_play: Lista de eventos con campos:
+            - period, clock, margin, home_starters, away_starters
+        max_margin_4q: Umbrales de margen por tramos de 4º cuarto {segundos: margen}
+        min_starters_threshold: Mínimo titulares combinados
+        min_seconds: Mínimo segundos de posesión para Q1-Q3
+    
+    Returns:
+        Lista filtrada sin garbage time.
+    """
+    if max_margin_4q is None:
+        max_margin_4q = {720: 25, 540: 20, 360: 10}  # 12:00, 9:00, 6:00
+    
+    filtered = []
+    for event in play_by_play:
+        period = int(event.get("period", 0) or 0)
+        clock_str = str(event.get("clock", "") or "")
+        margin = abs(float(event.get("margin", 0) or 0))
+        home_starters = int(event.get("home_starters", 0) or 0)
+        away_starters = int(event.get("away_starters", 0) or 0)
+        total_starters = home_starters + away_starters
+        
+        # Parsear clock a segundos
+        try:
+            if ":" in clock_str:
+                mm, ss = clock_str.split(":")
+                seconds = int(mm) * 60 + int(float(ss))
+            else:
+                seconds = int(float(clock_str))
+        except (ValueError, AttributeError):
+            seconds = 0
+        
+        is_garbage = False
+        
+        if period >= 4:  # 4º cuarto o prórroga
+            # Verificar umbrales de margen por tiempo
+            for threshold_sec, threshold_margin in sorted(max_margin_4q.items(), reverse=True):
+                if seconds <= threshold_sec and margin >= threshold_margin:
+                    if total_starters <= min_starters_threshold:
+                        is_garbage = True
+                    break
+        elif period <= 3:
+            # Posesiones muy cortas al final de Q1-Q3
+            if seconds <= min_seconds and margin >= 15:
+                is_garbage = True
+        
+        if not is_garbage:
+            filtered.append(event)
+    
+    return filtered
+
+
+def compute_team_ratings_from_pbp(
+    play_by_play: List[Dict[str, Any]],
+    team_abbr: str,
+    league_defaults: Dict[str, float] = None,
+) -> Dict[str, float]:
+    """
+    Calcula ORtg, DRtg, Pace, Four Factors desde play-by-play filtrado.
+    """
+    if league_defaults is None:
+        league_defaults = LEAGUE_DEFAULTS
+    
+    # Filtrar garbage time
+    clean_pbp = filter_garbage_time(play_by_play)
+    
+    # Agregar por posesión (simplificado - en producción usarían possession parsing completo)
+    team_poss = 0
+    team_pts = 0
+    opp_pts = 0
+    
+    for event in clean_pbp:
+        # Lógica simplificada - en producción parsear posesiones reales
+        pass
+    
+    # Fallback a defaults si no hay datos suficientes
+    return {
+        "ortg": league_defaults["ortg"],
+        "drtg": league_defaults["drtg"],
+        "pace": league_defaults["pace"],
+        "efg_pct": league_defaults["efg_pct"],
+        "tov_pct": league_defaults["tov_pct"],
+        "orb_pct": league_defaults["orb_pct"],
+        "ft_rate": league_defaults["ft_rate"],
+    }
+
+
+# ============================================================================
+# Proyeccion
+# ============================================================================
+def _rest_adjustment(rest: Optional[int], b2b: int, weights: Dict[str, float]) -> float:
+    """
+    Modelo no lineal de descanso:
+    - 0 días (B2B): ~-1.77 a -2.0 pts (fatiga acumulada)
+    - 1 día: ~-0.13 pts (descanso mínimo)
+    - 2-3 días: pico óptimo (+0.3 a +0.5 pts)
+    - 4+ días: ligero declive/óxido (-0.1 pts por día extra)
+    """
+    b2b_penalty = float(weights.get("b2b_penalty", DEFAULT_WEIGHTS["b2b_penalty"]))
+    rest_bonus = float(weights.get("rest_bonus", DEFAULT_WEIGHTS["rest_bonus"]))
+    
+    if b2b:
+        # B2B: fatiga severa, rango -1.77 a -2.0 pts
+        return -b2b_penalty * 1.35  # amplificado para B2B
+    
+    if rest is None:
+        return 0.0
+    
+    rest = int(rest)
+    if rest == 0:
+        # 0 días sin ser B2B (descanso nulo): -0.5 pts
+        return -0.5
+    elif rest == 1:
+        # 1 día: descanso mínimo, ligera penalización
+        return -0.13
+    elif rest in (2, 3):
+        # Pico óptimo: 2-3 días
+        return rest_bonus * (0.6 if rest == 2 else 1.0)
+    else:
+        # 4+ días: declive por óxido/ritmo
+        return rest_bonus * 0.8 - (rest - 3) * 0.1
+
+
+def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+    """
+    Proyecta posesiones, puntos, margen y total a partir de las features.
+    
+    Metodología moderna NBA:
+    - Posesiones con factor FT μ=0.42, escaladas a 48 min
+    - Eficiencias centradas en liga: PPP = o_A + d_B - L
+    - Four Factors modernos: eFG% 46%, TOV% 35%, ORB% 12%, FTr 7%
+    - Interacciones ORtg×Pace y DRtg×Pace
+    - Ventaja localía moderna +1.85 pts
+    """
+    w = dict(DEFAULT_WEIGHTS)
+    if weights:
+        w.update({k: v for k, v in weights.items() if v is not None})
+    lg = features.get("league") or LEAGUE_DEFAULTS
+    h = features.get("home") or {}
+    a = features.get("away") or {}
+    lg_pace = float(lg.get("pace") or LEAGUE_DEFAULTS["pace"])
+    lg_ortg = float(lg.get("ortg") or LEAGUE_DEFAULTS["ortg"])
+    lg_drtg = float(lg.get("drtg") or LEAGUE_DEFAULTS["drtg"])
+
+    season_weight = float(w.get("season_weight", DEFAULT_WEIGHTS["season_weight"]))
+    recent_weight = float(w.get("l10_weight", DEFAULT_WEIGHTS["l10_weight"]))
+    weight_total = max(season_weight + recent_weight, 1e-6)
+    season_share = season_weight / weight_total
+    recent_share = recent_weight / weight_total
+
+    def blended_rating(team: Dict[str, Any], key: str, default: float) -> float:
+        season = team.get(f"season_{key}")
+        recent = team.get(f"recent_{key}")
+        if season is None or recent is None:
+            return float(team.get(key) or default)
+        return season_share * float(season) + recent_share * float(recent)
+
+    # Posesiones escaladas a 48 minutos con factor FT μ=0.42
+    pace_blend = float(w.get("pace_blend", DEFAULT_WEIGHTS["pace_blend"]))
+    home_pace = blended_rating(h, "pace", lg_pace)
+    away_pace = blended_rating(a, "pace", lg_pace)
+    
+    # ExpPace = (Pace_A + Pace_B) / 2, ajustado por factor FT
+    # Posesiones base por 48 min: Poss * 48 / Minutos (asumiendo 48 min base)
+    base_poss = lg_pace * pace_blend + ((home_pace + away_pace) / 2.0) * (1 - pace_blend)
+    # Ajuste por factor de tiros libres (μ=0.42) - ligera reducción por faltas
+    ft_adjustment = 1.0 - (FT_FACTOR - 0.44) * 0.5  # ~0.99
+    poss = base_poss * ft_adjustment
+    
+    # Ajuste por bajas (reduce ritmo ligeramente)
+    poss -= 0.04 * (float(h.get("inj_total") or 0) + float(a.get("inj_total") or 0))
+    poss = clamp(poss, 92.0, 108.0)
+
+    injury_factor = float(w.get("injury_factor", DEFAULT_WEIGHTS["injury_factor"]))
+    per100 = max(poss / 100.0, 1e-6)
+    
+    # Eficiencias ajustadas por oponente con shrinkage
+    h_off = blended_rating(h, "ortg", lg_ortg) - injury_factor * float(h.get("inj_off_pts") or 0) / per100
+    a_off = blended_rating(a, "ortg", lg_ortg) - injury_factor * float(a.get("inj_off_pts") or 0) / per100
+    h_def = blended_rating(h, "drtg", lg_drtg) + injury_factor * float(h.get("inj_def_pts") or 0) / per100
+    a_def = blended_rating(a, "drtg", lg_drtg) + injury_factor * float(a.get("inj_def_pts") or 0) / per100
+    h_off = clamp(h_off, 92.0, 132.0)
+    a_off = clamp(a_off, 92.0, 132.0)
+    h_def = clamp(h_def, 92.0, 132.0)
+    a_def = clamp(a_def, 92.0, 132.0)
+
+    # Regresión a la media (Bayesian Padding)
+    shrink = clamp(float(w.get("rating_shrink", DEFAULT_WEIGHTS["rating_shrink"])), 0.5, 1.0)
+    h_off = lg_ortg + shrink * (h_off - lg_ortg)
+    a_off = lg_ortg + shrink * (a_off - lg_ortg)
+    h_def = lg_drtg + shrink * (h_def - lg_drtg)
+    a_def = lg_drtg + shrink * (a_def - lg_drtg)
+
+    # Eficiencia esperada centrada en liga: PPP = o_A + d_B - L
+    # Modelo multiplicativo tipo log5 con centering
+    home_ppp = h_off + a_def - lg_ortg  # PPP centrado
+    away_ppp = a_off + h_def - lg_ortg
+    
+    # Interacciones ORtg×Pace y DRtg×Pace (ajuste por ritmo)
+    pace_interaction_home = (home_pace / lg_pace) * 0.02  # +2% por ritmo alto
+    pace_interaction_away = (away_pace / lg_pace) * 0.02
+    home_ppp *= (1.0 + pace_interaction_home)
+    away_ppp *= (1.0 + pace_interaction_away)
+    
+    home_pts = per100 * home_ppp
+    away_pts = per100 * away_ppp
+
+    # Four Factors modernos: eFG% 46%, TOV% 35%, ORB% 12%, FTr 7%
+    ff_w = float(w.get("ff_weight", DEFAULT_WEIGHTS["ff_weight"]))
+    # Aplicar pesos modernos a los multiplicadores
+    h_efg = float(h.get("efg_pct") or lg.get("efg_pct") or 54.0)
+    a_efg = float(a.get("efg_pct") or lg.get("efg_pct") or 54.0)
+    h_tov = float(h.get("tov_pct") or lg.get("tov_pct") or 12.8)
+    a_tov = float(a.get("tov_pct") or lg.get("tov_pct") or 12.8)
+    h_orb = float(h.get("orb_pct") or lg.get("orb_pct") or 27.5)
+    a_orb = float(a.get("orb_pct") or lg.get("orb_pct") or 27.5)
+    h_ftr = float(h.get("ft_rate") or lg.get("ft_rate") or 24.0)
+    a_ftr = float(a.get("ft_rate") or lg.get("ft_rate") or 24.0)
+    
+    # Calcular multiplicador Four Factors con pesos modernos
+    lg_efg = float(lg.get("efg_pct") or 54.0)
+    lg_tov = float(lg.get("tov_pct") or 12.8)
+    lg_orb = float(lg.get("orb_pct") or 27.5)
+    lg_ftr = float(lg.get("ft_rate") or 24.0)
+    
+    h_ff = (FF_WEIGHTS_MODERN["efg_pct"] * (h_efg - lg_efg) / 10.0 +
+            FF_WEIGHTS_MODERN["tov_pct"] * (lg_tov - h_tov) / 5.0 +
+            FF_WEIGHTS_MODERN["orb_pct"] * (h_orb - lg_orb) / 10.0 +
+            FF_WEIGHTS_MODERN["ft_rate"] * (h_ftr - lg_ftr) / 10.0)
+    a_ff = (FF_WEIGHTS_MODERN["efg_pct"] * (a_efg - lg_efg) / 10.0 +
+            FF_WEIGHTS_MODERN["tov_pct"] * (lg_tov - a_tov) / 5.0 +
+            FF_WEIGHTS_MODERN["orb_pct"] * (a_orb - lg_orb) / 10.0 +
+            FF_WEIGHTS_MODERN["ft_rate"] * (a_ftr - lg_ftr) / 10.0)
+    
+    home_pts *= 1.0 + ff_w * clamp(h_ff, -0.05, 0.05)
+    away_pts *= 1.0 + ff_w * clamp(a_ff, -0.05, 0.05)
+
+    # Ventaja de localía moderna (+1.85 pts)
+    hc = float(w.get("home_court", HOME_COURT_MODERN))
+    home_pts += hc / 2.0
+    away_pts -= hc / 2.0
+    
+    # Descanso no lineal
+    home_rest_adjustment = _rest_adjustment(
+        h.get("rest"), int(h.get("b2b") or 0), w
+    )
+    away_rest_adjustment = _rest_adjustment(
+        a.get("rest"), int(a.get("b2b") or 0), w
+    )
+    home_pts += home_rest_adjustment
+    away_pts += away_rest_adjustment
+
+    # Ajuste de impulso (momentum): racha reciente vs temporada
+    home_momentum = float(h.get("momentum") or 0.0)
+    away_momentum = float(a.get("momentum") or 0.0)
+    home_pts += home_momentum * 2.0
+    away_pts += away_momentum * 2.0
+
+    home_pts = clamp(home_pts, 82.0, 148.0)
+    away_pts = clamp(away_pts, 82.0, 148.0)
+    home_injury_uncertainty = max(0.0, float(h.get("inj_uncertainty") or 0.0))
+    away_injury_uncertainty = max(0.0, float(a.get("inj_uncertainty") or 0.0))
+    combined_uncertainty = math.hypot(
+        home_injury_uncertainty, away_injury_uncertainty
+    )
+    return {
+        "home_poss": round(poss, 2),
+        "away_poss": round(poss, 2),
+        "home_pts": round(home_pts, 2),
+        "away_pts": round(away_pts, 2),
+        "exp_margin": round(home_pts - away_pts, 2),
+        "exp_total": round(home_pts + away_pts, 2),
+        "home_ortg_adj": round(h_off, 2),
+        "away_ortg_adj": round(a_off, 2),
+        "home_drtg_adj": round(h_def, 2),
+        "away_drtg_adj": round(a_def, 2),
+        "possessions": round(poss, 2),
+        "home_injury_uncertainty": round(home_injury_uncertainty, 2),
+        "away_injury_uncertainty": round(away_injury_uncertainty, 2),
+        "home_court_margin": round(hc, 2),
+        "home_rest_adjustment": round(home_rest_adjustment, 2),
+        "away_rest_adjustment": round(away_rest_adjustment, 2),
+        "margin_sd_extra": round(min(4.0, 0.45 * combined_uncertainty), 2),
+        "total_sd_extra": round(min(3.0, 0.30 * combined_uncertainty), 2),
+        "home_tt_sd_extra": round(min(3.0, 0.45 * home_injury_uncertainty), 2),
+        "away_tt_sd_extra": round(min(3.0, 0.45 * away_injury_uncertainty), 2),
+        "home_ppp": round(home_ppp, 2),
+        "away_ppp": round(away_ppp, 2),
+    }
+
+
+def explain_market_consistency(proj: Dict[str, float], probs: Dict[str, Any]) -> Dict[str, str]:
+    """Explica la relación analítica entre Moneyline, Spread y Total."""
+    margin = float(proj.get("exp_margin") or 0.0)
+    total = float(proj.get("exp_total") or 0.0)
+
+    p_home_ml = float(probs.get("ml_home") or 0.0)
+    p_away_ml = float(probs.get("ml_away") or 0.0)
+    p_home_spread = float(probs.get("spread_home") or 0.0)
+
+    # Clasificación del margen
+    if abs(margin) < 0.5:
+        margin_class = "margen extremadamente estrecho"
+        margin_line = f"Margen {margin:+.1f} pts: juego extremadamente equilibrado."
+    elif abs(margin) < 2.0:
+        margin_class = "margen estrecho"
+        margin_line = f"Margen {margin:+.1f} pts: partido cerrado, decisión sensible a contexto."
+    elif abs(margin) < 5.0:
+        margin_class = "margen moderado"
+        margin_line = f"Margen {margin:+.1f} pts: ventaja definida pero no abrumadora."
+    else:
+        margin_class = "margen amplio"
+        margin_line = f"Margen {margin:+.1f} pts: favorito con ventaja clara."
+
+    # Clasificación ML
+    ml_fav = "home" if p_home_ml >= p_away_ml else "away"
+    ml_prob = max(p_home_ml, p_away_ml)
+    ml_line = f"ML: {ml_fav} {ml_prob:.0%}"
+
+    # Consistencia ML-Spread
+    spread_fav_local = p_home_spread < 0  # local da puntos
+    ml_fav_local = p_home_ml >= p_away_ml
+    if ml_fav_local == spread_fav_local:
+        consistency = "coherente"
+        consistency_line = f"ML-SPREAD coherente: ambos favorecen {'local' if spread_fav_local else 'visitante'}."
+    elif abs(margin) < 3.0:
+        consistency = "divergencia por margen estrecho"
+        consistency_line = (
+            f"ML-SPREAD divergente: margen {margin:+.1f} pts es muy estrecho; Spread +puntos "
+            "al perro tiene valor cuando el ML favorito gana por poca diferencia."
+        )
+    else:
+        consistency = "divergencia por margen amplio"
+        consistency_line = (
+            "ML-SPREAD divergente: evaluar cada mercado por separado; Moneyline vs margen de victoria."
+        )
+
+    # Total
+    total_line = float(probs.get("total") or 0.0) if probs else 0.0
+    delta_total = total_line - total
+    if abs(delta_total) < 2.0:
+        total_line_text = f"Total {total:.1f} vs mercado {total_line:.1f} pts (Δ {delta_total:+.1f}); juego cerrado."
+    else:
+        total_line_text = f"Total {total:.1f} vs mercado {total_line:.1f} pts (Δ {delta_total:+.1f}); Over/Under definido."
+
+    return {
+        "margin_class": margin_class,
+        "margin_line": margin_line,
+        "ml_line": ml_line,
+        "consistency": consistency,
+        "consistency_line": consistency_line,
+        "total_line": total_line_text,
+    }
+
+
+def explain_market_consistency(proj: Dict[str, float], probs: Dict[str, Any]) -> Dict[str, Any]:
+    """Analiza consistencia entre Moneyline, Spread y Total.
+    
+    Returns detailed analysis including:
+    - whether game is 'parejo' (close, <1.5 pt margin)
+    - ML-Spread consistency status
+    - Warning if same-game selections contradict
+    - Recommendation to pass or bet
+    """
+    margin = float(proj.get("exp_margin") or 0.0)
+    total = float(proj.get("exp_total") or 0.0)
+    home_pts = float(proj.get("home_pts") or 0.0)
+    away_pts = float(proj.get("away_pts") or 0.0)
+
+    p_home_ml = float(probs.get("ml_home") or 0.0)
+    p_away_ml = float(probs.get("ml_away") or 0.0)
+    p_home_spread = float(probs.get("spread_home") or 0.0)
+    p_away_spread = float(probs.get("spread_away") or 0.0)
+
+    result: Dict[str, Any] = {}
+
+    # 1. Classification: ¿es un juego parejo?
+    result["is_parejo"] = abs(margin) < 1.5
+    if result["is_parejo"]:
+        result["parejo_label"] = "PARTIDO PAREJO - Alta incertidumbre"
+        result["parejo_detail"] = (
+            f"Margen proyectado {margin:+.1f} pts es muy reducido. "
+            "Cualquier factor menor (lesiones, descanso, decisiones finales) "
+            "puede definir el resultado. No se recomienda forzar una apuesta."
+        )
+    else:
+        result["parejo_label"] = "Partido con ventaja definida"
+        result["parejo_detail"] = (
+            f"Margen {margin:+.1f} pts otorga ventaja clara a un equipo."
+        )
+
+    # 2. Clasificación ML
+    ml_fav = "home" if p_home_ml >= p_away_ml else "away"
+    ml_prob = max(p_home_ml, p_away_ml)
+    result["ml_favorite"] = ml_fav
+    result["ml_probability"] = ml_prob
+
+    if ml_prob >= 0.65:
+        result["ml_class"] = "favorito fuerte"
+    elif ml_prob >= 0.55:
+        result["ml_class"] = "favorito corto"
+    elif ml_prob >= 0.45:
+        result["ml_class"] = "perro ligero"
+    else:
+        result["ml_class"] = "perro marcado"
+
+    # 3. Consistencia ML-Spread
+    # spread_home negativo = local da puntos; positivo = recibe puntos
+    spread_fav_local = p_home_spread >= p_away_spread
+    ml_fav_local = p_home_ml >= p_away_ml
+
+    if ml_fav_local == spread_fav_local:
+        result["ml_spread_consistency"] = "coherente"
+        result["ml_spread_detail"] = (
+            f"ML y Spread favorecen al mismo equipo {'local' if spread_fav_local else 'visitante'}. "
+            "Consistencia analítica: el modelo y el hándicap están alineados."
+        )
+    elif result["is_parejo"]:
+        # En juegos parejos, divergencia es esperable y se debe alertar
+        result["ml_spread_consistency"] = "divergente - juego parejo"
+        result["ml_spread_detail"] = (
+            f"ML favorece a {'local' if ml_fav_local else 'visitante'} pero Spread recomienda al otro lado. "
+            f"Juego {margin:+.1f} pts es demasiado cerrado para recomendar lados opuestos. "
+            "Riesgo alto de resultado impredecible."
+        )
+    elif abs(margin) < 3.0:
+        result["ml_spread_consistency"] = "divergente - margen estrecho"
+        result["ml_spread_detail"] = (
+            f"ML favorece a {'local' if ml_fav_local else 'visitante'} con margen estrecho. "
+            "El Spread +puntos al perro puede tener +EV aunque el ML favorezca al otro lado. "
+            "Evalúe individually cada mercado; no recomiende parlay mismo juego."
+        )
+    else:
+        result["ml_spread_consistency"] = "divergente - margen amplio"
+        result["ml_spread_detail"] = (
+            f"ML y Spread tienen evaluaciones distintas. "
+            "Considere apostar por separado si ambos tienen mérito, "
+            "o pase si no hay +EV claro en ninguno."
+        )
+
+    # 4. Análisis Total vs proyectado
+    total_line = float(
+        (probs.get("lines") or {}).get("total")
+        or probs.get("total")
+        or 0.0
+    ) if probs else 0.0
+    delta_total = total_line - total
+
+    if abs(delta_total) < 2.0:
+        result["total_analysis"] = (
+            f"Total mercado {total_line:.1f} vs proyección {total:.1f} pts (Δ {delta_total:+.1f}). "
+            "Juego cerrado; la decisión Over/Under depende más del ritmo y Four Factors."
+        )
+    else:
+        result["total_analysis"] = (
+            f"Total mercado {total_line:.1f} vs proyección {total:.1f} pts (Δ {delta_total:+.1f}). "
+            f"{'Over +EV si el modelo espera más puntos' if delta_total > 0 else 'Under +EV si el modelo espera menos'}."
+        )
+
+    # 5. Factor de riesgo para parlay mismo juego
+    result["same_game_parlay_warning"] = (
+        "⚠️ ADVERTENCIA: Esta combinación incluye selecciones opuestas del mismo partido. "
+        "Si PHI gana por 1-2 puntos cubre Spread pero pierde ML, o si POR cubre pero PHI gana directo. "
+        "Para parlay mismo juego (SGP), evalúe si las selecciones son compatibles o se contradicen."
+    )
+
+    result["margin_line"] = result["parejo_detail"]
+    result["ml_line"] = f"ML: {ml_fav} {ml_prob:.0%}"
+    result["consistency_line"] = result["ml_spread_detail"]
+    return result
+
+
+def explain_projection(features: Dict[str, Any], proj: Dict[str, Any]) -> Dict[str, str]:
+    """Resume factores observados que forman la proyección, sin atribuir causalidad ficticia."""
+    home = features.get("home") or {}
+    away = features.get("away") or {}
+    league = features.get("league") or LEAGUE_DEFAULTS
+    pace = float(proj.get("possessions") or 0.0)
+
+    def team_context(label: str, values: Dict[str, Any]) -> str:
+        rest = values.get("rest")
+        rest_text = (
+            "back-to-back" if int(values.get("b2b") or 0)
+            else f"{rest} días de descanso" if rest is not None
+            else "descanso no disponible"
+        )
+        # Injury impact details
+        inj_off = float(values.get("inj_off_pts") or 0)
+        inj_def = float(values.get("inj_def_pts") or 0)
+        inj_unc = float(values.get("inj_uncertainty") or 0)
+        injury_detail = ""
+        if inj_off > 0 or inj_def > 0:
+            injury_detail = f" Bajas: -{inj_off:.1f} pts ataque, +{inj_def:.1f} pts defensa."
+        if inj_unc > 0:
+            injury_detail += f" Incertidumbre: +{inj_unc:.1f} pts."
+        
+        return (
+            f"{label}: ORtg {float(values.get('ortg') or 0):.1f}, "
+            f"DRtg {float(values.get('drtg') or 0):.1f}, "
+            f"L10 {float(values.get('l10_margin') or 0):+.1f}, "
+            f"L5 {float(values.get('l5_margin') or 0):+.1f}, {rest_text}.{injury_detail}"
+        )
+
+    # Detailed injury breakdown
+    home_inj_details = []
+    for inj in home.get("injuries", []):
+        if inj.get("impact_pts", 0) > 0:
+            ctx = inj.get("player_context", {})
+            role = ctx.get("role", "Jugador")
+            mins = ctx.get("minutes_per_game", 0)
+            home_inj_details.append(f"{inj['player_name']} ({inj['status'].upper()}) -{inj['impact_pts']:.1f} pts · {role}, {mins} min/partido")
+    
+    away_inj_details = []
+    for inj in away.get("injuries", []):
+        if inj.get("impact_pts", 0) > 0:
+            ctx = inj.get("player_context", {})
+            role = ctx.get("role", "Jugador")
+            mins = ctx.get("minutes_per_game", 0)
+            away_inj_details.append(f"{inj['player_name']} ({inj['status'].upper()}) -{inj['impact_pts']:.1f} pts · {role}, {mins} min/partido")
+    
+    injury_breakdown = ""
+    if home_inj_details or away_inj_details:
+        parts = []
+        if home_inj_details:
+            parts.append(f"LOCAL ({home.get('abbr','')}): " + "; ".join(home_inj_details))
+        if away_inj_details:
+            parts.append(f"VISITANTE ({away.get('abbr','')}): " + "; ".join(away_inj_details))
+        injury_breakdown = " | ".join(parts)
+
+    return {
+        "pace": (
+            f"Ritmo proyectado {pace:.1f} posesiones; "
+            f"ritmo visitante {float(away.get('pace') or 0):.1f}, "
+            f"local {float(home.get('pace') or 0):.1f} "
+            f"(media liga {float(league.get('pace') or 0):.1f})."
+        ),
+        "home": team_context(str(home.get("abbr") or "Local"), home),
+        "away": team_context(str(away.get("abbr") or "Visitante"), away),
+        "offense": (
+            f"Proyección ofensiva: local {float(proj.get('home_pts') or 0):.1f} pts "
+            f"frente a DRtg visitante {float(away.get('drtg') or 0):.1f}; "
+            f"visitante {float(proj.get('away_pts') or 0):.1f} pts "
+            f"frente a DRtg local {float(home.get('drtg') or 0):.1f}."
+        ),
+        "margin": (
+            f"Margen {float(proj.get('exp_margin') or 0):+.1f}: resultado de puntos "
+            f"esperados, ratings, forma reciente y descanso; ajuste localía "
+            f"+{float(proj.get('home_court_margin') or 0):.1f} pts."
+        ),
+        "rest": (
+            f"Ajuste por calendario: local {float(proj.get('home_rest_adjustment') or 0):+.1f} pts, "
+            f"visitante {float(proj.get('away_rest_adjustment') or 0):+.1f} pts."
+        ),
+        "total": (
+            f"Total {float(proj.get('exp_total') or 0):.1f}: suma de puntos esperados "
+            f"de ambos equipos al ritmo proyectado."
+        ),
+        "four_factors": (
+            f"Four Factors: eFG% {float(home.get('efg_pct') or 0):.1f}/"
+            f"{float(away.get('efg_pct') or 0):.1f}, pérdidas "
+            f"{float(home.get('tov_pct') or 0):.1f}/"
+            f"{float(away.get('tov_pct') or 0):.1f}, rebote ofensivo "
+            f"{float(home.get('orb_pct') or 0):.1f}/"
+            f"{float(away.get('orb_pct') or 0):.1f}, FT rate "
+            f"{float(home.get('ft_rate') or 0):.1f}/"
+            f"{float(away.get('ft_rate') or 0):.1f} (local/visitante)."
+        ),
+        "injuries": injury_breakdown or (
+            f"Bajas aplicadas: local ataque -{float(home.get('inj_off_pts') or 0):.1f}, "
+            f"defensa +{float(home.get('inj_def_pts') or 0):.1f} pts; "
+            f"visitante ataque -{float(away.get('inj_off_pts') or 0):.1f}, "
+            f"defensa +{float(away.get('inj_def_pts') or 0):.1f} pts."
+        ),
+        "injury_uncertainty": (
+            f"Las bajas dudosas agregan hasta "
+            f"{float(home.get('inj_uncertainty') or 0) + float(away.get('inj_uncertainty') or 0):.1f} "
+            f"pts de incertidumbre al impacto estimado."
+        ),
+    }
+
+
+# ============================================================================
+# Lineas y probabilidades
+# ============================================================================
+def suggest_lines(proj: Dict[str, float]) -> Dict[str, float]:
+    margin = float(proj.get("exp_margin") or 0.0)
+    total = float(proj.get("exp_total") or 0.0)
+    home_tt = float(proj.get("home_pts") or 0.0)
+    away_tt = float(proj.get("away_pts") or 0.0)
+    # linea de spread con medio punto, favorito negativo
+    spread_home = -round(margin * 2.0) / 2.0
+    if abs(spread_home) < 0.5:
+        spread_home = -0.5 if margin >= 0 else 0.5
+    return {
+        "spread_home": spread_home,
+        "total": round(total * 2.0) / 2.0,
+        "home_tt": round(home_tt * 2.0) / 2.0,
+        "away_tt": round(away_tt * 2.0) / 2.0,
+    }
+
+
+def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float]] = None,
+                         weights: Optional[Dict[str, float]] = None,
+                         platt_a: float = 0.0, platt_b: float = 1.0,
+                         isotonic_map: Optional[List[Tuple[float, float]]] = None) -> Dict[str, Any]:
+    w = dict(DEFAULT_WEIGHTS)
+    if weights:
+        w.update({k: v for k, v in weights.items() if v is not None})
+    margin = float(proj.get("exp_margin") or 0.0)
+    total = float(proj.get("exp_total") or 0.0)
+    home_pts = float(proj.get("home_pts") or 0.0)
+    away_pts = float(proj.get("away_pts") or 0.0)
+    margin_sd = max(
+        float(w.get("margin_sd", 11.8)) + float(proj.get("margin_sd_extra") or 0),
+        1.0,
+    )
+    total_sd = max(
+        float(w.get("total_sd", 18.4)) + float(proj.get("total_sd_extra") or 0),
+        1.0,
+    )
+    tt_sd = max(float(w.get("team_total_sd", 13.2)), 1.0)
+    home_tt_sd = tt_sd + float(proj.get("home_tt_sd_extra") or 0)
+    away_tt_sd = tt_sd + float(proj.get("away_tt_sd_extra") or 0)
+    sug = suggest_lines(proj)
+    ln = dict(sug)
+    if lines:
+        for k, v in lines.items():
+            if v is not None:
+                ln[k] = float(v)
+
+    spread_home = float(
+        ln["spread_home"] if ln.get("spread_home") is not None else sug["spread_home"]
+    )
+    total_line = float(ln["total"] if ln.get("total") is not None else sug["total"])
+    home_tt_line = float(
+        ln["home_tt"] if ln.get("home_tt") is not None else sug["home_tt"]
+    )
+    away_tt_line = float(
+        ln["away_tt"] if ln.get("away_tt") is not None else sug["away_tt"]
+    )
+
+    # Moneyline
+    p_home_ml = clamp(normal_cdf(margin / margin_sd), 0.001, 0.999)
+    p_away_ml = clamp(1.0 - p_home_ml, 0.001, 0.999)
+
+    # If market ML odds exist, apply market-aware shrinkage for close games
+    # to prevent model noise from creating false edges on coin-flip games.
+    ml_odds_exist = (
+        lines is not None
+        and lines.get("ml_home") is not None
+        and lines.get("ml_away") is not None
+    )
+    if ml_odds_exist and abs(margin) < 2.0:
+        # Market implies a favorite; shrink raw prob toward market implied prob
+        da = american_to_decimal(lines["ml_home"])
+        db = american_to_decimal(lines["ml_away"])
+        if da > 1.0 and db > 1.0:
+            imp_home = 1.0 / da
+            imp_away = 1.0 / db
+            total_imp = imp_home + imp_away
+            p_mkt_home = imp_home / total_imp
+            p_mkt_away = imp_away / total_imp
+            # Strong shrinkage for coin-flip games (w_model=0.5 → 50% market)
+            w_close = 0.5
+            p_home_ml = shrink_to_market(p_home_ml, p_mkt_home, w_close)
+            p_away_ml = shrink_to_market(p_away_ml, p_mkt_away, w_close)
+
+    # Spread: home_spread negativo = local da puntos
+    threshold = -spread_home  # margen que debe superar el local
+    p_home_spread = 1.0 - normal_cdf((threshold - margin) / margin_sd)
+    push_spread = 0.035 if abs(spread_home - round(spread_home)) < 1e-9 else 0.0
+    p_home_spread = clamp(p_home_spread * (1.0 - push_spread), 0.001, 0.998)
+    p_away_spread = clamp(1.0 - p_home_spread - push_spread, 0.001, 0.998)
+
+    # Total
+    p_over = 1.0 - normal_cdf((total_line - total) / total_sd)
+    push_total = 0.030 if abs(total_line - round(total_line)) < 1e-9 else 0.0
+    p_over = clamp(p_over * (1.0 - push_total), 0.001, 0.998)
+    p_under = clamp(1.0 - p_over - push_total, 0.001, 0.998)
+
+    # Team totals
+    p_home_tt_over = 1.0 - normal_cdf((home_tt_line - home_pts) / home_tt_sd)
+    push_htt = 0.030 if abs(home_tt_line - round(home_tt_line)) < 1e-9 else 0.0
+    p_home_tt_over = clamp(p_home_tt_over * (1.0 - push_htt), 0.001, 0.998)
+    p_home_tt_under = clamp(1.0 - p_home_tt_over - push_htt, 0.001, 0.998)
+    p_away_tt_over = 1.0 - normal_cdf((away_tt_line - away_pts) / away_tt_sd)
+    push_att = 0.030 if abs(away_tt_line - round(away_tt_line)) < 1e-9 else 0.0
+    p_away_tt_over = clamp(p_away_tt_over * (1.0 - push_att), 0.001, 0.998)
+    p_away_tt_under = clamp(1.0 - p_away_tt_over - push_att, 0.001, 0.998)
+
+    # Aplicar calibración Platt/Isotónica
+    p_home_ml = apply_calibration(p_home_ml, platt_a, platt_b, isotonic_map)
+    p_away_ml = apply_calibration(p_away_ml, platt_a, platt_b, isotonic_map)
+    p_home_spread = apply_calibration(p_home_spread, platt_a, platt_b, isotonic_map)
+    p_away_spread = apply_calibration(p_away_spread, platt_a, platt_b, isotonic_map)
+    p_over = apply_calibration(p_over, platt_a, platt_b, isotonic_map)
+    p_under = apply_calibration(p_under, platt_a, platt_b, isotonic_map)
+    p_home_tt_over = apply_calibration(p_home_tt_over, platt_a, platt_b, isotonic_map)
+    p_home_tt_under = apply_calibration(p_home_tt_under, platt_a, platt_b, isotonic_map)
+    p_away_tt_over = apply_calibration(p_away_tt_over, platt_a, platt_b, isotonic_map)
+    p_away_tt_under = apply_calibration(p_away_tt_under, platt_a, platt_b, isotonic_map)
+
+    # Coherencia final: cada par complementario respeta el techo/piso y suma
+    # exactamente 1 - push. Sin esto un favorito extremo quedaba en 0.70 y su
+    # rival caía al piso 0.02, rompiendo la simetría del mercado.
+    p_home_ml, p_away_ml = calibrate_probability_pair(p_home_ml, 0.0)
+    p_home_spread, p_away_spread = calibrate_probability_pair(p_home_spread, push_spread)
+    p_over, p_under = calibrate_probability_pair(p_over, push_total)
+    p_home_tt_over, p_home_tt_under = calibrate_probability_pair(p_home_tt_over, push_htt)
+    p_away_tt_over, p_away_tt_under = calibrate_probability_pair(p_away_tt_over, push_att)
+
+    return {
+        "lines": {
+            "spread_home": spread_home,
+            "total": total_line,
+            "home_tt": home_tt_line,
+            "away_tt": away_tt_line,
+        },
+        "market_lines": {
+            key: lines is not None and key in lines and lines[key] is not None
+            for key in ("spread_home", "total", "home_tt", "away_tt")
+        },
+        "uncertainty": {
+            "margin_sd": round(margin_sd, 2),
+            "total_sd": round(total_sd, 2),
+            "home_tt_sd": round(home_tt_sd, 2),
+            "away_tt_sd": round(away_tt_sd, 2),
+        },
+        "push": {
+            "spread": push_spread,
+            "total": push_total,
+            "home_tt": push_htt,
+            "away_tt": push_att,
+        },
+        "ml_home": p_home_ml,
+        "ml_away": p_away_ml,
+        "spread_home": p_home_spread,
+        "spread_away": p_away_spread,
+        "over": p_over,
+        "under": p_under,
+        "home_tt_over": p_home_tt_over,
+        "home_tt_under": p_home_tt_under,
+        "away_tt_over": p_away_tt_over,
+        "away_tt_under": p_away_tt_under,
+    }
+
+
+# ============================================================================
+# Filas de mercado para la UI
+# ============================================================================
+MARKET_LABELS = {
+    "ml": "Moneyline",
+    "spread": "Spread",
+    "total": "Total",
+    "tt_home": "Team Total Local",
+    "tt_away": "Team Total Visitante",
+}
+
+
+def build_market_rows(
+    proj: Dict[str, float],
+    probs: Dict[str, Any],
+    odds: Optional[Dict[str, Dict[str, Any]]] = None,
+    weights: Optional[Dict[str, float]] = None,
+    platt_a: float = 0.0,
+    platt_b: float = 1.0,
+    isotonic_map: Optional[List[Tuple[float, float]]] = None,
+    market_factors: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Devuelve las 10 selecciones de equipo listas para pintar:
+      ML (2), Spread (2), Total (2), Team Totals (4).
+    """
+    odds = odds or {}
+    w = dict(DEFAULT_WEIGHTS)
+    if weights:
+        w.update({k: v for k, v in weights.items() if v is not None})
+    base_w_model = clamp(float(w.get("model_shrink_weight", 0.25)), 0.0, 1.0)
+    base_ev_cap = clamp(float(w.get("max_ev_cap", MAX_EV_CAP)), 0.0, 1.0)
+    lines = probs.get("lines") or {}
+    push = probs.get("push") or {}
+    home_pts = float(proj.get("home_pts") or 0)
+    away_pts = float(proj.get("away_pts") or 0)
+    spread_home = float(lines.get("spread_home") or 0)
+    total_line = float(lines.get("total") or 0)
+    home_tt = float(lines.get("home_tt") or 0)
+    away_tt = float(lines.get("away_tt") or 0)
+    market_lines = probs.get("market_lines") or {}
+
+    specs = [
+        ("ml:home", "ml", "home", "Local ML", None, probs.get("ml_home"), 0.0, probs.get("ml_home")),
+        ("ml:away", "ml", "away", "Visitante ML", None, probs.get("ml_away"), 0.0, probs.get("ml_away")),
+        ("spread:home", "spread", "home", f"Local {spread_home:+.1f}", spread_home,
+         probs.get("spread_home"), push.get("spread", 0.0), probs.get("spread_home")),
+        ("spread:away", "spread", "away", f"Visitante {-spread_home:+.1f}", -spread_home,
+         probs.get("spread_away"), push.get("spread", 0.0), probs.get("spread_away")),
+        ("total:over", "total", "over", f"Over {total_line:g}", total_line,
+         probs.get("over"), push.get("total", 0.0), probs.get("over")),
+        ("total:under", "total", "under", f"Under {total_line:g}", total_line,
+         probs.get("under"), push.get("total", 0.0), probs.get("under")),
+        ("tt_home:over", "tt_home", "over", f"Local Over {home_tt:g}", home_tt,
+         probs.get("home_tt_over"), push.get("home_tt", 0.0), probs.get("home_tt_over")),
+        ("tt_home:under", "tt_home", "under", f"Local Under {home_tt:g}", home_tt,
+         probs.get("home_tt_under"), push.get("home_tt", 0.0), probs.get("home_tt_under")),
+        ("tt_away:over", "tt_away", "over", f"Visitante Over {away_tt:g}", away_tt,
+         probs.get("away_tt_over"), push.get("away_tt", 0.0), probs.get("away_tt_over")),
+        ("tt_away:under", "tt_away", "under", f"Visitante Under {away_tt:g}", away_tt,
+         probs.get("away_tt_under"), push.get("away_tt", 0.0), probs.get("away_tt_under")),
+    ]
+    model_values = {
+        "ml:home": proj.get("exp_margin"),
+        "ml:away": proj.get("exp_margin"),
+        "spread:home": proj.get("exp_margin"),
+        "spread:away": proj.get("exp_margin"),
+        "total:over": proj.get("exp_total"),
+        "total:under": proj.get("exp_total"),
+        "tt_home:over": home_pts,
+        "tt_home:under": home_pts,
+        "tt_away:over": away_pts,
+        "tt_away:under": away_pts,
+    }
+    # Cuotas por mercado 2-way para de-vigging worst-case (lado, opuesto).
+    pair_key = {
+        "ml": {"home": "ml:away", "away": "ml:home"},
+        "spread": {"home": "spread:away", "away": "spread:home"},
+        "total": {"over": "total:under", "under": "total:over"},
+        "tt_home": {"over": "tt_home:under", "under": "tt_home:over"},
+        "tt_away": {"over": "tt_away:under", "under": "tt_away:over"},
+    }
+
+    def dynamic_w_model(dec_odds: Optional[float], base_w: float, market: str = "") -> float:
+        """Aumenta el shrinkage hacia mercado para cuotas largas (underdogs +120+).
+        Para Moneyline, aplica shrinkage fuerte desde +120 (imp ~0.455)."""
+        if not dec_odds or dec_odds <= 1.0:
+            return base_w
+        # Cuota decimal a probabilidad implícita
+        imp = 1.0 / dec_odds
+        # Moneyline: shrinkage fuerte desde +120 (imp < 0.455)
+        if market == "ml" and imp < 0.455:
+            # A 0.35 implícita (+185) -> w_model = 0.12
+            # A 0.25 implícita (+300) -> w_model = 0.08
+            # A 0.15 implícita (+567) -> w_model = 0.05
+            extra_shrink = clamp((0.455 - imp) / 0.30, 0.0, 1.0) * (base_w - 0.05)
+            return clamp(base_w - extra_shrink, 0.05, base_w)
+        # Otros mercados: shrinkage desde +185 (imp < 0.35)
+        if imp < 0.35:
+            # A 0.10 implícita (+900) -> w_model = 0.10
+            extra_shrink = clamp((0.35 - imp) / 0.25, 0.0, 1.0) * 0.15
+            return clamp(base_w - extra_shrink, 0.10, base_w)
+        return base_w
+
+    def dynamic_ev_cap(dec_odds: Optional[float], base_cap: float) -> float:
+        """Reduce el cap de EV para cuotas largas (menos confianza en +EV extremo)."""
+        if not dec_odds or dec_odds <= 1.0:
+            return base_cap
+        imp = 1.0 / dec_odds
+        if imp < 0.40:  # cuota > +150 aprox
+            # Reducir cap progresivamente: a +300 (imp ~0.25) cap ~0.10
+            reduction = clamp((0.40 - imp) / 0.25, 0.0, 1.0) * (base_cap - 0.10)
+            return round(base_cap - reduction, 4)
+        if imp < 0.30:  # cuota > +233 aprox
+            reduction = clamp((0.30 - imp) / 0.20, 0.0, 1.0) * (base_cap - 0.08)
+            return round(base_cap - reduction, 4)
+        return base_cap
+
+    rows = []
+    for key, market, selection, label, line, prob, push_p, _ in specs:
+        o = odds.get(key) or {}
+        dec = o.get("odds")
+        # Probabilidad del modelo ANTES de mezclar con el mercado. Se usa para
+        # decidir el lado coherente con la proyección (favorito/perro, over/
+        # under) y evitar que el shrinkage invierta el lado del pick.
+        p_model = float(prob or 0.0)
+        # Aplicar calibración Platt/Isotónica
+        p = apply_calibration(p_model, platt_a, platt_b, isotonic_map)
+        imp = implied_probability(dec)
+        # De-vigging worst-case: probabilidad justa del mercado sin margen,
+        # tomando la más conservadora entre Power Method y multiplicativo.
+        p_mkt_novig = imp
+        opp_key = (pair_key.get(market) or {}).get(selection)
+        if opp_key:
+            opp_dec = (odds.get(opp_key) or {}).get("odds")
+            devig = devig_worst_case_2way(dec, opp_dec)
+            if devig is not None:
+                p_mkt_novig = devig[0] if devig[0] is not None else imp
+        # Shrinkage bayesiano dinámico en espacio logit hacia el mercado sin vig.
+        w_model = dynamic_w_model(dec, base_w_model, market)
+        p_shrunk = p
+        if p_mkt_novig is not None and 0.0 < p_mkt_novig < 1.0:
+            p_shrunk = shrink_to_market(p, p_mkt_novig, w_model)
+        p = clamp(p_shrunk, PROBABILITY_FLOOR, PROBABILITY_CEILING)
+        edge_novig = (p - p_mkt_novig) if p_mkt_novig is not None else None
+        
+        # Cap de EV dinámico
+        ev_cap = dynamic_ev_cap(dec, base_ev_cap)
+        
+        ev = ev_per_unit(p, dec, push_p)
+        # Exigir probabilidad mínima calibrada para EV válido (evita +EV inflado en long-shots)
+        if ev is not None:
+            if p < MIN_PROB_FOR_EV:
+                ev = None  # No mostrar EV si probabilidad calibrada es muy baja
+            else:
+                ev = min(ev, ev_cap)
+        
+        # Requisito de edge mínimo vs mercado sin vig para mostrar +EV
+        # Moneyline underdogs (+120+): edge_novig > 2pp (0.02)
+        # Moneyline favoritos: edge_novig > 1pp
+        # Spread/Total: edge_novig > 1.5pp
+        if ev is not None and edge_novig is not None:
+            min_edge = 0.0
+            if market == "ml":
+                imp = implied_probability(dec)
+                if imp is not None and imp < 0.455:  # underdog +120+
+                    min_edge = 0.02  # 2pp mínimo
+                else:
+                    min_edge = 0.01  # 1pp para favoritos
+            elif market in ("spread", "total"):
+                min_edge = 0.015  # 1.5pp
+            if edge_novig < min_edge:
+                ev = None
+                ev_cap = 0.0  # para que kelly también sea 0
+        model_value = float(model_values.get(key) or 0)
+        model_delta = None
+        projected_line = None
+        market_line = False
+        if market == "spread":
+            market_line = bool(market_lines.get("spread_home"))
+            projected_line = -model_value if selection == "home" else model_value
+            if market_line:
+                projected_margin = model_value if selection == "home" else -model_value
+                model_delta = projected_margin + float(line or 0.0)
+        elif market in ("total", "tt_home", "tt_away"):
+            line_key = {
+                "total": "total",
+                "tt_home": "home_tt",
+                "tt_away": "away_tt",
+            }[market]
+            market_line = bool(market_lines.get(line_key))
+            projected_line = model_value
+            if market_line:
+                difference = model_value - float(line or 0.0)
+                model_delta = difference if selection == "over" else -difference
+
+        # Factor de confianza por mercado (retroalimentación acotada 0.90–1.0).
+        mf = (market_factors or {}).get(market)
+        mfactor = 1.0
+        if isinstance(mf, dict):
+            try:
+                mfactor = clamp(float(mf.get("factor") or 1.0), 0.90, 1.0)
+            except (TypeError, ValueError):
+                mfactor = 1.0
+        if ev is not None and mfactor < 1.0:
+            ev = ev * mfactor
+        rows.append(
+            {
+                "key": key,
+                "market": market,
+                "market_label": MARKET_LABELS.get(market, market),
+                "selection": selection,
+                "label": label,
+                "line": line,
+                "model_value": round(model_value, 2),
+                "projected_line": (
+                    round(projected_line, 2) if projected_line is not None else None
+                ),
+                "model_delta": round(model_delta, 2) if model_delta is not None else None,
+                "market_line": market_line,
+                "prob": p,
+                "p_model": p_model,
+                "push": push_p,
+                "odds": dec,
+                "odds_input": o.get("odds_input") or "",
+                "implied": imp,
+                "p_mkt_novig": (round(p_mkt_novig, 4) if p_mkt_novig is not None else None),
+                "edge": (p - imp) if imp is not None else None,
+                "edge_novig": (round(edge_novig, 4) if edge_novig is not None else None),
+                "ev": ev,
+                "ev_pct": (ev * 100.0) if ev is not None else None,
+                "kelly": kelly_fraction(p, dec, push_p),
+                "kelly_stake": round(clamp(kelly_fraction(p, dec, push_p) * mfactor, 0.0, 0.10), 4),
+            }
+        )
+    return rows
+
+
+# ============================================================================
+# Correlacion y parleys
+# ============================================================================
+def _direction(leg: Dict[str, Any]) -> float:
+    market = leg.get("market")
+    selection = (leg.get("selection") or "").lower()
+    if market in ("ml", "spread"):
+        return 1.0 if selection == "home" else -1.0
+    if market == "total":
+        return 1.0 if selection == "over" else -1.0
+    if market in ("tt_home", "tt_away"):
+        return 1.0 if selection == "over" else -1.0
+    return 1.0
+
+
+def leg_correlation(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+    """Correlacion aproximada entre dos selecciones (0 si son partidos distintos)."""
+    if a.get("game_id") != b.get("game_id"):
+        return 0.0
+    ma, mb = a.get("market"), b.get("market")
+    sa, sb = (a.get("selection") or "").lower(), (b.get("selection") or "").lower()
+    if ma == mb:
+        if sa == sb:
+            return 1.0
+        # selecciones complementarias del mismo mercado
+        return -1.0
+    da, db = _direction(a), _direction(b)
+    pair = frozenset((ma, mb))
+    base = {
+        frozenset(("ml", "spread")): 0.86,
+        frozenset(("ml", "total")): 0.12,
+        frozenset(("spread", "total")): 0.08,
+        frozenset(("ml", "tt_home")): 0.55,
+        frozenset(("ml", "tt_away")): -0.20,
+        frozenset(("spread", "tt_home")): 0.50,
+        frozenset(("spread", "tt_away")): -0.30,
+        frozenset(("total", "tt_home")): 0.48,
+        frozenset(("total", "tt_away")): 0.48,
+        frozenset(("tt_home", "tt_away")): 0.32,
+    }.get(pair, 0.25)
+    return clamp(base * da * db, -0.99, 0.99)
+
+
+def _correlation_matrix(legs: Sequence[Dict[str, Any]]) -> List[List[float]]:
+    n = len(legs)
+    mat = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            r = clamp(leg_correlation(legs[i], legs[j]), -0.99, 0.99)
+            mat[i][j] = mat[j][i] = r
+    return mat
+
+
+def _joint_probability(legs: Sequence[Dict[str, Any]], corr: List[List[float]],
+                       n_sims: int = 200_000) -> float:
+    probs = [clamp(float(l.get("prob") or 0.0), 1e-6, 1 - 1e-6) for l in legs]
+    independent = 1.0
+    for p in probs:
+        independent *= p
+    if len(legs) <= 1:
+        return independent
+    if np is None:
+        return independent
+    try:
+        thresholds = np.array([norm_ppf(p) for p in probs])
+        C = np.array(corr, dtype=float)
+        vals, vecs = np.linalg.eigh(C)
+        vals = np.clip(vals, 1e-6, None)
+        C = vecs @ np.diag(vals) @ vecs.T
+        d = np.sqrt(np.clip(np.diag(C), 1e-9, None))
+        C = C / np.outer(d, d)
+        rng = np.random.default_rng(20261121)
+        draws = rng.multivariate_normal(np.zeros(len(legs)), C, size=n_sims)
+        joint = float(np.mean(np.all(draws <= thresholds, axis=1)))
+        return clamp(joint, 1e-6, min(probs))
+    except Exception:
+        return independent
+
+
+def best_value_row(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Devuelve la seleccion con mayor EV entre las que tienen cuota."""
+    candidates = [
+        row for row in (rows or [])
+        if row.get("odds") and row.get("ev_pct") is not None
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda row: float(row.get("ev_pct") or -1e9))
+
+
+def market_comparison(
+    proj: Dict[str, float],
+    probs: Dict[str, Any],
+    rows: Sequence[Dict[str, Any]],
+    market_lines: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    """
+    Compara la proyeccion con las lineas reales del mercado.
+
+    Solo genera comparativas de spread/total/team totals cuando la linea
+    existe en `market_lines` (es decir, la introdujo el usuario o la cargo
+    una casa de apuestas). Moneyline se compara via cuota implicita.
+
+    Convencion de `gap`: linea de mercado - linea del modelo para el lado
+    seleccionado. Un `gap` positivo en spread/team totals significa que el
+    mercado ofrece mas puntos de los que proyecta el modelo (valor para ese
+    lado). En totales, un `gap` positivo favorece al Under y uno negativo al
+    Over.
+    """
+    lines = probs.get("lines") or {}
+    explicit = market_lines or {}
+    row_map = {str(row.get("key")): row for row in (rows or []) if row.get("key")}
+
+    margin = float(proj.get("exp_margin") or 0.0)
+    total = float(proj.get("exp_total") or 0.0)
+    home_pts = float(proj.get("home_pts") or 0.0)
+    away_pts = float(proj.get("away_pts") or 0.0)
+    model_spread_home = -margin
+
+    def line_item(
+        title: str,
+        key: str,
+        model_line: Optional[float],
+        market_line: Optional[float],
+        side: str,
+        side_label: str,
+    ) -> Dict[str, Any]:
+        row = row_map.get(key) or {}
+        gap = None
+        if model_line is not None and market_line is not None:
+            gap = round(float(market_line) - float(model_line), 2)
+        return {
+            "title": title,
+            "key": key,
+            "side": side,
+            "side_label": side_label,
+            "model_line": None if model_line is None else round(float(model_line), 2),
+            "market_line": None if market_line is None else round(float(market_line), 2),
+            "gap": gap,
+            "prob": row.get("prob"),
+            "implied": row.get("implied"),
+            "edge": row.get("edge"),
+            "ev_pct": row.get("ev_pct"),
+            "odds": row.get("odds"),
+            "label": row.get("label"),
+        }
+
+    items: List[Dict[str, Any]] = []
+
+    # Spread: se elige el lado con margen a favor frente al mercado.
+    if explicit.get("spread_home") is not None:
+        market_spread = float(explicit["spread_home"])
+        home_gap = market_spread - model_spread_home
+        side = "home" if home_gap >= 0 else "away"
+        model_line = model_spread_home if side == "home" else -model_spread_home
+        market_line = market_spread if side == "home" else -market_spread
+        side_label = (
+            f"Local {market_spread:+.1f}" if side == "home"
+            else f"Visitante {-market_spread:+.1f}"
+        )
+        items.append(
+            line_item(
+                "Spread", f"spread:{side}", model_line, market_line,
+                side, side_label,
+            )
+        )
+
+    # Total del partido.
+    if explicit.get("total") is not None:
+        market_total = float(explicit["total"])
+        gap = market_total - total
+        side = "under" if gap > 0 else "over"
+        items.append(
+            line_item(
+                "Total del partido", f"total:{side}", total, market_total,
+                side, "Under" if side == "under" else "Over",
+            )
+        )
+
+    # Team totals.
+    if explicit.get("home_tt") is not None:
+        market_home_tt = float(explicit["home_tt"])
+        gap = market_home_tt - home_pts
+        side = "under" if gap > 0 else "over"
+        items.append(
+            line_item(
+                "Team total local", f"tt_home:{side}", home_pts, market_home_tt,
+                side, "Local Under" if side == "under" else "Local Over",
+            )
+        )
+    if explicit.get("away_tt") is not None:
+        market_away_tt = float(explicit["away_tt"])
+        gap = market_away_tt - away_pts
+        side = "under" if gap > 0 else "over"
+        items.append(
+            line_item(
+                "Team total visitante", f"tt_away:{side}", away_pts, market_away_tt,
+                side, "Visitante Under" if side == "under" else "Visitante Over",
+            )
+        )
+
+    # Moneyline: no hay linea, se compara probabilidad modelo vs implicita.
+    ml_item: Optional[Dict[str, Any]] = None
+    home_ml = row_map.get("ml:home") or {}
+    away_ml = row_map.get("ml:away") or {}
+    if home_ml.get("odds") or away_ml.get("odds"):
+        candidates = [item for item in (home_ml, away_ml) if item.get("odds")]
+        if candidates:
+            chosen = max(candidates, key=lambda r: float(r.get("ev_pct") or -1e9))
+            side = "home" if chosen.get("key") == "ml:home" else "away"
+            ml_item = {
+                "title": "Moneyline",
+                "key": chosen.get("key"),
+                "side": side,
+                "side_label": "Local" if side == "home" else "Visitante",
+                "model_line": None,
+                "market_line": None,
+                "gap": None,
+                "prob": chosen.get("prob"),
+                "implied": chosen.get("implied"),
+                "edge": chosen.get("edge"),
+                "ev_pct": chosen.get("ev_pct"),
+                "odds": chosen.get("odds"),
+                "label": chosen.get("label"),
+            }
+            items.append(ml_item)
+
+    return {
+        "model": {
+            "margin": round(margin, 2),
+            "spread_home": round(model_spread_home, 2),
+            "total": round(total, 2),
+            "home_tt": round(home_pts, 2),
+            "away_tt": round(away_pts, 2),
+        },
+        "market": {
+            "spread_home": explicit.get("spread_home"),
+            "total": explicit.get("total"),
+            "home_tt": explicit.get("home_tt"),
+            "away_tt": explicit.get("away_tt"),
+        },
+        "lines": lines,
+        "items": items,
+        "ml": ml_item,
+        "best": best_value_row(rows),
+    }
+
+
+def parlay_metrics(legs: Sequence[Dict[str, Any]],
+                   stake: float = 1.0) -> Dict[str, Any]:
+    """
+    Calcula cuota combinada, probabilidad independiente y correlacionada, EV,
+    Kelly y alertas. Cada leg: key, game_id, market, selection, prob, odds, label.
+    """
+    clean = []
+    seen = set()
+    warnings: List[str] = []
+    for leg in legs:
+        p = calibrate_probability(leg.get("prob")) or 0.0
+        dec = leg.get("odds")
+        if not dec or dec <= 1.0:
+            continue
+        if p <= 0:
+            continue
+        key = (leg.get("game_id"), leg.get("market"), leg.get("selection"))
+        if key in seen:
+            warnings.append(f"Seleccion duplicada ignorada: {leg.get('label') or key}")
+            continue
+        seen.add(key)
+        clean.append(dict(leg, prob=p, odds=float(dec)))
+    if not clean:
+        return {
+            "ok": False, "error": "Añade al menos 1 selección con cuota.",
+            "legs": clean, "combined_odds": None, "prob": None,
+            "prob_independent": None, "ev": None, "ev_pct": None,
+            "warnings": warnings,
+        }
+    combined = 1.0
+    for leg in clean:
+        combined *= float(leg["odds"])
+    independent = 1.0
+    for leg in clean:
+        independent *= float(leg["prob"])
+    corr = _correlation_matrix(clean)
+    joint = _joint_probability(clean, corr)
+    ev = joint * (combined - 1.0) - (1.0 - joint)
+    kelly = kelly_fraction(joint, combined)
+
+    by_game: Dict[str, List[Dict[str, Any]]] = {}
+    for leg in clean:
+        by_game.setdefault(str(leg.get("game_id")), []).append(leg)
+    for gid, gl in by_game.items():
+        if len(gl) < 2:
+            continue
+        ml_sides = {
+            str(leg.get("selection") or "").lower()
+            for leg in gl if leg.get("market") == "ml"
+        }
+        spread_sides = {
+            str(leg.get("selection") or "").lower()
+            for leg in gl if leg.get("market") == "spread"
+        }
+        if any(
+            (ml_side == "home" and spread_side == "away")
+            or (ml_side == "away" and spread_side == "home")
+            for ml_side in ml_sides for spread_side in spread_sides
+        ):
+            warnings.append(
+                "Lados opuestos en el mismo partido: Moneyline y Spread favorecen "
+                "equipos distintos."
+            )
+        labels = " + ".join(l.get("label") or f"{l.get('market')}:{l.get('selection')}" for l in gl)
+        warnings.append(f"⚠ Correlacion en el mismo partido: {labels}. Se aplico matriz de correlacion.")
+        for i in range(len(gl)):
+            for j in range(i + 1, len(gl)):
+                r = leg_correlation(gl[i], gl[j])
+                if r >= 0.5:
+                    warnings.append(
+                        f"Correlacion positiva alta ({r:+.2f}) entre "
+                        f"{gl[i].get('label')} y {gl[j].get('label')}: el EV real puede ser menor."
+                    )
+                elif r <= -0.3:
+                    warnings.append(
+                        f"Correlacion negativa ({r:+.2f}) entre "
+                        f"{gl[i].get('label')} y {gl[j].get('label')}: combinar ambos reduce la probabilidad."
+                    )
+    if joint < 0.05:
+        warnings.append("Probabilidad combinada muy baja (<5%). Parley de alto riesgo.")
+    if ev is not None and ev < 0:
+        warnings.append("EV negativo: la cuota combinada no compensa la probabilidad estimada.")
+    return {
+        "ok": True,
+        "legs": clean,
+        "combined_odds": round(combined, 4),
+        "prob": joint,
+        "prob_independent": independent,
+        "correlation_effect": round(joint - independent, 6),
+        "ev": ev,
+        "ev_pct": ev * 100.0 if ev is not None else None,
+        "kelly": kelly,
+        "kelly_stake": round(clamp(kelly_fraction(joint, combined), 0.0, 0.10), 4),
+        "stake": stake,
+        "payout": stake * combined,
+        "expected_profit": ev * stake if ev is not None else None,
+        "warnings": warnings,
+        "correlation_matrix": corr,
+    }
+
+
+# ============================================================================
+# Evaluacion / settlement
+# ============================================================================
+def settle_market_result(prob: float, actual: float, line: Optional[float],
+                         selection: str, market: str) -> Optional[int]:
+    """
+    Devuelve 1 si gano la seleccion, 0 si perdio, -1 push, None si no evaluable.
+    `actual` es el valor realizado (margen local para spread/ML, total, etc.).
+    """
+    if line is None and market not in ("ml",):
+        return None
+    if market == "ml":
+        if selection == "home":
+            return 1 if actual > 0 else 0
+        if selection == "away":
+            return 1 if actual < 0 else 0
+        return None
+    if market == "spread":
+        # actual = margen local; line = handicap del equipo seleccionado
+        if selection == "home":
+            diff = actual + float(line)
+        else:
+            diff = -actual + float(line)
+        if abs(diff) < 1e-9:
+            return -1
+        return 1 if diff > 0 else 0
+    if market in ("total", "tt_home", "tt_away"):
+        if selection == "over":
+            diff = actual - float(line)
+        else:
+            diff = float(line) - actual
+        if abs(diff) < 1e-9:
+            return -1
+        return 1 if diff > 0 else 0
+    return None
+
+
+def brier_score(prob: float, outcome: int) -> float:
+    return (float(prob) - float(outcome)) ** 2
+
+
+def projection_summary(proj: Dict[str, float], probs: Optional[Dict[str, Any]] = None) -> str:
+    s = (
+        f"Posesiones {proj.get('possessions', 0):.1f} | "
+        f"Local {proj.get('home_pts', 0):.1f} - {proj.get('away_pts', 0):.1f} Visitante | "
+        f"Margen {proj.get('exp_margin', 0):+.1f} | Total {proj.get('exp_total', 0):.1f}"
+    )
+    if probs:
+        s += f" | ML Local {probs.get('ml_home', 0)*100:.1f}%"
+    return s

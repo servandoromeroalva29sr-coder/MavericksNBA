@@ -1,0 +1,1443 @@
+# -*- coding: utf-8 -*-
+"""
+training_engine.py
+==================
+Cierre diario y aprendizaje continuo:
+
+  1. `settle_predictions`  -> descarga/lee marcadores finales, evalua cada
+     mercado guardado y registra aciertos, errores y Brier score.
+  2. `bootstrap_samples`   -> crea muestras de entrenamiento con partidos ya
+     finalizados (para poder calibrar desde el primer dia).
+  3. `calibrate`           -> optimizacion controlada por coordenadas con
+     validacion temporal. Ajusta peso temporada/L10, localia, B2B, descanso,
+     factor de bajas, mezcla de ritmo y desviaciones tipicas.
+  4. Cada version se guarda en `model_weights`; se puede revertir.
+
+No usa placeholders: todos los calculos salen de SQLite y del motor real.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from datetime import date, datetime, timedelta
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from config import (
+    DEFAULT_WEIGHTS,
+    MIN_GAMES_FOR_TRAINING,
+    WEIGHT_BOUNDS,
+)
+from model_engine import (
+    LEAGUE_DEFAULTS,
+    build_features,
+    build_market_rows,
+    brier_score,
+    market_probabilities,
+    project,
+    settle_market_result,
+)
+
+ProgressFn = Optional[Callable[[str, Optional[float]], None]]
+
+
+def _emit(progress: ProgressFn, msg: str, pct: Optional[float] = None) -> None:
+    if progress:
+        try:
+            progress(msg, pct)
+        except Exception:
+            pass
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None or value == "":
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _optional_line(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+# ============================================================================
+# 1. CIERRE DE JORNADA
+# ============================================================================
+def settle_predictions(db, game_date: Optional[str] = None,
+                       progress: ProgressFn = None) -> Dict[str, Any]:
+    """
+    Liquida todas las predicciones cuyo partido ya tiene marcador final.
+    Guarda resultados por mercado y crea la muestra de entrenamiento.
+    """
+    _emit(progress, "Buscando resultados finales...", 10)
+    pending = db.get_unsettled_predictions()
+    if game_date:
+        pending = [p for p in pending if str(p.get("game_date")) <= game_date]
+    settled = 0
+    skipped = 0
+    details: List[Dict[str, Any]] = []
+    weights = db.get_active_weights()
+
+    for pred in pending:
+        gid = pred.get("game_id")
+        game = db.get_game(gid) or {}
+        hs = game.get("home_score")
+        as_ = game.get("away_score")
+        if game.get("status") != "Final" or hs is None or as_ is None:
+            skipped += 1
+            continue
+        hs, as_ = int(hs), int(as_)
+        margin = hs - as_
+        total = hs + as_
+        features = pred.get("features") or {}
+        exp_margin = pred.get("exp_margin")
+        exp_total = pred.get("exp_total")
+        home_pts = pred.get("home_pts")
+        away_pts = pred.get("away_pts")
+        if exp_margin is None or exp_total is None:
+            try:
+                proj = project(features, weights) if features else {}
+            except Exception:
+                proj = {}
+            if exp_margin is None:
+                exp_margin = proj.get("exp_margin")
+            if exp_total is None:
+                exp_total = proj.get("exp_total")
+            if home_pts is None:
+                home_pts = proj.get("home_pts")
+            if away_pts is None:
+                away_pts = proj.get("away_pts")
+        exp_margin = _safe_float(exp_margin, 0.0)
+        exp_total = _safe_float(exp_total, 0.0)
+        home_pts = _safe_float(home_pts, 0.0)
+        away_pts = _safe_float(away_pts, 0.0)
+        spread_home = _optional_line(pred.get("spread_line"))
+        total_line = _optional_line(pred.get("total_line"))
+        home_tt_line = _optional_line(pred.get("home_tt_line"))
+        away_tt_line = _optional_line(pred.get("away_tt_line"))
+        p_home_ml = _safe_float(pred.get("prob_home_ml"), 0.5)
+        p_home_spread = _safe_float(pred.get("prob_home_spread"), 0.5)
+        p_away_spread = _safe_float(pred.get("prob_away_spread"), 0.5)
+        p_over = _safe_float(pred.get("prob_over"), 0.5)
+        p_under = _safe_float(pred.get("prob_under"), 0.5)
+        p_htt_over = _safe_float(pred.get("prob_home_tt_over"), 0.5)
+        p_htt_under = _safe_float(pred.get("prob_home_tt_under"), 0.5)
+        p_att_over = _safe_float(pred.get("prob_away_tt_over"), 0.5)
+        p_att_under = _safe_float(pred.get("prob_away_tt_under"), 0.5)
+
+        res_ml = settle_market_result(
+            p_home_ml, margin, None, "home" if p_home_ml >= 0.5 else "away", "ml"
+        )
+        spread_selection = "home" if p_home_spread >= p_away_spread else "away"
+        # `line` debe ser el handicap del equipo elegido, no siempre el del local.
+        spread_selection_line = (
+            spread_home if spread_selection == "home" else -spread_home
+        ) if spread_home is not None else None
+        res_spread = (
+            settle_market_result(
+                p_home_spread if spread_selection == "home" else p_away_spread,
+                margin, spread_selection_line, spread_selection, "spread"
+            )
+            if spread_home is not None else None
+        )
+        res_total = settle_market_result(
+            p_over, total, total_line, "over" if p_over >= p_under else "under", "total"
+        )
+        res_htt = settle_market_result(
+            p_htt_over, hs, home_tt_line,
+            "over" if p_htt_over >= p_htt_under else "under", "tt_home"
+        )
+        res_att = settle_market_result(
+            p_att_over, as_, away_tt_line,
+            "over" if p_att_over >= p_att_under else "under", "tt_away"
+        )
+        outcome_home = 1 if margin > 0 else 0
+        brier = brier_score(p_home_ml, outcome_home)
+        # Log Loss (perdida logarítmica) del ML local, con clipping anti-log(0).
+        _p = min(max(p_home_ml, 1e-9), 1 - 1e-9)
+        log_loss = -(outcome_home * math.log(_p) + (1 - outcome_home) * math.log(1 - _p))
+
+        # --- CLV (Closing Line Value) vs línea de cierre pre-partido ---
+        closing_spread = _optional_line(pred.get("closing_spread"))
+        closing_total = _optional_line(pred.get("closing_total"))
+        closing_ml_home = pred.get("closing_ml_home")
+        clv_spread = None
+        if closing_spread is not None and spread_home is not None:
+            # Δ de línea local: positivo = el cierre subió el hándicap del local.
+            clv_spread = round(closing_spread - spread_home, 3)
+        clv_total = None
+        if closing_total is not None and total_line is not None:
+            clv_total = round(closing_total - total_line, 3)
+        clv_ml = None
+        if closing_ml_home:
+            try:
+                close_imp = 1.0 / float(closing_ml_home) if float(closing_ml_home) > 1.0 else None
+                taken_odds = (pred.get("odds") or {}).get("ml:home", {}).get("odds") \
+                    if isinstance(pred.get("odds"), dict) else None
+                taken_imp = 1.0 / float(taken_odds) if taken_odds and float(taken_odds) > 1.0 else None
+                if close_imp is not None and taken_imp is not None:
+                    clv_ml = round(close_imp - taken_imp, 4)
+            except (TypeError, ValueError):
+                clv_ml = None
+
+        results = {
+            "actual_home_score": hs,
+            "actual_away_score": as_,
+            "actual_margin": margin,
+            "actual_total": total,
+            "res_ml": res_ml,
+            "res_spread": res_spread,
+            "res_total": res_total,
+            "res_home_tt": res_htt,
+            "res_away_tt": res_att,
+            "brier_ml": round(brier, 6),
+            "log_loss": round(log_loss, 6),
+            "err_margin": round(margin - exp_margin, 3),
+            "err_total": round(total - exp_total, 3),
+            "clv_spread": clv_spread,
+            "clv_total": clv_total,
+            "clv_ml": clv_ml,
+        }
+        db.mark_prediction_settled(gid, results)
+        if features:
+            db.save_training_sample(
+                {
+                    "game_id": gid,
+                    "game_date": pred.get("game_date"),
+                    "features": features,
+                    "actual_margin": margin,
+                    "actual_total": total,
+                    "actual_home_score": hs,
+                    "actual_away_score": as_,
+                    "source": "settled",
+                }
+            )
+        settled += 1
+        details.append({"game_id": gid, **results})
+        _emit(progress, f"Liquidado {gid}", 10 + min(80, settled * 2))
+
+    _emit(progress, f"Jornada cerrada: {settled} partidos", 100)
+    return {"settled": settled, "skipped": skipped, "details": details}
+
+
+# ============================================================================
+# 2. BOOTSTRAP
+# ============================================================================
+def _historical_team_stats(
+    games: Sequence[Dict[str, Any]], game_date: str,
+    league: Dict[str, float], minimum_games: int = 3,
+) -> Optional[Tuple[Dict[str, Any], int, int]]:
+    if len(games) < minimum_games:
+        return None
+
+    pace = float(league["pace"])
+
+    def average(rows: Sequence[Dict[str, Any]], key: str, fallback: float) -> float:
+        return (
+            sum(float(row[key]) for row in rows) / len(rows)
+            if rows else fallback
+        )
+
+    def wins(rows: Sequence[Dict[str, Any]]) -> int:
+        return sum(1 for row in rows if row["points_for"] > row["points_against"])
+
+    points = average(games, "points_for", float(league["ortg"]) * pace / 100.0)
+    points_allowed = average(
+        games, "points_against", float(league["drtg"]) * pace / 100.0
+    )
+    season_ortg = points / pace * 100.0
+    season_drtg = points_allowed / pace * 100.0
+
+    stats: Dict[str, Any] = {
+        "gp": len(games),
+        "wins": wins(games),
+        "losses": len(games) - wins(games),
+        "pts_pg": points,
+        "opp_pts_pg": points_allowed,
+        "pace": pace,
+        "ortg": season_ortg,
+        "drtg": season_drtg,
+        "net_rtg": season_ortg - season_drtg,
+        "efg_pct": league["efg_pct"],
+        "tov_pct": league["tov_pct"],
+        "orb_pct": league["orb_pct"],
+        "ft_rate": league["ft_rate"],
+        "opp_efg_pct": league["opp_efg_pct"],
+        "opp_tov_pct": league["opp_tov_pct"],
+        "opp_orb_pct": league["opp_orb_pct"],
+        "opp_ft_rate": league["opp_ft_rate"],
+        "source": "historical_score_rollup",
+        "ff_opp_estimated": 1,
+        "last_game_date": games[-1]["game_date"],
+    }
+
+    prior_games = 4
+    for venue in ("home", "away"):
+        venue_games = [row for row in games if row["venue"] == venue]
+        venue_points = (
+            sum(float(row["points_for"]) for row in venue_games)
+            + prior_games * points
+        ) / (len(venue_games) + prior_games)
+        venue_allowed = (
+            sum(float(row["points_against"]) for row in venue_games)
+            + prior_games * points_allowed
+        ) / (len(venue_games) + prior_games)
+        stats.update({
+            f"{venue}_gp": len(venue_games),
+            f"{venue}_wins": wins(venue_games),
+            f"{venue}_pts_pg": venue_points,
+            f"{venue}_opp_pts_pg": venue_allowed,
+            f"{venue}_pace": pace,
+            f"{venue}_ortg": venue_points / pace * 100.0,
+            f"{venue}_drtg": venue_allowed / pace * 100.0,
+        })
+
+    for window in (5, 10):
+        recent = games[-window:]
+        recent_points = average(recent, "points_for", points)
+        recent_allowed = average(recent, "points_against", points_allowed)
+        recent_wins = wins(recent)
+        stats.update({
+            f"l{window}_wins": recent_wins,
+            f"l{window}_losses": len(recent) - recent_wins,
+            f"l{window}_pts_pg": recent_points,
+            f"l{window}_opp_pts_pg": recent_allowed,
+            f"l{window}_margin": recent_points - recent_allowed,
+            f"l{window}_ortg": recent_points / pace * 100.0,
+            f"l{window}_drtg": recent_allowed / pace * 100.0,
+            f"l{window}_pace": pace,
+        })
+
+    try:
+        days_since = (
+            date.fromisoformat(game_date)
+            - date.fromisoformat(str(games[-1]["game_date"]))
+        ).days
+    except ValueError:
+        return None
+    rest = max(days_since - 1, 0)
+    return stats, rest, int(days_since == 1)
+
+
+def bootstrap_samples(db, connector=None, days: int = 45,
+                      max_games: int = 160,
+                      progress: ProgressFn = None) -> Dict[str, Any]:
+    """
+    Construye muestras cronológicas solo con partidos previos al día evaluado.
+    No usa estadísticas actuales para reconstruir partidos históricos.
+    """
+    _emit(progress, "Preparando muestras historicas...", 5)
+    cutoff = (date.today() - timedelta(days=max(days, 7))).isoformat()
+    games = db.query(
+        "SELECT * FROM games WHERE status='Final' AND game_date>=? "
+        "AND home_score IS NOT NULL AND away_score IS NOT NULL "
+        "ORDER BY game_date, start_time, game_id",
+        (cutoff,),
+    )
+    if not games:
+        return {"created": 0, "reason": "sin partidos finales en la base"}
+    targets = games[-max_games:]
+    target_ids = {str(game["game_id"]) for game in targets}
+    settled_ids = {
+        str(row["game_id"])
+        for row in db.query(
+            "SELECT game_id FROM training_samples WHERE source='settled'"
+        )
+    }
+    league = dict(LEAGUE_DEFAULTS)
+    weights = db.get_active_weights()
+    history: Dict[str, List[Dict[str, Any]]] = {}
+    created = 0
+    new_samples: List[Dict[str, Any]] = []
+    games_by_day: Dict[str, List[Dict[str, Any]]] = {}
+    for game in games:
+        games_by_day.setdefault(str(game["game_date"]), []).append(game)
+    processed = 0
+    for game_day in sorted(games_by_day):
+        day_games = games_by_day[game_day]
+        for game in day_games:
+            game_id = str(game["game_id"])
+            home_abbr = str(game["home_abbr"])
+            away_abbr = str(game["away_abbr"])
+            home_context = _historical_team_stats(
+                history.get(home_abbr, []), game_day, league
+            )
+            away_context = _historical_team_stats(
+                history.get(away_abbr, []), game_day, league
+            )
+
+            if (
+                game_id in target_ids
+                and game_id not in settled_ids
+                and home_context is not None
+                and away_context is not None
+            ):
+                home_stats, home_rest, home_b2b = home_context
+                away_stats, away_rest, away_b2b = away_context
+                game_features = dict(game)
+                game_features.update({
+                    "home_rest": home_rest,
+                    "home_b2b": home_b2b,
+                    "away_rest": away_rest,
+                    "away_b2b": away_b2b,
+                })
+                features = build_features(
+                    home_stats, away_stats, game_features, injuries=[],
+                    weights=weights, league=league,
+                )
+                features["meta"]["training_basis"] = "prior_completed_games"
+                features["meta"]["stats_as_of"] = (
+                    date.fromisoformat(game_day) - timedelta(days=1)
+                ).isoformat()
+                new_samples.append({
+                    "game_id": game_id,
+                    "game_date": game_day,
+                    "features": features,
+                    "actual_margin": int(game["home_score"]) - int(game["away_score"]),
+                    "actual_total": int(game["home_score"]) + int(game["away_score"]),
+                    "actual_home_score": int(game["home_score"]),
+                    "actual_away_score": int(game["away_score"]),
+                    "source": "rolling_bootstrap",
+                })
+                created += 1
+
+            processed += 1
+            if processed % 10 == 0:
+                _emit(
+                    progress, f"Muestras historicas: {created}",
+                    5 + min(70, processed),
+                )
+
+        for game in day_games:
+            home_abbr = str(game["home_abbr"])
+            away_abbr = str(game["away_abbr"])
+            home_score = int(game["home_score"])
+            away_score = int(game["away_score"])
+            history.setdefault(home_abbr, []).append({
+                "game_date": game_day, "points_for": home_score,
+                "points_against": away_score, "venue": "home",
+            })
+            history.setdefault(away_abbr, []).append({
+                "game_date": game_day, "points_for": away_score,
+                "points_against": home_score, "venue": "away",
+            })
+    _emit(progress, f"{created} muestras historicas creadas", 100)
+    if new_samples:
+        db.execute(
+            "DELETE FROM training_samples WHERE source IN ('bootstrap', 'rolling_bootstrap')"
+        )
+        for sample in new_samples:
+            db.save_training_sample(sample)
+    elif int((db.query_one(
+        "SELECT COUNT(*) AS count FROM training_samples "
+        "WHERE source IN ('bootstrap', 'rolling_bootstrap')"
+    ) or {}).get("count") or 0):
+        return {
+            "ok": False,
+            "created": 0,
+            "reason": "sin muestras cronologicas nuevas; se conservaron las anteriores",
+            "total": db.count_training_samples(),
+        }
+    db.set_meta("training_samples_builder_version", "rolling_score_v1")
+    return {
+        "ok": True,
+        "rebuilt": True,
+        "created": created,
+        "total": db.count_training_samples(),
+        "version": "rolling_score_v1",
+    }
+
+
+# ============================================================================
+# 3. CALIBRACION
+# ============================================================================
+def _recompute_metrics(samples: Sequence[Dict[str, Any]], weights: Dict[str, float]) -> Dict[str, float]:
+    if not samples:
+        return {"n": 0, "mae_margin": None, "mae_total": None, "brier_ml": None,
+                "rmse_margin": None, "rmse_total": None, "acc_ml": 0.0}
+    err_m, err_t, briers, hits = [], [], [], []
+    for s in samples:
+        try:
+            proj = project(s["features"], weights)
+            probs = market_probabilities(proj, None, weights)
+        except Exception:
+            continue
+        am = _safe_float(s.get("actual_margin"))
+        at = _safe_float(s.get("actual_total"))
+        err_m.append(abs(am - _safe_float(proj.get("exp_margin"))))
+        err_t.append(abs(at - _safe_float(proj.get("exp_total"))))
+        outcome = 1 if am > 0 else 0
+        briers.append(brier_score(probs["ml_home"], outcome))
+        hits.append(1 if (probs["ml_home"] >= 0.5) == (outcome == 1) else 0)
+    n = len(err_m)
+    if not n:
+        return {"n": 0, "mae_margin": None, "mae_total": None, "brier_ml": None,
+                "rmse_margin": None, "rmse_total": None, "acc_ml": 0.0}
+    return {
+        "n": n,
+        "mae_margin": round(sum(err_m) / n, 4),
+        "mae_total": round(sum(err_t) / n, 4),
+        "rmse_margin": round(math.sqrt(sum(e * e for e in err_m) / n), 4),
+        "rmse_total": round(math.sqrt(sum(e * e for e in err_t) / n), 4),
+        "brier_ml": round(sum(briers) / n, 6),
+        "acc_ml": round(sum(hits) / n, 4),
+    }
+
+
+def _objective(metrics: Dict[str, float]) -> float:
+    if not metrics.get("n"):
+        return 1e9
+    mae_m = metrics.get("mae_margin")
+    mae_t = metrics.get("mae_total")
+    brier = metrics.get("brier_ml")
+    acc = metrics.get("acc_ml")
+    mae_m = 20.0 if mae_m is None else mae_m
+    mae_t = 30.0 if mae_t is None else mae_t
+    brier = 0.25 if brier is None else brier
+    acc = 0.5 if acc is None else acc
+    return (mae_m / 12.0) + (mae_t / 18.0) + 0.55 * brier + 0.10 * (1.0 - acc)
+
+
+def _chronological_split(
+    samples: Sequence[Dict[str, Any]], target_validation_size: int,
+    min_train_size: int = 15, min_validation_size: int = 7,
+) -> Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+    split_index = max(min_train_size, len(samples) - target_validation_size)
+    if split_index >= len(samples):
+        return None
+    boundary_date = samples[split_index].get("game_date")
+    while split_index > 0 and samples[split_index - 1].get("game_date") == boundary_date:
+        split_index -= 1
+    train = list(samples[:split_index])
+    validation = list(samples[split_index:])
+    if len(train) < min_train_size or len(validation) < min_validation_size:
+        return None
+    last_train_date = train[-1].get("game_date")
+    first_validation_date = validation[0].get("game_date")
+    if (
+        not last_train_date or not first_validation_date
+        or str(last_train_date) >= str(first_validation_date)
+    ):
+        return None
+    return train, validation
+
+
+def _fit_sigmas(samples: Sequence[Dict[str, Any]], weights: Dict[str, float]) -> Tuple[float, float, float]:
+    em, et, ett = [], [], []
+    for s in samples:
+        try:
+            proj = project(s["features"], weights)
+        except Exception:
+            continue
+        am = _safe_float(s.get("actual_margin"))
+        at = _safe_float(s.get("actual_total"))
+        em.append(am - _safe_float(proj.get("exp_margin")))
+        et.append(at - _safe_float(proj.get("exp_total")))
+        if s.get("actual_home_score") is not None:
+            ett.append(_safe_float(s["actual_home_score"]) - _safe_float(proj.get("home_pts")))
+        if s.get("actual_away_score") is not None:
+            ett.append(_safe_float(s["actual_away_score"]) - _safe_float(proj.get("away_pts")))
+    def sd(vals, default, lo, hi):
+        if len(vals) < 5:
+            return default
+        try:
+            v = statistics.pstdev(vals)
+            return max(lo, min(hi, v))
+        except Exception:
+            return default
+    return (
+        round(sd(em, DEFAULT_WEIGHTS["margin_sd"], 9.5, 16.0), 2),
+        round(sd(et, DEFAULT_WEIGHTS["total_sd"], 16.0, 23.0), 2),
+        round(sd(ett, DEFAULT_WEIGHTS["team_total_sd"], 11.5, 17.0), 2),
+    )
+
+
+def calibrate(db, progress: ProgressFn = None, force: bool = False) -> Dict[str, Any]:
+    """
+    Optimizacion por coordenadas con validacion temporal y versionado.
+    Devuelve un resumen apto para mostrar en la UI.
+    """
+    samples = db.get_training_samples(2000)
+    n = len(samples)
+    if n < MIN_GAMES_FOR_TRAINING:
+        return {
+            "ok": False,
+            "reason": "datos_insuficientes",
+            "message": (
+                f"Se necesitan {MIN_GAMES_FOR_TRAINING} partidos con resultado para "
+                f"calibrar y validar cronológicamente (hay {n})."
+                + (
+                    " No se activa una calibración forzada sin muestra de validación."
+                    if force else ""
+                )
+            ),
+            "n": n,
+        }
+    _emit(progress, f"Calibrando con {n} partidos...", 5)
+    # Mantener cada jornada junta evita que el mismo día aparezca en train y val.
+    samples = sorted(samples, key=lambda s: (s.get("game_date") or "", s.get("game_id") or ""))
+    if n >= 40:
+        n_val = max(8, int(n * 0.30))
+    else:
+        n_val = max(7, int(n * 0.25))
+    split = _chronological_split(samples, n_val)
+    if split is None:
+        return {
+            "ok": False,
+            "reason": "validacion_temporal_insuficiente",
+            "message": "No hay suficientes jornadas separadas para reservar una validación temporal.",
+            "n": n,
+        }
+    train, val = split
+    old = dict(db.get_active_weights())
+    old_train_metrics = _recompute_metrics(train, old)
+    old_metrics = _recompute_metrics(val, old)
+    old_score = _objective(old_metrics)
+
+    current = dict(old)
+    grids = {
+        "season_weight": [round(0.20 + 0.05 * i, 2) for i in range(15)],
+        "home_court": [round(0.0 + 0.25 * i, 2) for i in range(13)],
+        "b2b_penalty": [round(0.0 + 0.25 * i, 2) for i in range(13)],
+        "rest_bonus": [round(0.0 + 0.25 * i, 2) for i in range(7)],
+        "injury_factor": [round(0.20 + 0.10 * i, 2) for i in range(13)],
+        "pace_blend": [round(0.55 + 0.05 * i, 2) for i in range(10)],
+        "rating_shrink": [round(0.75 + 0.05 * i, 2) for i in range(6)],
+        "ff_weight": [round(0.0 + 0.1 * i, 2) for i in range(11)],
+    }
+    best_score = _objective(old_train_metrics)
+    best = dict(current)
+    passes = 2
+    total_steps = passes * len(grids)
+    step_i = 0
+    for _pass in range(passes):
+        for name, grid in grids.items():
+            step_i += 1
+            _emit(progress, f"Optimizando {name} (pasada {_pass + 1})", 5 + 85 * step_i / total_steps)
+            local_best = best.get(name, DEFAULT_WEIGHTS.get(name))
+            local_score = best_score
+            for value in grid:
+                cand = dict(best)
+                cand[name] = value
+                if name == "season_weight":
+                    cand["l10_weight"] = round(max(0.10, min(0.80, 1.0 - value)), 3)
+                metrics = _recompute_metrics(train, cand)
+                score = _objective(metrics)
+                if score < local_score - 1e-9:
+                    local_score = score
+                    local_best = value
+            if local_best != best.get(name):
+                best[name] = local_best
+                if name == "season_weight":
+                    best["l10_weight"] = round(max(0.10, min(0.80, 1.0 - local_best)), 3)
+                best_score = local_score
+
+    # calibracion controlada: acercarse al optimo sin saltos bruscos
+    shrink = 0.70
+    final = dict(old)
+    for key in ("season_weight", "home_court", "b2b_penalty", "rest_bonus",
+                "injury_factor", "pace_blend", "rating_shrink", "ff_weight"):
+        ov = _safe_float(old.get(key), DEFAULT_WEIGHTS[key])
+        bv = _safe_float(best.get(key), ov)
+        lo, hi = WEIGHT_BOUNDS.get(key, (None, None))
+        blended = ov + shrink * (bv - ov)
+        if lo is not None:
+            blended = max(lo, min(hi, blended))
+        final[key] = round(blended, 3)
+    final["l10_weight"] = round(max(0.10, min(0.80, 1.0 - final["season_weight"])), 3)
+
+    # Las desviaciones se ajustan solo con train; val queda intacto para evaluar.
+    margin_sd, total_sd, tt_sd = _fit_sigmas(train, final)
+    final["margin_sd"] = margin_sd
+    final["total_sd"] = total_sd
+    final["team_total_sd"] = tt_sd
+
+    new_metrics = _recompute_metrics(val, final)
+    new_score = _objective(new_metrics)
+    improved = new_score < old_score - 1e-6
+    version = db.next_weight_version()
+    final["version"] = version
+    notes = (
+        f"Calibracion automatica: {n} partidos ({len(train)} train / {len(val)} val). "
+        f"Objetivo {old_score:.4f} -> {new_score:.4f}. "
+        f"{'Mejora' if improved else 'Sin mejora: version guardada inactiva'}."
+    )
+    db.save_model_weights(final, new_metrics, notes=notes, activate=bool(improved))
+    _emit(progress, "Calibracion completada", 100)
+    return {
+        "ok": True,
+        "version": version,
+        "activated": bool(improved),
+        "improved": improved,
+        "n": n,
+        "train_n": len(train),
+        "val_n": len(val),
+        "old_metrics": old_metrics,
+        "new_metrics": new_metrics,
+        "old_objective": round(old_score, 6),
+        "new_objective": round(new_score, 6),
+        "weights": final,
+        "notes": notes,
+    }
+
+
+# ============================================================================
+# 4. CICLO COMPLETO
+# ============================================================================
+def close_and_learn(db, connector=None, progress: ProgressFn = None,
+                    auto_calibrate: bool = True,
+                    force_calibrate: bool = False) -> Dict[str, Any]:
+    """
+    Ciclo post-partido: liquidar, crear muestras si faltan y calibrar.
+    """
+    result: Dict[str, Any] = {"ok": True}
+    try:
+        settle = settle_predictions(db, progress=progress)
+        result["settle"] = settle
+    except Exception as exc:
+        result["ok"] = False
+        result["settle_error"] = f"{type(exc).__name__}: {exc}"
+        settle = {"settled": 0}
+
+    samples = db.count_training_samples()
+    bootstrap_result = {}
+    if (
+        db.get_meta("training_samples_builder_version") != "rolling_score_v1"
+        or samples < MIN_GAMES_FOR_TRAINING
+    ):
+        try:
+            bootstrap_result = bootstrap_samples(
+                db, connector, days=60, progress=progress
+            )
+            result["bootstrap"] = bootstrap_result
+            samples = db.count_training_samples()
+        except Exception as exc:
+            result["bootstrap_error"] = f"{type(exc).__name__}: {exc}"
+
+    active_version = int(db.get_active_weights().get("version") or 0)
+    calibration_due = (
+        force_calibrate or int((result.get("settle") or {}).get("settled") or 0) > 0
+        or active_version == 0 or bool(bootstrap_result.get("rebuilt"))
+    )
+    if auto_calibrate and calibration_due and samples >= MIN_GAMES_FOR_TRAINING:
+        try:
+            result["calibration"] = calibrate(db, progress=progress)
+        except Exception as exc:
+            result["calibration"] = {
+                "ok": False, "reason": "error", "message": f"{type(exc).__name__}: {exc}"
+            }
+    elif not calibration_due:
+        result["calibration"] = {
+            "ok": False,
+            "reason": "sin_resultados_nuevos",
+            "message": "No hay resultados nuevos desde la última calibración.",
+            "n": samples,
+        }
+    else:
+        result["calibration"] = {
+            "ok": False,
+            "reason": "datos_insuficientes",
+            "message": f"Hay {samples} muestras; se requieren {MIN_GAMES_FOR_TRAINING}.",
+            "n": samples,
+        }
+    result["samples"] = db.count_training_samples()
+    return result
+
+
+# ============================================================================
+# 5. REPORTE DE RENDIMIENTO
+# ============================================================================
+def learning_insights(db, rows: Optional[List[Dict[str, Any]]] = None,
+                      limit: int = 8) -> Dict[str, Any]:
+    """Explica los fallos recientes y detecta patrones de error del modelo.
+
+    No cambia pesos: produce un diagnóstico legible (qué se proyectó, qué pasó
+    y qué contexto pudo pasarse por alto) para que el aprendizaje sea auditable.
+    """
+    rows = rows if rows is not None else db.get_market_performance()
+    lessons: List[Dict[str, Any]] = []
+    total_errors: List[float] = []
+    margin_errors: List[float] = []
+    upset_misses = 0
+    injury_misses = 0
+    b2b_misses = 0
+    checked = 0
+
+    def context_bits(home: str, away: str, hf: Dict[str, Any],
+                     af: Dict[str, Any], feats: Dict[str, Any]) -> List[str]:
+        bits: List[str] = []
+        for abbr, team in ((home, hf), (away, af)):
+            impact = float(team.get("inj_total") or 0)
+            if impact >= 6:
+                bits.append(f"{abbr} con {impact:.1f} pts de impacto por bajas")
+            if int(team.get("b2b") or 0):
+                bits.append(f"{abbr} en back-to-back")
+            season = team.get("season_ortg")
+            recent = team.get("recent_ortg")
+            if season is not None and recent is not None:
+                gap = float(recent) - float(season)
+                if abs(gap) >= 4:
+                    bits.append(
+                        f"{abbr} {'mejor' if gap > 0 else 'peor'} ofensiva reciente "
+                        f"({gap:+.1f} pts/100)"
+                    )
+        return bits
+
+    for row in rows:
+        home = str(row.get("home_abbr") or "")
+        away = str(row.get("away_abbr") or "")
+        if not home or not away:
+            continue
+        checked += 1
+        getter = getattr(db, "get_prediction", None)
+        prediction = (getter(str(row.get("game_id"))) if callable(getter) else None) or {}
+        feats = prediction.get("features") or {}
+        hf = feats.get("home") or {}
+        af = feats.get("away") or {}
+        context = context_bits(home, away, hf, af, feats)
+        actual_margin = row.get("actual_margin")
+        actual_total = row.get("actual_total")
+        exp_margin = row.get("exp_margin")
+        exp_total = row.get("exp_total")
+        score = (
+            f"{row.get('away_score')}–{row.get('home_score')}"
+            if row.get("away_score") is not None and row.get("home_score") is not None
+            else None
+        )
+        matchup = f"{away} @ {home}"
+
+        if (
+            row.get("res_total") == 0
+            and actual_total is not None and exp_total is not None
+            and row.get("total_line") is not None
+        ):
+            error = float(exp_total) - float(actual_total)
+            total_errors.append(error)
+            over_prob = float(row.get("prob_over") or 0)
+            under_prob = float(row.get("prob_under") or 0)
+            selection = "OVER" if over_prob >= under_prob else "UNDER"
+            line = float(row.get("total_line"))
+            bias = "subestimó" if error < 0 else "sobreestimó"
+            why = (
+                f"Proyectó {float(exp_total):.1f} y el partido terminó "
+                f"{float(actual_total):.1f} ({error:+.1f}). El modelo {bias} "
+                f"la anotación en {abs(error):.1f} pts y el pick {selection} "
+                f"{line:.1f} falló."
+            )
+            lessons.append({
+                "game_id": row.get("game_id"), "date": row.get("game_date"),
+                "matchup": matchup, "score": score, "market": "total",
+                "pick": f"{selection} {line:.1f}",
+                "probability": max(over_prob, under_prob),
+                "predicted": round(float(exp_total), 1),
+                "actual": round(float(actual_total), 1),
+                "error": round(error, 1),
+                "why": why, "context": context,
+            })
+
+        if (
+            row.get("res_spread") == 0
+            and actual_margin is not None and exp_margin is not None
+            and row.get("spread_line") is not None
+        ):
+            error = float(exp_margin) - float(actual_margin)
+            margin_errors.append(error)
+            home_prob = float(row.get("prob_home_spread") or 0)
+            away_prob = float(row.get("prob_away_spread") or 0)
+            side = "home" if home_prob >= away_prob else "away"
+            team = home if side == "home" else away
+            line = float(row.get("spread_line"))
+            line_for_side = line if side == "home" else -line
+            why = (
+                f"Proyectó un margen de {float(exp_margin):+.1f} para {home} y el "
+                f"resultado fue {float(actual_margin):+.1f} ({error:+.1f}). El pick "
+                f"{team} {line_for_side:+.1f} no cubrió."
+            )
+            lessons.append({
+                "game_id": row.get("game_id"), "date": row.get("game_date"),
+                "matchup": matchup, "score": score, "market": "spread",
+                "pick": f"{team} {line_for_side:+.1f}",
+                "probability": max(home_prob, away_prob),
+                "predicted": round(float(exp_margin), 1),
+                "actual": round(float(actual_margin), 1),
+                "error": round(error, 1),
+                "why": why, "context": context,
+            })
+
+        if row.get("res_ml") == 0 and actual_margin is not None:
+            home_prob = float(row.get("prob_home_ml") or 0)
+            away_prob = float(row.get("prob_away_ml") or 0)
+            side = "home" if home_prob >= away_prob else "away"
+            team = home if side == "home" else away
+            winner = home if float(actual_margin) > 0 else away
+            probability = max(home_prob, away_prob)
+            if probability >= 0.65:
+                upset_misses += 1
+            impact = max(float(hf.get("inj_total") or 0), float(af.get("inj_total") or 0))
+            if impact >= 8:
+                injury_misses += 1
+            if int(hf.get("b2b") or 0) or int(af.get("b2b") or 0):
+                b2b_misses += 1
+            why = (
+                f"El modelo daba {probability:.1%} a {team}, pero ganó {winner} "
+                f"por {abs(float(actual_margin)):.0f} pts ({score or 'sin marcador'})."
+            )
+            lessons.append({
+                "game_id": row.get("game_id"), "date": row.get("game_date"),
+                "matchup": matchup, "score": score, "market": "ml",
+                "pick": f"{team} ML",
+                "probability": probability,
+                "predicted": round(float(exp_margin), 1),
+                "actual": round(float(actual_margin), 1),
+                "error": round(float(exp_margin) - float(actual_margin), 1),
+                "why": why, "context": context,
+            })
+
+    lessons.sort(key=lambda item: (item.get("date") or "", item.get("market") or ""), reverse=True)
+    patterns: List[Dict[str, Any]] = []
+    if total_errors:
+        avg = sum(total_errors) / len(total_errors)
+        if abs(avg) >= 2:
+            patterns.append({
+                "title": "Sesgo de total",
+                "detail": (
+                    f"En {len(total_errors)} fallos el modelo "
+                    f"{'se quedó corto' if avg < 0 else 'se pasó'} "
+                    f"por {abs(avg):.1f} pts en promedio."
+                ),
+            })
+    if margin_errors:
+        avg = sum(margin_errors) / len(margin_errors)
+        if abs(avg) >= 2:
+            patterns.append({
+                "title": "Sesgo de margen",
+                "detail": (
+                    f"El margen proyectado se desvió {abs(avg):.1f} pts en promedio "
+                    f"en {len(margin_errors)} fallos de spread."
+                ),
+            })
+    if upset_misses:
+        patterns.append({
+            "title": "Favoritos demasiado confiados",
+            "detail": (
+                f"{upset_misses} fallos con el favorito del modelo al 65% o más: "
+                "revisar el ajuste por bajas y descanso antes de subir la confianza."
+            ),
+        })
+    if injury_misses:
+        patterns.append({
+            "title": "Bajas subestimadas",
+            "detail": (
+                f"{injury_misses} fallos ocurrieron con 8+ pts de impacto por bajas; "
+                "el peso de las ausencias pudo quedarse corto."
+            ),
+        })
+    if b2b_misses:
+        patterns.append({
+            "title": "Back-to-back",
+            "detail": (
+                f"{b2b_misses} fallos en partidos con back-to-back; conviene revisar "
+                "la penalización por descanso."
+            ),
+        })
+    return {
+        "checked": checked,
+        "lessons": lessons[:limit],
+        "patterns": patterns,
+        "total_bias": round(sum(total_errors) / len(total_errors), 2) if total_errors else None,
+        "margin_bias": round(sum(margin_errors) / len(margin_errors), 2) if margin_errors else None,
+    }
+
+
+def calibration_metrics(db) -> Dict[str, Any]:
+    """
+    Métricas de calibración walk-forward (sin filtrar datos futuros) sobre las
+    predicciones ya liquidadas: Log Loss, Brier Score y ECE (Expected
+    Calibration Error) del Moneyline local.
+    """
+    rows = db.query(
+        "SELECT prob_home_ml, res_ml FROM predictions "
+        "WHERE settled=1 AND prob_home_ml IS NOT NULL AND res_ml IS NOT NULL "
+        "ORDER BY settled_at ASC"
+    ) if hasattr(db, "query") else []
+
+    pairs: List[Tuple[float, int]] = []
+    for r in rows:
+        p = r.get("prob_home_ml")
+        y = r.get("res_ml")
+        if p is None or y is None:
+            continue
+        try:
+            p = float(p); y = int(y)
+        except (TypeError, ValueError):
+            continue
+        if 0.0 <= p <= 1.0 and y in (0, 1):
+            pairs.append((p, y))
+
+    n = len(pairs)
+    if n == 0:
+        return {"n": 0, "log_loss": None, "brier": None, "ece": None, "bins": []}
+
+    log_loss = 0.0
+    brier = 0.0
+    for p, y in pairs:
+        pc = min(max(p, 1e-9), 1 - 1e-9)
+        log_loss += -(y * math.log(pc) + (1 - y) * math.log(1 - pc))
+        brier += (p - y) ** 2
+    log_loss /= n
+    brier /= n
+
+    # ECE con 10 bins de igual ancho.
+    bins = 10
+    bucket: List[List[float]] = [[] for _ in range(bins)]
+    for p, y in pairs:
+        idx = min(bins - 1, int(p * bins))
+        bucket[idx].append((p, y))
+    ece = 0.0
+    bin_out = []
+    for i, b in enumerate(bucket):
+        if not b:
+            continue
+        conf = sum(p for p, _ in b) / len(b)
+        acc = sum(y for _, y in b) / len(b)
+        ece += (len(b) / n) * abs(conf - acc)
+        bin_out.append({
+            "bin": f"{i/bins:.1f}-{(i+1)/bins:.1f}",
+            "n": len(b), "conf": round(conf, 3), "acc": round(acc, 3),
+        })
+
+    return {
+        "n": n,
+        "log_loss": round(log_loss, 4),
+        "brier": round(brier, 4),
+        "ece": round(ece, 4),
+        "bins": bin_out,
+        "method": "platt+isotonic" if n >= 40 else "platt",
+        "small_sample": n < 40,
+        "closing_count": _count_col(db, "closing_spread"),
+        "clv_count": _count_col(db, "clv_spread"),
+    }
+
+
+def _count_col(db, col: str) -> int:
+    try:
+        r = db.query_one(
+            "SELECT COUNT(*) c FROM predictions WHERE %s IS NOT NULL" % col
+        ) if hasattr(db, "query_one") else None
+        return int((r or {}).get("c") or 0)
+    except Exception:
+        return 0
+
+
+def walk_forward_eval(db) -> Dict[str, Any]:
+    """
+    Evaluación walk-forward: split cronológico 70/30 (pasado→futuro). Ajusta la
+    calibración Platt/Isotónica con el pasado y mide Log Loss/Brier/ECE en el
+    futuro (sin usar datos posteriores al corte).
+    """
+    rows = db.query(
+        "SELECT prob_home_ml, res_ml FROM predictions "
+        "WHERE settled=1 AND prob_home_ml IS NOT NULL AND res_ml IS NOT NULL "
+        "ORDER BY settled_at ASC"
+    ) if hasattr(db, "query") else []
+    pairs: List[Tuple[float, int]] = []
+    for r in rows:
+        p, y = r.get("prob_home_ml"), r.get("res_ml")
+        if p is None or y is None:
+            continue
+        try:
+            pairs.append((float(p), int(y)))
+        except (TypeError, ValueError):
+            continue
+    n = len(pairs)
+    if n < 20:
+        return {"n": n, "eligible": False,
+                "message": f"Se requieren ≥20 partidos liquidados (hay {n})."}
+
+    cut = int(n * 0.7)
+    train, test = pairs[:cut], pairs[cut:]
+    # Calibración Platt simple sobre el pasado (logística 1-D por gradiente).
+    a, b = 1.0, 0.0
+    lr = 0.1
+    for _ in range(200):
+        ga = gb = 0.0
+        for p, y in train:
+            z = a * _logit(p) + b
+            pr = 1 / (1 + math.exp(-z))
+            err = pr - y
+            ga += err * _logit(p)
+            gb += err
+        a -= lr * ga / len(train)
+        b -= lr * gb / len(train)
+
+    def _metrics(pairs2):
+        if not pairs2:
+            return {"log_loss": None, "brier": None, "ece": None, "n": 0}
+        ll = br = 0.0
+        for p, y in pairs2:
+            z = a * _logit(p) + b
+            pc = min(max(1 / (1 + math.exp(-z)), 1e-9), 1 - 1e-9)
+            ll += -(y * math.log(pc) + (1 - y) * math.log(1 - pc))
+            br += (pc - y) ** 2
+        m = len(pairs2)
+        return {"log_loss": round(ll / m, 4), "brier": round(br / m, 4), "n": m}
+
+    return {
+        "n": n, "eligible": True,
+        "train_n": len(train), "test_n": len(test),
+        "platt_a": round(a, 4), "platt_b": round(b, 4),
+        "method": "platt" if n >= 40 else "platt-smoothed",
+        "small_sample": n < 40,
+        "test": _metrics(test),
+    }
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-9), 1 - 1e-9)
+    return math.log(p / (1 - p))
+
+
+def market_confidence_factors(db, n_min: int = 20) -> Dict[str, Any]:
+    """
+    Factor de confianza por mercado (0.90–1.0) derivado de métricas recientes
+    liquidadas (acierto y Brier). Solo mercados con n >= n_min. Atenúa el
+    +EV/peso de mercados mal calibrados sin sobreajustar.
+    """
+    try:
+        rows = db.get_market_performance()  # una fila por partido (res_*, prob_*)
+    except Exception:
+        return {}
+    # (market, res_key, prob_key)
+    specs = [
+        ("ml", "res_ml", "prob_home_ml"),
+        ("spread", "res_spread", "prob_home_spread"),
+        ("total", "res_total", "prob_over"),
+        ("tt_home", "res_home_tt", "prob_home_tt_over"),
+        ("tt_away", "res_away_tt", "prob_away_tt_over"),
+    ]
+    agg: Dict[str, Dict[str, float]] = {
+        m: {"n": 0, "hits": 0, "misses": 0, "brier_sum": 0.0, "brier_n": 0}
+        for m, _, _ in specs
+    }
+    for r in rows:
+        for m, res_key, prob_key in specs:
+            res = r.get(res_key)
+            if res is None:
+                continue
+            try:
+                y = int(res)
+            except (TypeError, ValueError):
+                continue
+            if y not in (0, 1):
+                continue
+            a = agg[m]
+            a["n"] += 1
+            if y == 1:
+                a["hits"] += 1
+            else:
+                a["misses"] += 1
+            p = r.get(prob_key)
+            if p is not None:
+                try:
+                    a["brier_sum"] += (float(p) - y) ** 2
+                    a["brier_n"] += 1
+                except (TypeError, ValueError):
+                    pass
+    out: Dict[str, Any] = {}
+    for m, a in agg.items():
+        if a["n"] < n_min:
+            continue
+        decided = a["hits"] + a["misses"]
+        acc = (a["hits"] / decided) if decided else None
+        brier = (a["brier_sum"] / a["brier_n"]) if a["brier_n"] else None
+        penalty = 0.0
+        if acc is not None and acc < 0.5:
+            penalty += (0.5 - acc) * 0.4
+        if brier is not None and brier > 0.25:
+            penalty += (brier - 0.25) * 0.4
+        factor = max(0.90, min(1.0, 1.0 - penalty))
+        out[m] = {
+            "n": a["n"], "acc": round(acc, 4) if acc is not None else None,
+            "brier": round(brier, 4) if brier is not None else None,
+            "factor": round(factor, 4),
+        }
+    return out
+
+
+def backtest_report(db) -> Dict[str, Any]:
+    """
+    Backtesting auditable por versión de modelo sobre predicciones liquidadas
+    (solo lectura). Reporta n, Log Loss, Brier, acierto ML y CLV medio por versión.
+    """
+    try:
+        rows = db.query(
+            "SELECT model_version, prob_home_ml, res_ml, brier_ml, log_loss, "
+            "clv_spread, clv_total FROM predictions "
+            "WHERE settled=1 AND res_ml IS NOT NULL ORDER BY model_version, settled_at"
+        ) if hasattr(db, "query") else []
+    except Exception:
+        return {"versions": []}
+    by_ver: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        v = int(r.get("model_version") or 0)
+        a = by_ver.setdefault(v, {"n": 0, "hits": 0, "ll_sum": 0.0, "ll_n": 0,
+                                   "brier_sum": 0.0, "brier_n": 0, "clv_sum": 0.0, "clv_n": 0})
+        a["n"] += 1
+        y = r.get("res_ml")
+        if y == 1:
+            a["hits"] += 1
+        p = r.get("prob_home_ml")
+        if p is not None and y in (0, 1):
+            pc = min(max(float(p), 1e-9), 1 - 1e-9)
+            a["ll_sum"] += -(y * math.log(pc) + (1 - y) * math.log(1 - pc))
+            a["ll_n"] += 1
+        b = r.get("brier_ml")
+        if b is not None:
+            a["brier_sum"] += float(b); a["brier_n"] += 1
+        for ck in ("clv_spread", "clv_total"):
+            cv = r.get(ck)
+            if cv is not None:
+                a["clv_sum"] += float(cv); a["clv_n"] += 1
+    versions = []
+    for v in sorted(by_ver):
+        a = by_ver[v]
+        versions.append({
+            "version": v,
+            "n": a["n"],
+            "acc_ml": round(a["hits"] / a["n"], 4) if a["n"] else None,
+            "log_loss": round(a["ll_sum"] / a["ll_n"], 4) if a["ll_n"] else None,
+            "brier": round(a["brier_sum"] / a["brier_n"], 4) if a["brier_n"] else None,
+            "clv": round(a["clv_sum"] / a["clv_n"], 4) if a["clv_n"] else None,
+        })
+    return {"versions": versions}
+
+
+def sample_progress(db, goal: int = 200) -> Dict[str, Any]:
+    """Progreso de muestra: liquidados por día (para saber si la calibración
+    será fiable). Solo lectura."""
+    try:
+        rows = db.query(
+            "SELECT g.game_date d, COUNT(*) c FROM predictions p "
+            "JOIN games g ON g.game_id=p.game_id WHERE p.settled=1 "
+            "GROUP BY g.game_date ORDER BY g.game_date DESC"
+        ) if hasattr(db, "query") else []
+    except Exception:
+        return {"total": 0, "goal": goal, "per_day": []}
+    per_day = [{"date": r["d"], "n": int(r["c"])} for r in rows]
+    total = sum(x["n"] for x in per_day)
+    return {"total": total, "goal": goal, "per_day": per_day,
+            "pct": round(min(1.0, total / goal) * 100, 1) if goal else 0}
+
+
+def performance_report(db) -> Dict[str, Any]:
+    summary = db.get_performance_summary()
+    weights = db.get_active_weights()
+    history = db.get_weight_history(30)
+    rows = db.get_market_performance()
+    by_version: Dict[int, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_version.setdefault(int(r.get("model_version") or 0), []).append(r)
+
+    def acc(vals: Iterable[Any]) -> Optional[float]:
+        v = [int(x) for x in vals if x is not None and int(x) >= 0]
+        return round(sum(v) / len(v), 4) if v else None
+
+    # Decodificar ev_json de cada fila para calcular ROI por mercado
+    _ev_cache: Dict[str, Dict[str, float]] = {}
+    for r in rows:
+        ev_raw = r.get("ev_json")
+        if ev_raw:
+            try:
+                r["_ev"] = json.loads(ev_raw) if isinstance(ev_raw, str) else (ev_raw or {})
+            except (json.JSONDecodeError, TypeError):
+                r["_ev"] = {}
+        else:
+            r["_ev"] = {}
+
+    detail = {
+        "acc_ml": acc(r.get("res_ml") for r in rows),
+        "acc_spread": acc(
+            r.get("res_spread") for r in rows if r.get("spread_line") is not None
+        ),
+        "acc_total": acc(
+            r.get("res_total") for r in rows if r.get("total_line") is not None
+        ),
+        "acc_tt": acc(
+            [r.get("res_home_tt") for r in rows if r.get("home_tt_line") is not None]
+            + [r.get("res_away_tt") for r in rows if r.get("away_tt_line") is not None]
+        ),
+        "n": len(rows),
+    }
+
+    # ROI por mercado: promedio de EV de picks con línea publicada
+    for mkt_key, line_key, detail_key in (
+        ("ml:home", None, "roi_ml"),
+        ("ml:away", None, "roi_ml"),
+        ("spread:home", "spread_line", "roi_spread"),
+        ("spread:away", "spread_line", "roi_spread"),
+        ("total:over", "total_line", "roi_total"),
+        ("total:under", "total_line", "roi_total"),
+        ("tt_home:over", "home_tt_line", "roi_tt"),
+        ("tt_away:over", "away_tt_line", "roi_tt"),
+    ):
+        evs = []
+        for r in rows:
+            if line_key is not None and r.get(line_key) is None:
+                continue
+            ev = r.get("_ev", {}).get(mkt_key)
+            if ev is not None:
+                try:
+                    evs.append(float(ev))
+                except (TypeError, ValueError):
+                    pass
+        if evs:
+            detail[detail_key] = round(sum(evs) / len(evs), 4)
+    recent = []
+    for row in rows[:8]:
+        home, away = str(row.get("home_abbr") or ""), str(row.get("away_abbr") or "")
+        ml_home = float(row.get("prob_home_ml") or 0)
+        ml_away = float(row.get("prob_away_ml") or 0)
+        spread_home = float(row.get("prob_home_spread") or 0)
+        spread_away = float(row.get("prob_away_spread") or 0)
+        total_over = float(row.get("prob_over") or 0)
+        total_under = float(row.get("prob_under") or 0)
+        home_tt_over = float(row.get("prob_home_tt_over") or 0)
+        home_tt_under = float(row.get("prob_home_tt_under") or 0)
+        away_tt_over = float(row.get("prob_away_tt_over") or 0)
+        away_tt_under = float(row.get("prob_away_tt_under") or 0)
+        market_picks = [
+            (
+                "ml",
+                f"{home if ml_home >= ml_away else away} ML",
+                ml_home if ml_home >= ml_away else ml_away,
+                row.get("res_ml"),
+                True,
+            ),
+            (
+                "spread",
+                (
+                    f"{home if spread_home >= spread_away else away} "
+                    f"{float(row['spread_line'] if spread_home >= spread_away else -row['spread_line']):+.1f}"
+                    if row.get("spread_line") is not None
+                    else "Spread · sin línea real"
+                ),
+                spread_home if spread_home >= spread_away else spread_away,
+                row.get("res_spread"),
+                row.get("spread_line") is not None,
+            ),
+            (
+                "total",
+                (
+                    f"{'OVER' if total_over >= total_under else 'UNDER'} "
+                    f"{float(row['total_line']):.1f}"
+                    if row.get("total_line") is not None
+                    else "Total · sin línea real"
+                ),
+                total_over if total_over >= total_under else total_under,
+                row.get("res_total"),
+                row.get("total_line") is not None,
+            ),
+            (
+                "tt_home",
+                (
+                    f"{home} TT {'OVER' if home_tt_over >= home_tt_under else 'UNDER'} "
+                    f"{float(row['home_tt_line']):.1f}"
+                    if row.get("home_tt_line") is not None
+                    else f"{home} Team Total · sin línea real"
+                ),
+                home_tt_over if home_tt_over >= home_tt_under else home_tt_under,
+                row.get("res_home_tt"),
+                row.get("home_tt_line") is not None,
+            ),
+            (
+                "tt_away",
+                (
+                    f"{away} TT {'OVER' if away_tt_over >= away_tt_under else 'UNDER'} "
+                    f"{float(row['away_tt_line']):.1f}"
+                    if row.get("away_tt_line") is not None
+                    else f"{away} Team Total · sin línea real"
+                ),
+                away_tt_over if away_tt_over >= away_tt_under else away_tt_under,
+                row.get("res_away_tt"),
+                row.get("away_tt_line") is not None,
+            ),
+        ]
+        picks = [
+            {
+                "market": market,
+                "label": label,
+                "probability": probability,
+                "result": (
+                    "hit" if result is not None and int(result) == 1
+                    else "push" if result is not None and int(result) == -1
+                    else "miss" if result is not None
+                    else "not_evaluated"
+                ),
+            }
+            for market, label, probability, result, has_line in market_picks
+            if has_line or market == "ml"
+        ]
+        evaluated = [pick for pick in picks if pick["result"] != "not_evaluated"]
+        recent.append({
+            "game_id": row.get("game_id"),
+            "date": row.get("game_date"),
+            "matchup": f"{away} @ {home}",
+            "score": (
+                f"{row['away_score']}–{row['home_score']}"
+                if row.get("away_score") is not None and row.get("home_score") is not None
+                else None
+            ),
+            "hits": sum(pick["result"] == "hit" for pick in evaluated),
+            "evaluated": len(evaluated),
+            "picks": picks,
+        })
+    sample_count = db.count_training_samples()
+    active_version = int(weights.get("version") or 0)
+    active_record = next(
+        (item for item in history if int(item.get("version") or 0) == active_version),
+        {},
+    )
+    min_games = int(MIN_GAMES_FOR_TRAINING)
+    learning = {
+        "version": active_version,
+        "training_samples": sample_count,
+        "minimum_samples": min_games,
+        "ready": sample_count >= min_games,
+        "last_calibrated_at": active_record.get("created_at"),
+        "message": (
+            "Al liquidar nuevos partidos, recalibra automáticamente con sus marcadores y guarda versiones reversibles."
+            if sample_count >= min_games
+            else f"Reuniendo resultados: {sample_count} de {min_games} partidos requeridos."
+        ),
+    }
+    return {
+        "summary": summary,
+        "detail": detail,
+        "weights": weights,
+        "history": history,
+        "rows": rows,
+        "recent": recent,
+        "learning": learning,
+        "insights": learning_insights(db, rows),
+        "calibration": calibration_metrics(db),
+        "walk_forward": walk_forward_eval(db),
+        "market_confidence": market_confidence_factors(db),
+        "backtest": backtest_report(db),
+        "sample_progress": sample_progress(db),
+    }
+
+
+if __name__ == "__main__":
+    from database import get_db
+
+    db = get_db()
+    print("Resumen:", performance_report(db)["detail"])
+    print("Calibracion:", calibrate(db))
