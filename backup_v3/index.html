@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0b0f">
+  <title>MAVERICKS · NBA MATCH CENTER</title>
+  <script>(function(){try{var t=localStorage.getItem("mavericks-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark";}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
+  <link rel="stylesheet" href="/style.css?v=60">
+</head>
+<body>
+  <div class="app">
+    <header class="header" role="banner">
+      <a class="logo" href="/" aria-label="MAVERICKS inicio">
+        <span class="logo-mark"><img src="/assets/mavericks-icon.png?v=1" alt=""></span>
+        <span class="logo-text">MAVERICKS</span>
+      </a>
+      <nav class="nav" aria-label="Principal">
+        <button class="nav-btn active" data-view="dashboard" role="tab" aria-selected="true">Dashboard</button>
+        <button class="nav-btn" data-view="results" role="tab" aria-selected="false">En Vivo</button>
+        <button class="nav-btn" data-view="performance" role="tab" aria-selected="false">Rendimiento</button>
+        <button class="nav-btn" data-view="learning" role="tab" aria-selected="false">Aprendizaje</button>
+        <button class="nav-btn" data-view="parley" role="tab" aria-selected="false">Parley</button>
+        <button class="nav-btn" data-view="agents" role="tab" aria-selected="false">Agentes</button>
+      </nav>
+      <div class="header-right">
+        <div class="date-bar" role="group" aria-label="Fecha">
+          {% for d in [yesterday, today, tomorrow] %}
+          <button class="date-pill{% if loop.index == 2 %} is-active{% endif %}" data-date="{{ d }}" type="button">{{ d }}</button>
+          {% endfor %}
+          <input id="date-picker" type="date" aria-label="Fecha">
+        </div>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Tema">☀️</button>
+        <button id="refresh" class="icon-btn" type="button" aria-label="Actualizar">↻</button>
+        <span id="parlay-badge" class="parlay-badge" hidden>0</span>
+      </div>
+    </header>
+
+    <div id="status-bar" class="status-bar" aria-live="polite">
+      <span class="status-dot"></span><span id="sync-label">Conectando...</span>
+      <span id="error-label" class="status-error"></span>
+    </div>
+
+    <main class="main-content">
+      <h2 class="section-title">Today's Games</h2>
+      <div class="games-grid" aria-label="Partidos NBA">
+        {% for game in games %}
+        <article class="game-card" data-game-id="{{ game.game_id }}" data-status="{{ game.status }}">
+          <header class="card-head">
+            <time class="card-time">{{ game.start_time|time_only }}</time>
+            <span class="card-status {{ game.status }}">{{ game.status }}</span>
+          </header>
+
+          <div class="team-row" data-side="away">
+            <img class="team-logo" src="/logos/{{ game.away.abbr|lower }}.svg" alt="{{ game.away.name }}" onerror="this.style.display='none'">
+            <div class="team-info">
+              <span class="team-abbr">{{ game.away.abbr }}</span>
+              <span class="team-name">{{ game.away.name }}</span>
+            </div>
+            <span class="team-record">{{ game.away.record.wins }}-{{ game.away.record.losses }}</span>
+          </div>
+
+          <div class="team-row" data-side="home">
+            <img class="team-logo" src="/logos/{{ game.home.abbr|lower }}.svg" alt="{{ game.home.name }}" onerror="this.style.display='none'">
+            <div class="team-info">
+              <span class="team-abbr">{{ game.home.abbr }}</span>
+              <span class="team-name">{{ game.home.name }}</span>
+            </div>
+            <span class="team-record">{{ game.home.record.wins }}-{{ game.home.record.losses }}</span>
+          </div>
+
+          <div class="odds-grid">
+            <div class="odd-pill spread">
+              <span class="label">SPREAD</span>
+              <span class="value">{{ game.away.abbr }} {{ game.spread_line|format_spread }}</span>
+              <span class="odds">{{ game.spread_odds }}</span>
+            </div>
+            <div class="odd-pill total">
+              <span class="label">TOTAL</span>
+              <span class="value">{{ game.total_pick.side|upper }} {{ game.total_line|nd }}</span>
+              <span class="odds">{{ game.total_odds }}</span>
+            </div>
+            <div class="odd-pill moneyline">
+              <span class="label">MONEYLINE</span>
+              <span class="value">{{ game.best_side.team }}</span>
+              <span class="odds">{{ game.best_side.odds }}</span>
+            </div>
+          </div>
+
+          <button class="expand-btn" type="button"
+                  data-target="picks-{{ game.game_id }}"
+                  aria-expanded="false"
+                  aria-controls="picks-{{ game.game_id }}">
+            <span class="arrow">▼</span> 2 Picks
+          </button>
+
+          <div class="picks-panel" id="picks-{{ game.game_id }}" hidden>
+            <div class="trends">
+              <div class="trend">
+                <span class="t-team">{{ game.away.abbr }}</span>
+                <div class="trend-wrap">
+                  <span class="trend-label">Últimos 5</span>
+                  <div class="trend-bars">
+                    {% for rg in game.away.recent %}
+                    <span class="trend-seg {{ 'win' if rg.won else 'loss' }}" style="width:{{ rg.pct }}%" title="{{ 'Ganó' if rg.won else 'Perdió' }} {{ rg.score }}"></span>
+                    {% endfor %}
+                  </div>
+                </div>
+              </div>
+              <div class="trend">
+                <span class="t-team">{{ game.home.abbr }}</span>
+                <div class="trend-wrap">
+                  <span class="trend-label">Últimos 5</span>
+                  <div class="trend-bars">
+                    {% for rg in game.home.recent %}
+                    <span class="trend-seg {{ 'win' if rg.won else 'loss' }}" style="width:{{ rg.pct }}%" title="{{ 'Ganó' if rg.won else 'Perdió' }} {{ rg.score }}"></span>
+                    {% endfor %}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="picks-list">
+              {% for pick in game.two_picks %}
+              <div class="pick-row">
+                <span class="pick-label">{{ pick.market|upper }}</span>
+                <span class="pick-value">
+                  {{ pick.label }}
+                  <span class="line">· {{ pick.line|nd }}</span>
+                  <span class="prob">· {{ (pick.prob or 0)*100|round(0) }}%</span>
+                  <span class="ev">· EV {{ pick.ev_pct|format_ev }}</span>
+                </span>
+                <span class="pick-reason">{{ pick.reason }}</span>
+              </div>
+              {% endfor %}
+            </div>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+    </main>
+
+    <div id="toast" class="toast" role="status"></div>
+  </div>
+  <script src="/app.js?v=60" defer></script>
+</body>
+</html>

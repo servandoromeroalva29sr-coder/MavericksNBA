@@ -1,140 +1,671 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0a0d12">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0A0A0A">
   <title>MAVERICKS · NBA MATCH CENTER</title>
-  <script>(function(){try{var t=localStorage.getItem("mavericks-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark";}catch(e){document.documentElement.dataset.theme="dark";}})();</script>
+  <script>
+    (function(){
+      try{var t=localStorage.getItem("mavericks-theme");document.documentElement.dataset.theme=t==="light"?"light":"dark";}catch(e){document.documentElement.dataset.theme="dark";}})();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=46">
+  <link rel="stylesheet" href="/style.css?v=1009">
 </head>
 <body>
-  <div class="app">
+  <div class="dashboard">
 
-    <!-- HEADER -->
-    <header class="header" role="banner">
-      <a class="logo" href="/" aria-label="MAVERICKS inicio">
-        <span class="logo-mark"><img src="/assets/mavericks-icon.png?v=1" alt=""></span>
-        <span class="logo-text">MAVERICKS</span>
-      </a>
-      <nav class="nav" aria-label="Principal">
-        <button class="nav-btn active" data-view="dashboard" role="tab" aria-selected="true">Dashboard</button>
-        <button class="nav-btn" data-view="results" role="tab" aria-selected="false">En Vivo</button>
-        <button class="nav-btn" data-view="performance" role="tab" aria-selected="false">Rendimiento</button>
-        <button class="nav-btn" data-view="learning" role="tab" aria-selected="false">Aprendizaje</button>
-        <button class="nav-btn" data-view="parley" role="tab" aria-selected="false">Parley</button>
+    <!-- ========== SIDEBAR IZQUIERDO ========== -->
+    <aside class="sidebar-left">
+      <div class="sidebar-header">
+        <div class="logo">
+          <img src="/assets/mavericks-icon.png?v=1" alt="MAVERICKS">
+          <span class="logo-text">MAVERICKS</span>
+        </div>
+        <span class="subtitle">NBA</span>
+      </div>
+
+      <nav class="nav-menu">
+        <a class="nav-item active" href="/">
+          <span class="nav-label">Dashboard</span>
+        </a>
+        <a class="nav-item" href="#">
+          <span class="nav-label">En Vivo</span>
+        </a>
+        <a class="nav-item" href="#" data-side-view="performance">
+          <span class="nav-label">Rendimiento</span>
+        </a>
+        <a class="nav-item" href="#" data-side-view="learning">
+          <span class="nav-label">Aprendizaje</span>
+        </a>
+        <a class="nav-item" href="#">
+          <span class="nav-label">Parley</span>
+        </a>
+        <div class="nav-submenu">
+          <a class="nav-subitem" href="#" data-parley="3">Parley de 3 (Top)</a>
+          <a class="nav-subitem" href="#" data-parley="6">Parley de 6 (Soñador)</a>
+        </div>
+        <a class="nav-item" href="#">
+          <span class="nav-label">Tabla de Posiciones</span>
+        </a>
+        <a class="nav-item" href="#" data-side-view="h2h">
+          <span class="nav-label">Enfrentamientos</span>
+        </a>
+        <a class="nav-item" href="#" data-side-view="matchups">
+          <span class="nav-label">Matchups</span>
+        </a>
       </nav>
-      <div class="header-right">
-        <div class="date-nav" role="group" aria-label="Fecha">
-          <button class="date-btn" data-range="-1">Ayer</button>
-          <button class="date-btn active" data-range="0">Hoy</button>
-          <button class="date-btn" data-range="1">Mañana</button>
-          <button class="date-btn" data-range="7">7 días</button>
+
+      <div class="sidebar-footer">
+        <div class="version-text">MAVERICKS v3.0</div>
+      </div>
+    </aside>
+
+    <!-- ========== CONTENIDO PRINCIPAL ========== -->
+    <main class="main-content">
+      <button id="menu-toggle" class="icon-btn menu-toggle" type="button" aria-label="Menú">☰</button>
+      <!-- Barra superior -->
+      <header class="top-nav">
+        <div class="top-nav-left">
+          <h1 class="page-title">NBA Analytics</h1>
+          <p class="page-subtitle">Partidos y predicciones del día</p>
+        </div>
+
+        <div class="top-nav-center">
+          <div class="sub-tabs">
+            <button class="sub-tab active" data-view="schedules">SCHEDULES</button>
+            <button class="sub-tab" data-view="standings">STANDINGS</button>
+            <button class="sub-tab" data-view="stats">STATS</button>
+            <button class="sub-tab" data-view="odds">ODDS</button>
+          </div>
+        </div>
+
+        <div class="top-nav-right">
+          <button id="theme-toggle" class="icon-btn" aria-label="Tema">â˜€ï¸</button>
+          <button id="refresh-btn" class="icon-btn" aria-label="Actualizar">â†»</button>
+        </div>
+      </header>
+
+      <!-- Selector de fechas -->
+      <div class="date-strip">
+        <div class="date-scroll">
+          {% for d in [yesterday, today, tomorrow] %}
+          <a class="date-pill{% if d == today %} is-active{% endif %}" data-date="{{ d }}" href="/?date={{ d }}">{{ d }}</a>
+          {% endfor %}
           <input id="date-picker" type="date" aria-label="Fecha">
         </div>
-        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Tema">☀️</button>
-        <button id="refresh" class="icon-btn" type="button" aria-label="Actualizar">↻</button>
       </div>
-    </header>
 
-    <div id="status-bar" class="status-bar" aria-live="polite">
-      <span class="status-dot"></span><span id="sync-label">Conectando...</span>
-      <span id="error-label" class="status-error"></span>
-    </div>
+      <!-- Contenido de juegos -->
+      <section class="games-section">
+        <h2 class="section-title">Today's Games</h2>
+        <div class="games-grid" aria-label="Partidos NBA">
+          {% for game in games %}
+          <article class="game-card" data-game-id="{{ game.game_id }}" data-status="{{ game.status }}">
+            <!-- Columna Izquierda: Equipos uno debajo del otro -->
+            <div class="teams-col">
+              <div class="team-row">
+                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|lower }}.png" alt="{{ game.away.abbr }}" onerror="this.style.display='none'">
+                <span class="team-abbr">{{ game.away.abbr }}
+                  {% if game.injury_count and game.away.abbr in game.injuries|map(attribute='team_abbr')|list %}
+                  <span class="injury-badge">🏥 {{ game.injuries|selectattr('team_abbr', 'equalto', game.away.abbr)|selectattr('status', 'in', ['out','doubtful','injured reserve','suspended'])|list|length }}</span>
+                  {% endif %}
+                </span>
+                <span class="team-record">{{ game.away.record.wins }}-{{ game.away.record.losses }}</span>
+                {% if game.away_b2b %}
+                <span class="b2b-badge">B2B</span>
+                {% endif %}
+              </div>
+              <div class="team-row">
+                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|lower }}.png" alt="{{ game.home.abbr }}" onerror="this.style.display='none'">
+                <span class="team-abbr">{{ game.home.abbr }}
+                  {% if game.injury_count and game.home.abbr in game.injuries|map(attribute='team_abbr')|list %}
+                  <span class="injury-badge">🏥 {{ game.injuries|selectattr('team_abbr', 'equalto', game.home.abbr)|selectattr('status', 'in', ['out','doubtful','injured reserve','suspended'])|list|length }}</span>
+                  {% endif %}
+                </span>
+                <span class="team-record">{{ game.home.record.wins }}-{{ game.home.record.losses }}</span>
+                {% if game.home_b2b %}
+                <span class="b2b-badge">B2B</span>
+                {% endif %}
+              </div>
+              <div class="sc-arena">{% if game.arena %}{{ game.arena }}{% if game.city %}, {{ game.city }}{% endif %}{% elif game.city %}{{ game.city }}{% endif %}</div>
+            </div>
 
-    <!-- ===================== 3-ZONE MATCH CENTER ===================== -->
-    <div class="mc3">
+            <!-- Centro: 3 estados -->
+            {% if game.status|lower == 'final' %}
+            <div class="box-score">
+              <table class="sc-quarters">
+                <thead>
+                  <tr><th>1</th><th>2</th><th>3</th><th>4</th><th class="q-total">T</th></tr>
+                </thead>
+                <tbody>
+                  <tr class="away">
+                    {% for q in game.quarters.away %}<td>{{ q }}</td>{% endfor %}
+                    <td class="q-total">{{ game.away_score }}</td>
+                  </tr>
+                  <tr class="home {% if game.winner == 'home' %}winner{% endif %}">
+                    {% for q in game.quarters.home %}<td>{{ q }}</td>{% endfor %}
+                    <td class="q-total">{{ game.home_score }}{% if game.winner == 'home' %}<span class="win-dot"></span>{% endif %}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            {% elif game.status|lower in ('live', 'in_progress', 'in progress', 'progress') %}
+            <div class="score-display live">
+              <span>{{ game.away_score if game.away_score is not none else '—' }} - {{ game.home_score if game.home_score is not none else '—' }}</span>
+            </div>
+            {% else %}
+            <div class="odds-col">
+              <div class="odd-pill">
+                <span class="label">SPREAD</span>
+                <span class="value">{{ game.away.abbr }} {{ game.spread_line|format_spread }}</span>
+                <span class="odds">{{ game.spread_odds }}</span>
+              </div>
+              <div class="odd-pill">
+                <span class="label">TOTAL</span>
+                <span class="value">{{ game.total_pick.side|upper }} {{ game.total_line|nd }}</span>
+                <span class="odds">{{ game.total_odds }}</span>
+              </div>
+              <div class="odd-pill">
+                <span class="label">MONEY</span>
+                <span class="value">{{ game.best_side.team }}</span>
+                <span class="odds">{{ game.best_side.odds }}</span>
+              </div>
+            </div>
+            {% endif %}
 
-      <!-- LEFT: jornada -->
-      <aside class="mc-left">
-        <div class="mc-left-head">
-          <h1 class="mc-title">Partidos <span id="game-count" class="count">0</span></h1>
-        </div>
-        <div class="filters">
-          <button class="filter active" data-filter="ALL">Todos</button>
-          <button class="filter" data-filter="ev">+EV</button>
-          <button class="filter" data-filter="conf">Alta conf.</button>
-        </div>
-        <div id="day-summary" class="day-summary"></div>
-        <div id="game-list" class="game-list" role="list"><div class="loading">Cargando...</div></div>
-      </aside>
+            <!-- Columna Derecha: Estado -->
+            <div class="status-col">
+              {% if game.status|lower == 'final' %}
+              <span class="status-badge final">FINAL</span>
+              <span class="time">{{ game.game_date }}</span>
+              {% elif game.status|lower in ('live', 'in_progress', 'in progress', 'progress') %}
+              <span class="status-badge live"><span class="live-dot"></span>LIVE</span>
+              <span class="time">{{ game.period or '' }} {{ game.clock or '' }}</span>
+              {% else %}
+              <span class="status-badge scheduled">UPCOMING</span>
+              <span class="time">{{ game.start_time|time_only }}</span>
+              {% endif %}
+            </div>
 
-      <!-- CENTER: partido seleccionado -->
-      <section class="mc-center">
-        <div id="center-score" class="center-score"><div class="empty">Selecciona un partido</div></div>
-        <div class="center-tabs">
-          <button class="ctab active" data-ctab="resumen" type="button">Resumen</button>
-          <button class="ctab" data-ctab="box" type="button">Box Score</button>
-          <button class="ctab" data-ctab="plays" type="button">Jugadas</button>
-          <button class="ctab" data-ctab="compare" type="button">Comparativa</button>
+            <!-- Footer para el botón de picks -->
+            <div class="card-footer">
+              <button class="expand-btn" type="button"
+                      data-target="picks-{{ game.game_id }}"
+                      aria-expanded="false"
+                      aria-controls="picks-{{ game.game_id }}">
+                <span class="arrow">▼</span> 2 Picks
+              </button>
+            </div>
+
+          <div class="picks-panel" id="picks-{{ game.game_id }}" hidden>
+            <div class="picks-header">
+              <span class="picks-title">2 Picks</span>
+              <button class="refresh-injuries-btn" type="button" data-game-id="{{ game.game_id }}" title="Actualizar bajas desde ESPN">
+                🔄
+              </button>
+            </div>
+            <div class="picks-list">
+              {% for pick in game.two_picks %}
+              <div class="pick-row-simple">
+                <div class="pick-info">
+                  <span class="pick-market">{{ pick.market|upper }}</span>
+                  <span class="pick-selection">{{ pick.label }}</span>
+                </div>
+                <div class="pick-numbers">
+                  <span class="pick-prob">Prob: {{ (pick.prob*100)|round(0) }}%</span>
+                  <span class="pick-ev">EV: {{ pick.ev_pct|format_ev }}</span>
+                </div>
+                <div class="pick-badge">
+                  {% if pick.ev_pct and pick.ev_pct > 5.0 and pick.ev_pct < 15.0 %}
+                  <span class="value-badge">🔥 VALUE</span>
+                  {% endif %}
+                </div>
+              </div>
+              {% endfor %}
+            </div>
+            {% if game.injuries %}
+            <div class="injury-info">
+              <strong>⚠️ Bajas:</strong>
+              {% for inj in game.injuries %}
+                {% if inj.status in ['out','doubtful','injured reserve','suspended'] %}
+                <span class="injury-player">{{ inj.team_abbr }} - {{ inj.player_name }} ({{ inj.status|upper }})</span>
+                {% endif %}
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+          </article>
+          {% endfor %}
         </div>
-        <div id="ct-resumen" class="ct-panel active">
-          <div id="quick-analysis" class="quick-analysis"></div>
-          <div class="analysis-section"><div id="team-metrics" class="metrics-grid"></div><div id="why-list" class="why-list"></div></div>
-          <div class="analysis-section"><h2 class="analysis-title">Modelo vs Mercado</h2><div id="market-compare" class="compare-list"></div></div>
-          <div class="analysis-section"><h2 class="analysis-title">Pick Principal</h2><div id="quick-picks" class="picks-list"></div></div>
-          <div id="lineups-section" class="analysis-section"><h2 class="analysis-title">Alineaciones</h2><div id="lineups-list" class="lineups-list"></div></div>
-          <div id="injuries-section" class="analysis-section"><h2 class="analysis-title">Bajas <span id="injury-count" class="count-sm">0</span></h2><div id="injury-list" class="injury-list"></div></div>
-        </div>
-        <div id="ct-box" class="ct-panel"><div id="rt-box" class="rz-panel active"></div></div>
-        <div id="ct-plays" class="ct-panel"><div id="rt-plays" class="rz-panel"></div></div>
-        <div id="ct-compare" class="ct-panel"><div id="rt-compare" class="rz-panel"></div></div>
+        {% if not games %}
+        <div class="empty-state">No hay partidos programados para esta fecha</div>
+        {% endif %}
       </section>
 
-      <!-- RIGHT: mercados + parlay -->
-      <aside class="mc-right">
-        <div class="mc-right-head">
-          <h2 class="mc-title">Mercados</h2>
-          <span id="frozen-badge" class="frozen-badge" hidden>FROZEN</span>
+      <section id="standings-view" class="view-section" hidden>
+        <h2 class="section-title">Standings</h2>
+        {% set has_conf = standings_full|selectattr('conf')|list|length > 0 %}
+        {% if has_conf %}
+        {% set east = standings_full|selectattr('conf','equalto','East')|list %}
+        {% set west = standings_full|selectattr('conf','equalto','West')|list %}
+        <div class="standings-cols">
+          <div class="standings-col">
+            <h3 class="conf-title">Conferencia Este</h3>
+            <table class="data-table">
+              <thead><tr><th>#</th><th>Team</th><th>W</th><th>L</th><th>PCT</th><th>L5</th></tr></thead>
+              <tbody>
+                {% for st in east %}
+                <tr><td>{{ loop.index }}</td><td class="t-team">{{ st.team_abbr }}</td><td>{{ st.wins }}</td><td>{{ st.losses }}</td><td>{{ '%.3f'|format(st.wins/(st.wins+st.losses)) if (st.wins+st.losses)>0 else '—' }}</td><td>{{ (st.l5_wins ~ '-' ~ st.l5_losses) if st.l5_wins is not none and st.l5_losses is not none else '—' }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="standings-col">
+            <h3 class="conf-title">Conferencia Oeste</h3>
+            <table class="data-table">
+              <thead><tr><th>#</th><th>Team</th><th>W</th><th>L</th><th>PCT</th><th>L5</th></tr></thead>
+              <tbody>
+                {% for st in west %}
+                <tr><td>{{ loop.index }}</td><td class="t-team">{{ st.team_abbr }}</td><td>{{ st.wins }}</td><td>{{ st.losses }}</td><td>{{ '%.3f'|format(st.wins/(st.wins+st.losses)) if (st.wins+st.losses)>0 else '—' }}</td><td>{{ (st.l5_wins ~ '-' ~ st.l5_losses) if st.l5_wins is not none and st.l5_losses is not none else '—' }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div class="market-table-wrap">
-          <table class="market-table">
-            <thead><tr><th>Mercado</th><th>Selección</th><th>Línea</th><th>Cuota</th><th>EV</th><th></th></tr></thead>
-            <tbody id="market-rows"><tr><td colspan="6" class="empty-cell">Selecciona un partido</td></tr></tbody>
-          </table>
-        </div>
-        <div class="parlay-mini">
-          <div class="pm-head">Constructor de Parley <span id="leg-count" class="count-sm">0</span></div>
-          <div id="parlay-legs" class="parlay-legs"><div class="empty">Añade selecciones</div></div>
-          <label class="stake-row">Stake <input id="stake" type="number" min="0" step="1" value="10"> u.</label>
-          <div id="parlay-metrics" class="parlay-metrics"></div>
-          <div id="parlay-warnings" class="parlay-warn neutral">Añade 2+ selecciones</div>
-          <button id="save-parlay" class="btn-primary" disabled>Guardar</button>
-        </div>
-      </aside>
-    </div>
+        {% else %}
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Team</th><th>W</th><th>L</th><th>PCT</th><th>L5</th></tr></thead>
+          <tbody>
+            {% for st in standings_full %}
+            <tr><td>{{ loop.index }}</td><td class="t-team">{{ st.team_abbr }}</td><td>{{ st.wins }}</td><td>{{ st.losses }}</td><td>{{ '%.3f'|format(st.wins/(st.wins+st.losses)) if (st.wins+st.losses)>0 else '—' }}</td><td>{{ (st.l5_wins ~ '-' ~ st.l5_losses) if st.l5_wins is not none and st.l5_losses is not none else '—' }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+      </section>
 
-    <!-- ===================== VIEWS EXTRA ===================== -->
-    <main id="view-performance" class="view" role="main" hidden>
-      <div class="view-header"><h1 class="view-title">Rendimiento</h1></div>
-      <div class="view-grid">
-        <section class="view-panel"><h2 class="panel-title">Resumen</h2><div id="performance-content"></div></section>
-        <section class="view-panel"><h2 class="panel-title">Calibración</h2><div id="calibration-content"></div></section>
-        <section class="view-panel"><h2 class="panel-title">Historial de Picks</h2><div id="pick-performance-content"></div></section>
-      </div>
+      <section id="stats-view" class="view-section" hidden>
+        <h2 class="section-title">Stats</h2>
+        <table class="data-table">
+          <thead><tr><th>Team</th><th>PPG</th><th>Pace</th><th>OffRtg</th><th>DefRtg</th><th>Net</th><th>eFG%</th><th>TOV%</th></tr></thead>
+          <tbody>
+          {% for st in stats_table %}
+            <tr>
+              <td class="t-team">{{ st.team_abbr }}</td>
+              <td>{{ (st.pts_pg or 0)|round(1) }}</td>
+              <td>{{ (st.pace or 0)|round(1) }}</td>
+              <td>{{ (st.ortg or 0)|round(1) }}</td>
+              <td>{{ (st.drtg or 0)|round(1) }}</td>
+              <td class="net">{{ ((st.ortg or 0) - (st.drtg or 0))|round(1) }}</td>
+              <td>{{ ((st.efg_pct or 0)*100)|round(1) }}%</td>
+              <td>{{ ((st.tov_pct or 0)*100)|round(1) }}%</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </section>
+
+      <section id="performance-view" class="view-section" hidden>
+        <h2 class="section-title">Rendimiento</h2>
+        <div class="perf-summary">
+          Récord del Modelo: <b>{{ perf_history.hits }}</b> Aciertos - <b>{{ perf_history.misses }}</b> Fallos ({{ (perf_history.accuracy*100)|round(0) }}% de efectividad)
+        </div>
+        <table class="data-table">
+          <thead><tr><th>Fecha</th><th>Partido</th><th>Mercado</th><th>Selección</th><th>Línea</th><th>Real</th><th>Estado</th></tr></thead>
+          <tbody>
+          {% for h in perf_history.history %}
+            <tr>
+              <td>{{ h.game_date }}</td>
+              <td class="t-team">{{ h.matchup }}</td>
+              <td>{{ h.market|upper }}</td>
+              <td>{{ h.selection }}</td>
+              <td>{{ h.line|nd }}</td>
+              <td>{{ h.actual }}</td>
+              <td><span class="res-badge {{ h.result }}">{{ 'ACIERTO' if h.result=='hit' else ('FALLO' if h.result=='miss' else 'PUSH') }}</span></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </section>
+
+      <section id="learning-view" class="view-section" hidden>
+        <h2 class="section-title">Aprendizaje</h2>
+        <div class="lessons">
+        {% for l in learning %}
+          <div class="lesson-card">
+            <div class="lesson-head"><b>{{ l.matchup }}</b><span>{{ l.game_date }}</span></div>
+            <div class="lesson-cmp">Proy. <b>{{ l.exp_total }}</b> · Real <b>{{ l.actual_total }}</b> · Δ {{ l.diff }}</div>
+            <div class="lesson-text">{{ l.text }}</div>
+          </div>
+        {% else %}
+          <div class="empty-state">Sin partidos liquidados para generar lecciones</div>
+        {% endfor %}
+        </div>
+      </section>
+
+      <section id="odds-view" class="view-section" hidden>
+        <h2 class="section-title">Odds · Line Movement</h2>
+        <table class="data-table">
+          <thead><tr><th>Partido</th><th>Spread</th><th>Total</th><th>Moneyline</th></tr></thead>
+          <tbody>
+          {% for gm in games %}
+            <tr>
+              <td class="t-team">{{ gm.away.abbr }} @ {{ gm.home.abbr }}</td>
+              <td>
+                {{ gm.away.abbr }} {{ gm.spread_line|format_spread }}
+                <span class="lm-arrow {{ 'up' if (gm.spread_line_num or 0) < 0 else 'down' }}">{{ '▲' if (gm.spread_line_num or 0) < 0 else '▼' }}</span>
+              </td>
+              <td>{{ gm.total_pick.side|upper }} {{ gm.total_line|nd }}</td>
+              <td>{{ gm.best_side.team }} {{ gm.best_side.market }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="4" class="empty-state">Sin partidos para esta fecha</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </section>
+
+      <section id="h2h-view" class="view-section" hidden>
+        <h2 class="section-title">Enfrentamientos Directos (H2H)</h2>
+        {% if games %}
+        <div class="h2h-view-container">
+          {% for game in games %}
+          {% if game.h2h %}
+          <div class="h2h-matchup-card">
+            <h2 class="h2h-header">{{ game.away.abbr }} @ {{ game.home.abbr }}</h2>
+            <p class="h2h-subtitle">Últimos enfrentamientos directos</p>
+            
+            <table class="h2h-table">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Resultado</th>
+                  <th>Ganador</th>
+                  <th>Margen</th>
+                  <th>Total (O/U)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for match in game.h2h %}
+                <tr>
+                  <td>{{ match.date }}</td>
+                  <td>{{ match.away_score }} - {{ match.home_score }}</td>
+                  <td class="winner">{{ match.winner }}</td>
+                  <td>{{ match.margin|format_spread }}</td>
+                  <td>{{ 'Over' if match.total > 0 else 'Under' }} {{ match.total }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">No hay partidos programados para esta fecha</div>
+        {% endif %}
+      </section>
+
+      <section id="matchups-view" class="view-section" hidden>
+        <h2 class="section-title">Enfrentamientos (Matchups)</h2>
+        {% if games %}
+        <div class="matchups-grid">
+          {% for game in games %}
+          <!-- Tarjeta pequeña (clickable) -->
+          <div class="matchup-small-card" onclick="openMatchupModal('{{ game.game_id }}')">
+            <div class="matchup-title-section">
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|lower }}.png" class="matchup-logo" alt="{{ game.away.abbr }}">
+              <span class="matchup-title-text">{{ game.away.abbr }} @ {{ game.home.abbr }}</span>
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|lower }}.png" class="matchup-logo" alt="{{ game.home.abbr }}">
+            </div>
+            <div class="summary-cards-row">
+              <div class="summary-card-box">
+                <span class="summary-card-label">W/L</span>
+                <span class="summary-card-value">{{ game.h2h_summary.win_loss }}</span>
+              </div>
+              <div class="summary-card-box">
+                <span class="summary-card-label">ATS</span>
+                <span class="summary-card-value">{{ game.h2h_summary.ats }}</span>
+              </div>
+              <div class="summary-card-box">
+                <span class="summary-card-label">O/U</span>
+                <span class="summary-card-value">{{ game.h2h_summary.ou }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Detalle oculto para el modal -->
+          <div id="detail-{{ game.game_id }}" style="display:none;">
+            <div class="matchup-title-section">
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|lower }}.png" class="matchup-logo" alt="{{ game.away.abbr }}">
+              <span class="matchup-title-text">{{ game.away.abbr }} @ {{ game.home.abbr }}</span>
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|lower }}.png" class="matchup-logo" alt="{{ game.home.abbr }}">
+            </div>
+            <div class="summary-cards-row">
+              <div class="summary-card-box">
+                <span class="summary-card-label">Win / Loss</span>
+                <span class="summary-card-value">{{ game.h2h_summary.win_loss }}</span>
+              </div>
+              <div class="summary-card-box">
+                <span class="summary-card-label">ATS</span>
+                <span class="summary-card-value">{{ game.h2h_summary.ats }}</span>
+              </div>
+              <div class="summary-card-box">
+                <span class="summary-card-label">Over / Under</span>
+                <span class="summary-card-value">{{ game.h2h_summary.ou }}</span>
+              </div>
+            </div>
+
+            <h3 class="table-section-title">Head-To-Head · Last 10</h3>
+            <table class="covers-style-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Home</th>
+                  <th>Result</th>
+                  <th>ATS</th>
+                  <th>O/U</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for match in game.h2h_matches %}
+                <tr>
+                  <td class="col-date">{{ match.date }}</td>
+                  <td class="col-home">{{ match.home }}</td>
+                  <td class="col-result">
+                    <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ match.winner_abbr|lower }}.png" class="mini-logo" alt="{{ match.winner_abbr }}">
+                    {{ match.result }}
+                  </td>
+                  <td class="col-ats {{ match.ats_class }}">{{ match.ats_display }}</td>
+                  <td class="col-ou {{ match.ou_class }}">{{ match.ou_display }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+
+            <h3 class="table-section-title">Record · Last 10 · {{ game.away.abbr }}</h3>
+            <table class="covers-style-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>vs</th>
+                  <th>Result</th>
+                  <th>ATS</th>
+                  <th>O/U</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for match in game.away_last10 %}
+                <tr>
+                  <td class="col-date">{{ match.date }}</td>
+                  <td class="col-home">{{ match.opponent }}</td>
+                  <td class="col-result result-{{ match.result|lower }}">{{ match.result }}</td>
+                  <td class="col-ats {{ match.ats_class }}">{{ match.ats_display }}</td>
+                  <td class="col-ou {{ match.ou_class }}">{{ match.ou_display }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+
+            <h3 class="table-section-title">Record · Last 10 · {{ game.home.abbr }}</h3>
+            <table class="covers-style-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>vs</th>
+                  <th>Result</th>
+                  <th>ATS</th>
+                  <th>O/U</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for match in game.home_last10 %}
+                <tr>
+                  <td class="col-date">{{ match.date }}</td>
+                  <td class="col-home">{{ match.opponent }}</td>
+                  <td class="col-result result-{{ match.result|lower }}">{{ match.result }}</td>
+                  <td class="col-ats {{ match.ats_class }}">{{ match.ats_display }}</td>
+                  <td class="col-ou {{ match.ou_class }}">{{ match.ou_display }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">No hay partidos programados para esta fecha</div>
+        {% endif %}
+      </section>
     </main>
 
-    <main id="view-learning" class="view" role="main" hidden>
-      <div class="view-header"><h1 class="view-title">Aprendizaje</h1></div>
-      <div class="view-grid">
-        <section class="view-panel"><h2 class="panel-title">Resultados diarios</h2><div id="daily-learning-content"></div></section>
-        <section class="view-panel"><h2 class="panel-title">Análisis de fallos</h2><div id="learning-content"></div></section>
-        <section class="view-panel"><h2 class="panel-title">Datos</h2><div id="model-info"></div></section>
-      </div>
-    </main>
+    <!-- ========== SIDEBAR DERECHO ========== -->
+    <aside class="sidebar-right">
+      <!-- Line Movement -->
+      <section class="sidebar-panel">
+        <div class="panel-header">
+          <span class="panel-title">LINE MOVEMENT</span>
+        </div>
+        <div class="lm-list">
+          {% for lm in line_movement %}
+          <div class="lm-item">
+            <span class="lm-team">{{ lm.matchup }}</span>
+            <span class="lm-arrow {{ 'up' if lm.home_fav else 'down' }}">{{ '▲' if lm.home_fav else '▼' }}</span>
+            <span class="lm-value">{{ lm.spread }}</span>
+          </div>
+          {% else %}
+          <div class="lm-empty">Sin líneas disponibles</div>
+          {% endfor %}
+        </div>
+      </section>
 
-    <main id="view-parley" class="view" role="main" hidden>
-      <div class="view-header"><h1 class="view-title">Parley</h1></div>
-      <section class="panel top-picks-panel"><div class="panel-heading"><h2 class="section-title">🔥 Top 3 del día</h2><span id="top-picks-count" class="count">0</span></div><div id="top-picks" class="top-picks"></div></section>
-      <section class="panel dream-panel"><div class="panel-heading"><h2 class="section-title">🌙 Parley soñador · 6</h2><span id="dream-count" class="count">0</span></div><div id="dream-parley" class="dream-parley"></div></section>
-    </main>
+      <!-- Live Now -->
+      <section class="sidebar-panel">
+        <div class="panel-header">
+          <span class="panel-title">LIVE NOW</span>
+        </div>
+        {% if live_games %}
+        <div class="live-list">
+          {% for lg in live_games %}
+          <div class="live-item">
+            <div class="live-teams">
+              <span class="live-abbr">{{ lg.away_abbr }}</span>
+              <span class="live-score">{{ lg.away_score if lg.away_score is not none else '—' }}</span>
+              <span class="live-vs">–</span>
+              <span class="live-score">{{ lg.home_score if lg.home_score is not none else '—' }}</span>
+              <span class="live-abbr">{{ lg.home_abbr }}</span>
+            </div>
+            <span class="live-status">{{ lg.period or '' }} {{ lg.clock or '' }}</span>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="live-empty">No hay partidos en vivo en este momento</div>
+        {% endif %}
+      </section>
 
-    <div id="toast" class="toast" role="status"></div>
+      <!-- Standings -->
+      <section class="sidebar-panel">
+        <div class="panel-header">
+          <span class="panel-title">STANDINGS</span>
+        </div>
+        <div class="standings-table">
+          <div class="standings-header">
+            <span class="st-col st-rank">#</span>
+            <span class="st-col st-team">Team</span>
+            <span class="st-col st-w">W</span>
+            <span class="st-col st-l">L</span>
+            <span class="st-col st-pct">PCT</span>
+          </div>
+          {% for st in standings %}
+          <div class="standings-row">
+            <span class="st-col st-rank">{{ loop.index }}</span>
+            <span class="st-col st-team">{{ st.team_abbr }}</span>
+            <span class="st-col st-w">{{ st.wins }}</span>
+            <span class="st-col st-l">{{ st.losses }}</span>
+            <span class="st-col st-pct">{{ '%.3f'|format(st.wins/(st.wins+st.losses)) if (st.wins+st.losses)>0 else '—' }}</span>
+          </div>
+          {% else %}
+          <div class="standings-empty">Sin datos de standings</div>
+          {% endfor %}
+        </div>
+      </section>
+    </aside>
+
   </div>
-  <script src="/app.js?v=54" defer></script>
+
+  <!-- Modal Parley -->
+  <div class="parley-modal" id="parley-modal" hidden>
+    <div class="parley-ticket">
+      <button class="parley-close" type="button" aria-label="Cerrar">✕</button>
+      <div class="parley-ticket-inner" id="parley-ticket-content"></div>
+    </div>
+  </div>
+
+  <!-- Modal Matchup -->
+  <div id="matchup-modal" class="modal-overlay" style="display:none;">
+    <div class="modal-content">
+      <button class="modal-close" onclick="closeMatchupModal()" aria-label="Cerrar">✕</button>
+      <div id="modal-body-content">
+      </div>
+    </div>
+  </div>
+
+  <script type="application/json" id="parley-data">
+    {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
+  </script>
+  <script src="/app.js?v=1009" defer></script>
 </body>
 </html>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

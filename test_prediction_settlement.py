@@ -103,6 +103,12 @@ class _FinalRefreshDatabase:
             "away_score": 102,
         }]
 
+    def set_meta(self, key, value):
+        pass
+
+    def get_daily_top3(self, game_date):
+        return None
+
 
 class PredictionSettlementTests(unittest.TestCase):
     def test_missing_market_lines_are_not_scored_as_suggested_lines(self):
@@ -235,11 +241,13 @@ class PredictionSettlementTests(unittest.TestCase):
         report = performance_report(_PerformanceDatabase())
 
         self.assertEqual(report["recent"][0]["score"], "102–108")
-        self.assertEqual(report["recent"][0]["hits"], 1)
+        # Exactamente 2 picks por partido (Total + mejor Lado), liquidados X/2.
+        self.assertEqual(report["recent"][0]["evaluated"], 2)
+        self.assertEqual(report["recent"][0]["hits"], 2)
         picks = {pick["market"]: pick for pick in report["recent"][0]["picks"]}
         self.assertEqual(picks["ml"]["result"], "hit")
         self.assertEqual(picks["total"]["label"], "OVER 205.5")
-        self.assertEqual(picks["total"]["result"], "miss")
+        self.assertEqual(picks["total"]["result"], "hit")
         self.assertNotIn("spread", picks)
         self.assertEqual(report["learning"]["version"], 3)
         self.assertIsNone(report["detail"]["acc_spread"])

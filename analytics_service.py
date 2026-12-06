@@ -14,9 +14,11 @@ import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from config import DEFAULT_WEIGHTS, LEAGUE_DEFAULTS, normalize_abbr, team_name
+from config import DEFAULT_WEIGHTS, LEAGUE_DEFAULTS, normalize_abbr, team_name, local_today
+from database import Database, _ROAdapter
 from model_engine import (
     clamp,
+    calibrate_probability,
     explain_market_consistency,
     build_features,
     build_market_rows,
@@ -560,6 +562,18 @@ def _frozen_analysis(
                 "odds_input": meta.get("odds_input") or "",
             }
 
+    # Discrepancia entre campos: la foto guardada puede no traer una línea
+    # (partido liquidado sin guardar spread/total en `predictions`) aunque
+    # `market_lines` sí la tenga (fuente real, congelada pre-partido). Se
+    # reconstruye desde `market_lines` para no mostrar "Sin línea" espurio.
+    raw_market_lines = db.get_market_lines(str(game["game_id"])) or {}
+    if raw_market_lines:
+        fallback_lines, fallback_odds = _market_inputs(raw_market_lines)
+        for line_key, line_value in fallback_lines.items():
+            lines.setdefault(line_key, line_value)
+        for odds_key, odds_value in fallback_odds.items():
+            odds.setdefault(odds_key, odds_value)
+
     # Base de mercado para push/lineas, y luego se sobrescribe con las
     # probabilidades exactas que se guardaron antes del partido.
     probs = market_probabilities(projection, lines, weights)
@@ -605,8 +619,33 @@ def _frozen_analysis(
         {**record, "team_abbr": game["away_abbr"]}
         for record in (features.get("away") or {}).get("injuries", [])
     ]
+    home_injuries = [
+        {**record, "team_abbr": game["home_abbr"]}
+        for record in (features.get("home") or {}).get("injuries", [])
+    ]
+    away_injuries = [
+        {**record, "team_abbr": game["away_abbr"]}
+        for record in (features.get("away") or {}).get("injuries", [])
+    ]
     raw_lines = _raw_lines_from_prediction(stored, lines, odds)
     covers = _covers_stats(db, game, features, history)
+    pred_for_picks = dict(stored)
+    pred_for_picks["spread_line"] = lines.get("spread_home")
+    pred_for_picks["total_line"] = lines.get("total")
+    pred_for_picks["home_abbr"] = game.get("home_abbr")
+    pred_for_picks["away_abbr"] = game.get("away_abbr")
+    # Añadir probabilidades de market_probabilities para two_picks_from_prediction
+    if probs:
+        pred_for_picks["prob_over"] = probs.get("prob_over")
+        pred_for_picks["prob_under"] = probs.get("prob_under")
+        pred_for_picks["prob_home_spread"] = probs.get("prob_home_spread")
+        pred_for_picks["prob_away_spread"] = probs.get("prob_away_spread")
+        pred_for_picks["prob_home_ml"] = probs.get("prob_home_ml")
+        pred_for_picks["prob_away_ml"] = probs.get("prob_away_ml")
+    if pred_for_picks.get("actual_home_score") is None:
+        pred_for_picks["actual_home_score"] = game.get("home_score")
+    if pred_for_picks.get("actual_away_score") is None:
+        pred_for_picks["actual_away_score"] = game.get("away_score")
     return {
         "features": features,
         "projection": projection,
@@ -622,7 +661,9 @@ def _frozen_analysis(
         "line_history": history,
         "market_lines": raw_lines,
         "covers": covers,
-        "two_picks": _two_best_picks(game, projection, probs, markets, lines),
+        "two_picks": two_picks_from_prediction(
+            pred_for_picks, game.get("home_abbr"), game.get("away_abbr")
+        ),
         "stats_available": bool(features.get("home") and features.get("away")),
         "stats_coverage": {},
         "injuries": home_injuries + away_injuries,
@@ -824,6 +865,163 @@ def _covers_stats(db: Any, game: Dict[str, Any],
     }
 
 
+def _pick_result_from_scores(market: str, selection: str, line: Optional[float],
+                             home_score: Any, away_score: Any) -> Optional[str]:
+    """Liquida un pick contra el marcador final. Devuelve 'hit'/'miss'/'push' o
+    None si no hay marcador o falta la línea real del mercado."""
+    if home_score is None or away_score is None:
+        return None
+    try:
+        hs = float(home_score)
+        as_ = float(away_score)
+    except (TypeError, ValueError):
+        return None
+    if market == "total":
+        if line is None:
+            return None
+        actual = hs + as_
+        if actual == float(line):
+            return "push"
+        over = actual > float(line)
+        return "hit" if ((selection == "over" and over) or (selection == "under" and not over)) else "miss"
+    if market == "spread":
+        if line is None:
+            return None
+        # `line` es la línea del lado elegido (home/away). Se normaliza a
+        # perspectiva local para evaluar la cobertura.
+        home_line = float(line) if selection == "home" else -float(line)
+        adj = (hs - as_) + home_line
+        if adj == 0:
+            return "push"
+        home_covers = adj > 0
+        return "hit" if ((selection == "home" and home_covers) or (selection == "away" and not home_covers)) else "miss"
+    if market == "ml":
+        if hs == as_:
+            return "push"
+        home_win = hs > as_
+        return "hit" if ((selection == "home" and home_win) or (selection == "away" and not home_win)) else "miss"
+    return None
+
+
+def effective_prediction_lines(db: Any, pred: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Rellena spread/total/tt de una fila de `predictions` desde `market_lines`
+    cuando falten (discrepancia entre campos). Devuelve una copia enriquecida."""
+    if not pred:
+        return pred
+    out = dict(pred)
+    if (out.get("spread_line") is None or out.get("total_line") is None
+            or out.get("home_tt_line") is None or out.get("away_tt_line") is None):
+        get_lines = getattr(db, "get_market_lines", None)
+        raw = {}
+        if get_lines is not None:
+            try:
+                raw = get_lines(str(out.get("game_id"))) or {}
+            except Exception:
+                raw = {}
+        if raw:
+            fallback_lines, _ = _market_inputs(raw)
+            if out.get("spread_line") is None and fallback_lines.get("spread_home") is not None:
+                out["spread_line"] = fallback_lines["spread_home"]
+            if out.get("total_line") is None and fallback_lines.get("total") is not None:
+                out["total_line"] = fallback_lines["total"]
+            if out.get("home_tt_line") is None and fallback_lines.get("home_tt") is not None:
+                out["home_tt_line"] = fallback_lines["home_tt"]
+            if out.get("away_tt_line") is None and fallback_lines.get("away_tt") is not None:
+                out["away_tt_line"] = fallback_lines["away_tt"]
+    return out
+
+
+def two_picks_from_prediction(
+    pred: Optional[Dict[str, Any]],
+    home: Optional[str] = None,
+    away: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Devuelve EXACTAMENTE 2 picks por partido desde una fila de `predictions`:
+    1) Total (ALTA/BAJA) con línea real; 2) mejor Lado (Spread si hay línea,
+    si no Moneyline). Determinista y con `result` liquidado cuando hay marcador.
+    Es la fuente única usada por la tarjeta, Rendimiento y Aprendizaje para que
+    no haya contradicciones entre vistas."""
+    if not pred:
+        return []
+    home = home or pred.get("home_abbr") or "LOCAL"
+    away = away or pred.get("away_abbr") or "VISITANTE"
+
+    def _prob(*keys: str) -> Optional[float]:
+        for key in keys:
+            value = pred.get(key)
+            if value is not None:
+                calibrated = calibrate_probability(value)
+                if calibrated is not None:
+                    return float(calibrated)
+        return None
+
+    ev_map = pred.get("ev") or {}
+
+    def _ev(key: str) -> Optional[float]:
+        value = ev_map.get(key)
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    home_score = pred.get("actual_home_score")
+    away_score = pred.get("actual_away_score")
+    picks: List[Dict[str, Any]] = []
+
+    total_line = pred.get("total_line")
+    if total_line is not None:
+        over_p = _prob("prob_over")
+        under_p = _prob("prob_under")
+        selection = "over" if (over_p or 0.0) >= (under_p or 0.0) else "under"
+        prob = over_p if selection == "over" else under_p
+        picks.append({
+            "market": "total",
+            "selection": selection,
+            "label": f"{selection.upper()} {float(total_line):.1f}",
+            "prob": prob,
+            "odds": None,
+            "line": float(total_line),
+            "ev_pct": _ev(f"total:{selection}"),
+            "result": _pick_result_from_scores("total", selection, total_line, home_score, away_score),
+        })
+
+    spread_line = pred.get("spread_line")
+    if spread_line is not None:
+        home_p = _prob("prob_home_spread")
+        away_p = _prob("prob_away_spread")
+        selection = "home" if (home_p or 0.0) >= (away_p or 0.0) else "away"
+        line = float(spread_line) if selection == "home" else -float(spread_line)
+        prob = home_p if selection == "home" else away_p
+        picks.append({
+            "market": "spread",
+            "selection": selection,
+            "label": f"{home if selection == 'home' else away} Spread {line:+.1f}",
+            "prob": prob,
+            "odds": None,
+            "line": line,
+            "ev_pct": _ev(f"spread:{selection}"),
+            "result": _pick_result_from_scores("spread", selection, line, home_score, away_score),
+        })
+    else:
+        home_p = _prob("prob_home_ml")
+        away_p = _prob("prob_away_ml")
+        selection = "home" if (home_p or 0.0) >= (away_p or 0.0) else "away"
+        prob = home_p if selection == "home" else away_p
+        picks.append({
+            "market": "ml",
+            "selection": selection,
+            "label": f"{home if selection == 'home' else away} Moneyline",
+            "prob": prob,
+            "odds": None,
+            "line": None,
+            "ev_pct": _ev(f"ml:{selection}"),
+            "result": _pick_result_from_scores("ml", selection, None, home_score, away_score),
+        })
+    return picks
+
+
 def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
                     probs: Dict[str, Any], markets: List[Dict[str, Any]],
                     lines: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -832,16 +1030,22 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
       1) Mejor Total (ALTA/BAJA) por EV/ventaja con línea publicada.
       2) Mejor Lado (Moneyline o Spread) por EV/probabilidad, coherente con el margen.
     """
-    def _ev(m):
-        v = m.get("ev_pct")
-        return float(v) if v is not None else -9.0
+    def _prob(m):
+        v = m.get("prob")
+        return float(v) if v is not None else -1.0
 
+    # Regla determinista (idéntica a `two_picks_from_prediction`): Total con
+    # línea publicada + mejor Lado (Spread si hay línea, si no Moneyline). Así
+    # el pick no cambia al pasar de programado a final.
     totals = [m for m in markets if m.get("market") == "total" and m.get("line") is not None]
-    total_pick = max(totals, key=lambda m: (_ev(m), float(m.get("prob") or 0)), default=None)
+    total_pick = max(totals, key=_prob, default=None)
 
-    sides = [m for m in markets if m.get("market") in ("ml", "spread")
-             and (m.get("market_line") or m.get("market") == "ml")]
-    side_pick = max(sides, key=lambda m: (_ev(m), float(m.get("prob") or 0)), default=None)
+    spread_sides = [m for m in markets if m.get("market") == "spread" and m.get("market_line")]
+    if spread_sides:
+        side_pick = max(spread_sides, key=_prob, default=None)
+    else:
+        ml_sides = [m for m in markets if m.get("market") == "ml"]
+        side_pick = max(ml_sides, key=_prob, default=None)
 
     out = []
     if total_pick:
@@ -857,7 +1061,10 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
     return out
 
 
-def analyze_game(db: Any, game: Dict[str, Any]) -> Dict[str, Any]:
+def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter] = None) -> Dict[str, Any]:
+    """Analiza un partido y devuelve predicciones, probabilidades, picks y explicación."""
+    if ro_adapter is not None:
+        db = ro_adapter
     weights = db.get_active_weights() or DEFAULT_WEIGHTS
     stored = db.get_prediction(str(game["game_id"])) if game.get("game_id") else None
     # Partido ya iniciado: se devuelve la foto pre-partido tal cual, para que el
@@ -912,7 +1119,7 @@ def analyze_game(db: Any, game: Dict[str, Any]) -> Dict[str, Any]:
         projection["away_pts"] = round(float(projection["away_pts"]) - adj, 2)
         projection["exp_margin"] = round(projection["home_pts"] - projection["away_pts"], 2)
         # exp_total permanece constante (zero-sum).
-    probabilities = market_probabilities(projection, lines, weights)
+    probabilities = market_probabilities(projection, lines, weights, odds=odds)
     try:
         from training_engine import market_confidence_factors
         market_factors = market_confidence_factors(db)

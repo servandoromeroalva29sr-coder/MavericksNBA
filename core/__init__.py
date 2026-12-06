@@ -1,0 +1,1 @@
+# MAVERICKS core package

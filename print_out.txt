@@ -1,0 +1,4 @@
+Pick 0: Under 214.5: Proy 213.3 vs línea 214.5 (Δ -1.2) | Pace 100.1 | P=52%
+
+Pick 1: WAS ML: P(ML)=51% | EV+6.2% | NetRtg -6.2
+

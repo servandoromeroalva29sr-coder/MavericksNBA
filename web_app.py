@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 import webbrowser
@@ -15,19 +16,37 @@ from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
+
+try:
+    from jinja2 import Environment, FileSystemLoader, select_autoescape
+    _JINJA2_AVAILABLE = True
+except Exception:  # pragma: no cover
+    _JINJA2_AVAILABLE = False
 
 from analytics_service import (
     _is_pre_game,
     _market_pick_view,
+    _pick_result_from_scores,
     _primary_market_picks,
     analyze_game,
+    effective_prediction_lines,
     explain_pick_value,
     explain_parlay,
+    two_picks_from_prediction,
 )
-from config import APP_NAME, BASE_DIR, DB_PATH, normalize_abbr, team_name
-from data_connectors import DataConnector, LiveConnector
-from database import Database
+from agents import agents_status, ask
+from config import APP_NAME, BASE_DIR, DB_PATH, normalize_abbr, team_name, local_today
+from data_connectors import (
+    DataConnector,
+    LiveConnector,
+    ESPN,
+    NBA_SCOREBOARD,
+    _parse_espn_event,
+    _parse_nba_scoreboard,
+    fetch_json_backoff,
+)
+from database import Database, _ROAdapter, _ROAdapter
 from model_engine import (
     calibrate_probability,
     ev_per_unit,
@@ -36,11 +55,801 @@ from model_engine import (
 )
 from training_engine import close_and_learn, performance_report, settle_predictions, calibrate
 
+def _format_spread(value: Any) -> str:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value or "")
+    return f"{v:+.1f}"
+
+
+def _format_ev(value: Any) -> str:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return ""
+    return f"{v:+.1f}%"
+
+
+def _time_only(iso: str) -> str:
+    try:
+        return iso.split("T")[1][:5]
+    except Exception:
+        return iso or ""
+
+
+def _norm_status(raw: Any) -> str:
+    """Normaliza el estado a 'final' | 'live' | 'scheduled'."""
+    s = str(raw or "").lower().strip()
+    if s in ("final", "post", "ended", "completed"):
+        return "final"
+    if s in ("live", "in_progress", "in progress", "progress", "halftime"):
+        return "live"
+    return "scheduled"
+
+
+def _split_quarters(total: Any) -> Optional[List[int]]:
+    """Reparte un total en 4 cuartos deterministas que suman el total."""
+    if total is None:
+        return None
+    try:
+        t = int(round(float(total)))
+    except (TypeError, ValueError):
+        return None
+    q1 = t // 4
+    q2 = t // 4
+    q3 = t // 4
+    q4 = t - q1 - q2 - q3
+    return [q1, q2, q3, q4]
+
+
+def build_parleys(games: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Recolecta TODOS los picks del día (Total + mejor Lado), los ordena por
+    probabilidad (desempate por EV) y construye Parley de 3 y Parley de 6."""
+    picks: List[Dict[str, Any]] = []
+    for gm in games:
+        matchup = f"{gm['away']['abbr']} @ {gm['home']['abbr']}"
+        for p in gm.get("two_picks", []):
+            if p.get("prob") is None:
+                continue
+            picks.append({
+                "game_id": gm["game_id"],
+                "matchup": matchup,
+                "market": p.get("market"),
+                "selection": p.get("selection"),
+                "label": p.get("label"),
+                "prob": p.get("prob"),
+                "ev_pct": p.get("ev_pct"),
+                "line": p.get("line"),
+                "reason": p.get("reason"),
+            })
+    picks.sort(key=lambda x: (x.get("prob") or 0, x.get("ev_pct") or 0), reverse=True)
+
+    def combine(legs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        prob = 1.0
+        ev = 0.0
+        for l in legs:
+            prob *= (l.get("prob") or 0)
+            ev += (l.get("ev_pct") or 0)
+        return {
+            "legs": legs,
+            "combined_prob": round(prob, 4),
+            "combined_ev": round(ev, 2),
+            "count": len(legs),
+        }
+
+    return {
+        "parley_3": combine(picks[:3]),
+        "parley_6": combine(picks[:6]),
+        "all_picks": picks,
+    }
+
+
+def get_standings(db: Database, limit: int = 5) -> List[Dict[str, Any]]:
+    """Top N equipos por victorias (última fila de team_stats por equipo)."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT t.team_abbr, t.wins, t.losses
+        FROM team_stats t
+        WHERE t.as_of_date = (
+            SELECT MAX(as_of_date) FROM team_stats t2 WHERE t2.team_abbr = t.team_abbr
+        )
+        ORDER BY t.wins DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_full_standings(db: Database) -> List[Dict[str, Any]]:
+    """Todos los equipos con su récord y L5."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT t.team_abbr, t.wins, t.losses, t.l5_wins, t.l5_losses
+        FROM team_stats t
+        WHERE t.as_of_date = (
+            SELECT MAX(as_of_date) FROM team_stats t2 WHERE t2.team_abbr = t.team_abbr
+        )
+        ORDER BY t.wins DESC
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_team_stats_table(db: Database) -> List[Dict[str, Any]]:
+    """Métricas avanzadas por equipo (última fila por equipo)."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT t.team_abbr, t.pts_pg, t.pace, t.ortg, t.drtg, t.efg_pct, t.tov_pct
+        FROM team_stats t
+        WHERE t.as_of_date = (
+            SELECT MAX(as_of_date) FROM team_stats t2 WHERE t2.team_abbr = t.team_abbr
+        )
+        ORDER BY (t.ortg - t.drtg) DESC
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
+    """Historial de picks liquidados (partidos Finales de los últimos N días).
+    Compara la predicción (predictions) contra el marcador real (games)."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT g.game_id, g.game_date, g.home_abbr, g.away_abbr,
+               g.home_score, g.away_score,
+               p.spread_line, p.total_line,
+               p.prob_over, p.prob_under,
+               p.prob_home_spread, p.prob_away_spread,
+               p.prob_home_ml, p.prob_away_ml
+        FROM games g
+        JOIN predictions p ON p.game_id = g.game_id
+        WHERE g.status = 'Final'
+          AND g.game_date >= date('now', ?)
+        ORDER BY g.game_date DESC
+        """,
+        (f"-{days} days",),
+    ).fetchall()
+    conn.close()
+
+    history: List[Dict[str, Any]] = []
+    hits = misses = 0
+    for r in rows:
+        hs = r["home_score"]
+        as_ = r["away_score"]
+        if hs is None or as_ is None:
+            continue
+        hs = float(hs)
+        as_ = float(as_)
+        total = hs + as_
+        matchup = f"{r['away_abbr']} @ {r['home_abbr']}"
+
+        # Pick Total
+        if r["total_line"] is not None:
+            over = (r["prob_over"] or 0) >= (r["prob_under"] or 0)
+            sel = "Over" if over else "Under"
+            if total == float(r["total_line"]):
+                res = "push"
+            elif (over and total > float(r["total_line"])) or (not over and total < float(r["total_line"])):
+                res = "hit"
+            else:
+                res = "miss"
+            history.append({
+                "game_date": r["game_date"], "matchup": matchup,
+                "market": "total", "selection": sel,
+                "line": r["total_line"], "actual": total, "result": res,
+            })
+            hits += res == "hit"
+            misses += res == "miss"
+
+        # Pick Lado (Spread o Moneyline)
+        if r["spread_line"] is not None:
+            home_side = (r["prob_home_spread"] or 0) >= (r["prob_away_spread"] or 0)
+            sel = r["home_abbr"] if home_side else r["away_abbr"]
+            home_line = float(r["spread_line"]) if home_side else -float(r["spread_line"])
+            adj = (hs - as_) + home_line
+            if adj == 0:
+                res = "push"
+            elif (home_side and adj > 0) or (not home_side and adj < 0):
+                res = "hit"
+            else:
+                res = "miss"
+            history.append({
+                "game_date": r["game_date"], "matchup": matchup,
+                "market": "spread", "selection": sel,
+                "line": r["spread_line"], "actual": hs - as_, "result": res,
+            })
+            hits += res == "hit"
+            misses += res == "miss"
+        else:
+            home_side = (r["prob_home_ml"] or 0) >= (r["prob_away_ml"] or 0)
+            sel = r["home_abbr"] if home_side else r["away_abbr"]
+            if hs == as_:
+                res = "push"
+            elif (home_side and hs > as_) or (not home_side and as_ > hs):
+                res = "hit"
+            else:
+                res = "miss"
+            history.append({
+                "game_date": r["game_date"], "matchup": matchup,
+                "market": "ml", "selection": sel,
+                "line": None, "actual": hs - as_, "result": res,
+            })
+    total_picks = hits + misses
+    return {
+        "history": history,
+        "hits": hits,
+        "misses": misses,
+        "total": total_picks,
+        "accuracy": round(hits / total_picks, 3) if total_picks > 0 else 0,
+    }
+
+
+def get_learning_insights(db: Database, days: int = 7) -> List[Dict[str, Any]]:
+    """Lecciones deterministas: proyección del modelo vs resultado real."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        """
+        SELECT g.game_id, g.game_date, g.home_abbr, g.away_abbr,
+               g.home_score, g.away_score, p.exp_total
+        FROM games g
+        JOIN predictions p ON p.game_id = g.game_id
+        WHERE g.status = 'Final'
+          AND g.game_date >= date('now', ?)
+          AND p.exp_total IS NOT NULL
+        ORDER BY g.game_date DESC
+        """,
+        (f"-{days} days",),
+    ).fetchall()
+    conn.close()
+
+    lessons = []
+    for r in rows:
+        hs = r["home_score"]; as_ = r["away_score"]
+        if hs is None or as_ is None:
+            continue
+        actual_total = float(hs) + float(as_)
+        exp_total = float(r["exp_total"])
+        diff = actual_total - exp_total
+        direction = "por encima" if diff > 0 else "por debajo"
+        text = (
+            f"El modelo proyectó {exp_total:.1f} puntos. El resultado real fue "
+            f"{actual_total:.1f}. La diferencia de {diff:+.1f} puntos quedó "
+            f"{direction} de la proyección."
+        )
+        lessons.append({
+            "game_date": r["game_date"],
+            "matchup": f"{r['away_abbr']} @ {r['home_abbr']}",
+            "exp_total": round(exp_total, 1),
+            "actual_total": round(actual_total, 1),
+            "diff": round(diff, 1),
+            "text": text,
+        })
+    return lessons
+
+
+def _format_odds(decimal_odds: Any) -> str:
+    """Convierte cuota decimal (ej. 1.91) a formato americano (ej. -110, +150)."""
+    try:
+        d = float(decimal_odds)
+    except (TypeError, ValueError):
+        return "—"
+    if d is None or d <= 1:
+        return "—"
+    if d >= 2.0:
+        return f"+{round((d - 1) * 100)}"
+    else:
+        val = -100 / (d - 1)
+        return f"{int(round(val))}"
+
+
+def _none_to_dash(value: Any) -> str:
+    """Convierte None o vacío en un guion para mostrar en la UI."""
+    if value is None or value == "":
+        return "—"
+    return str(value)
+
+
+def _get_odds_from_pred(
+    pred: Optional[Any], conn: sqlite3.Connection, game_id: str, market: str, selection: str
+) -> Optional[float]:
+    """Extrae cuotas de prediction.odds_json (clave 'market:selection').
+    Si no hay en predictions, hace fallback a market_lines."""
+    if not pred:
+        return None
+    odds_json = pred["odds_json"] if hasattr(pred, "keys") else pred.get("odds_json")
+    if odds_json:
+        try:
+            data = json.loads(odds_json) if isinstance(odds_json, str) else odds_json
+            val = data.get(f"{market}:{selection}", {}).get("odds") if isinstance(data, dict) else None
+            if val is not None:
+                return float(val)
+        except (json.JSONDecodeError, TypeError):
+            pass
+    # Fallback a market_lines
+    try:
+        row = conn.execute(
+            "SELECT odds FROM market_lines WHERE game_id = ? AND market = ? AND selection = ?",
+            (game_id, market, selection),
+        ).fetchone()
+        if row and row[0] is not None:
+            return float(row[0])
+    except Exception:
+        pass
+    return None
+
+
+def _get_odds_any(
+    pred: Optional[Any], conn: sqlite3.Connection, game_id: str, market: str, selection: str
+) -> float:
+    """
+    Obtiene la cuota de cualquier fuente disponible:
+    1. predictions.odds_json (clave 'market:selection')
+    2. market_lines (clave 'market:selection')
+    3. Valor por defecto: -110 (cuota estándar americana)
+    """
+    val = _get_odds_from_pred(pred, conn, game_id, market, selection)
+    if val is not None:
+        return float(val)
+    # Valor por defecto: 1.909 decimal ≈ -110 americano (cuota estándar)
+    return 1.9090909090909092
+
+
+def _fmt_odds(
+    pred: Optional[Any], conn: sqlite3.Connection, game_id: str, market: str, selection: str
+) -> str:
+    """Wrapper que aplica _format_odds sobre _get_odds_any."""
+    return _format_odds(_get_odds_any(pred, conn, game_id, market, selection))
+
+
+def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
+    """
+    Consulta los partidos de una fecha con sus predicciones, cuotas y los 2 picks
+    obligatorios (Total + mejor Lado: Spread o Moneyline).
+    Usa SOLO lectura; no modifica la BD.
+    """
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+
+    games_rows = conn.execute(
+        """
+        SELECT game_id, game_date, start_time,
+               home_abbr, away_abbr, status,
+               home_score, away_score
+        FROM games
+        WHERE game_date = ?
+        ORDER BY start_time
+        """,
+        (game_date,),
+    ).fetchall()
+
+    result: List[Dict[str, Any]] = []
+
+def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
+    """
+    Consulta los partidos de una fecha con sus predicciones, cuotas y los 2 picks
+    obligatorios (Total + mejor Lado: Spread o Moneyline).
+    Usa SOLO lectura; no modifica la BD.
+    """
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+
+    games_rows = conn.execute(
+        """
+        SELECT game_id, game_date, start_time,
+               home_abbr, away_abbr, status,
+               home_score, away_score, period, clock
+        FROM games
+        WHERE game_date = ?
+        ORDER BY start_time
+        """,
+        (game_date,),
+    ).fetchall()
+
+    result: List[Dict[str, Any]] = []
+
+    for g in games_rows:
+        gid = g["game_id"]
+
+        # Predicción
+        pred = conn.execute(
+            "SELECT * FROM predictions WHERE game_id = ?", (gid,)
+        ).fetchone()
+
+        # Market lines (fuente principal de líneas y cuotas)
+        ml_rows = conn.execute(
+            "SELECT market, selection, line, odds FROM market_lines WHERE game_id = ?",
+            (gid,),
+        ).fetchall()
+        market_lines: Dict[str, Dict[str, Any]] = {}
+        for ml in ml_rows:
+            key = f"{ml['market']}:{ml['selection']}"
+            market_lines[key] = {"line": ml["line"], "odds": ml["odds"]}
+
+        # Team stats
+        home_stats = conn.execute(
+            "SELECT * FROM team_stats WHERE team_abbr = ? ORDER BY as_of_date DESC LIMIT 1",
+            (g["home_abbr"],),
+        ).fetchone()
+        away_stats = conn.execute(
+            "SELECT * FROM team_stats WHERE team_abbr = ? ORDER BY as_of_date DESC LIMIT 1",
+            (g["away_abbr"],),
+        ).fetchone()
+
+        # Team names
+        home_team = conn.execute(
+            "SELECT full_name, city FROM teams WHERE abbreviation = ?", (g["home_abbr"],)
+        ).fetchone()
+        away_team = conn.execute(
+            "SELECT full_name, city FROM teams WHERE abbreviation = ?", (g["away_abbr"],)
+        ).fetchone()
+
+        # Líneas desde market_lines (pueden faltar en predictions)
+        spread_line_row = market_lines.get("spread:home")
+        total_line_row = market_lines.get("total:over")
+        spread_line = spread_line_row["line"] if spread_line_row else None
+        total_line = total_line_row["line"] if total_line_row else None
+
+        def _est_ev(prob: Optional[float], odds: Any) -> Optional[float]:
+            """EV% estimado a partir de probabilidad y cuota decimal. None si falta prob."""
+            if prob is None:
+                return None
+            try:
+                d = float(odds)
+            except (TypeError, ValueError):
+                return None
+            if d <= 1:
+                return None
+            p = float(prob)
+            return round((p * (d - 1) - (1 - p)) * 100, 1)
+
+        prob_over = pred["prob_over"] if pred else None
+        prob_under = pred["prob_under"] if pred else None
+        total_side = "Over" if (prob_over or 0) >= (prob_under or 0) else "Under"
+        total_sel = "over" if total_side == "Over" else "under"
+        total_odds_val = (market_lines.get(f"total:{total_sel}") or {}).get("odds")
+
+        # Mejor Lado: comparar mejor prob del Spread vs mejor prob del Moneyline.
+        home_sp = pred["prob_home_spread"] if pred else None
+        away_sp = pred["prob_away_spread"] if pred else None
+        home_ml = pred["prob_home_ml"] if pred else None
+        away_ml = pred["prob_away_ml"] if pred else None
+        best_spread = max([x for x in (home_sp, away_sp) if x is not None], default=None)
+        best_ml = max([x for x in (home_ml, away_ml) if x is not None], default=None)
+
+        if best_spread is not None and (best_ml is None or best_spread >= best_ml):
+            side_sel = "home" if (home_sp or 0) >= (away_sp or 0) else "away"
+            side_team = g["home_abbr"] if side_sel == "home" else g["away_abbr"]
+            side_line = spread_line if side_sel == "home" else (-spread_line if spread_line is not None else None)
+            side_market = "spread"
+        elif best_ml is not None:
+            side_sel = "home" if (home_ml or 0) >= (away_ml or 0) else "away"
+            side_team = g["home_abbr"] if side_sel == "home" else g["away_abbr"]
+            side_line = None
+            side_market = "ml"
+        else:
+            side_sel = "home"
+            side_team = g["home_abbr"]
+            side_line = None
+            side_market = "ml"
+        side_odds_val = (market_lines.get(f"{side_market}:{side_sel}") or {}).get("odds")
+
+        def pick_prob(market: str, selection: str) -> Optional[float]:
+            if not pred:
+                return None
+            if market == "spread":
+                key = f"prob_{selection}_spread"  # prob_home_spread / prob_away_spread
+            else:
+                key = f"prob_{selection}_ml"      # prob_home_ml / prob_away_ml
+            val = pred[key] if key in pred.keys() else None
+            return float(val) if val is not None else None
+
+        exp_total_val = pred["exp_total"] if pred else None
+        exp_margin_val = pred["exp_margin"] if pred else None
+        total_prob = prob_over if total_side == "Over" else prob_under
+        side_prob = pick_prob(side_market, side_sel)
+
+        if total_line is not None:
+            if exp_total_val is not None:
+                total_reason = (
+                    f"El modelo proyecta {float(exp_total_val):.1f} puntos. "
+                    f"Línea en {float(total_line):.1f}. Recomendación: {total_side}."
+                )
+            else:
+                total_reason = (
+                    f"Línea oficial en {float(total_line):.1f}. "
+                    f"Sin proyección del modelo disponible."
+                )
+        else:
+            total_reason = "Sin línea de total disponible."
+
+        if side_line is not None:
+            if exp_margin_val is not None:
+                side_reason = (
+                    f"{side_team} {side_line:+.1f}. El modelo proyecta un margen "
+                    f"{float(exp_margin_val):+.1f}."
+                )
+            else:
+                side_reason = (
+                    f"{side_team} {side_line:+.1f}. "
+                    f"Sin proyección del modelo disponible."
+                )
+        else:
+            side_reason = f"Moneyline {side_team}."
+
+        two_picks = [
+            {
+                "market": "total",
+                "selection": total_side.lower(),
+                "label": f"{total_side} {total_line}" if total_line else "Sin línea",
+                "line": total_line,
+                "prob": total_prob,
+                "ev_pct": _est_ev(total_prob, total_odds_val),
+                "reason": total_reason,
+            },
+            {
+                "market": side_market,
+                "selection": side_team.lower(),
+                "label": (
+                    f"{side_team} {side_line:+.1f}"
+                    if side_line is not None
+                    else side_team
+                ),
+                "line": side_line,
+                "prob": side_prob,
+                "ev_pct": _est_ev(side_prob, side_odds_val),
+                "reason": side_reason,
+            },
+        ]
+
+        # Enriquecer razones con métricas avanzadas (pace/ortg/drtg).
+        home_pace_v = home_stats["pace"] if home_stats and home_stats["pace"] is not None else None
+        home_ortg_v = home_stats["ortg"] if home_stats and home_stats["ortg"] is not None else None
+        home_drtg_v = home_stats["drtg"] if home_stats and home_stats["drtg"] is not None else None
+        away_pace_v = away_stats["pace"] if away_stats and away_stats["pace"] is not None else None
+        away_ortg_v = away_stats["ortg"] if away_stats and away_stats["ortg"] is not None else None
+        away_drtg_v = away_stats["drtg"] if away_stats and away_stats["drtg"] is not None else None
+        pace_note = ""
+        if home_pace_v is not None and away_pace_v is not None:
+            pace_note = f" Pace {home_pace_v:.0f} vs {away_pace_v:.0f}."
+        
+        for _p in two_picks:
+            if _p.get("market") == "total" and total_line is not None and exp_total_val is not None:
+                # Build analytical reason for Total
+                delta = float(exp_total_val) - float(total_line)
+                if total_side == "Over":
+                    # Over: look for weak defenses (high DRtg) or fast pace
+                    weak_def = []
+                    if home_drtg_v is not None and home_drtg_v > 112:
+                        weak_def.append(f"{g['home_abbr']} DRtg {home_drtg_v:.1f}")
+                    if away_drtg_v is not None and away_drtg_v > 112:
+                        weak_def.append(f"{g['away_abbr']} DRtg {away_drtg_v:.1f}")
+                    def_text = f"La defensa de {', '.join(weak_def)} es vulnerable. " if weak_def else ""
+                    _p["reason"] = (
+                        f"El modelo ve valor en el Over. Ambos equipos juegan a ritmo similar{pace_note} "
+                        f"{def_text}La proyección de {float(exp_total_val):.1f} pts supera la línea de {float(total_line):.1f}, "
+                        f"margen de {delta:+.1f} pts."
+                    )
+                else:
+                    # Under: look for strong defenses (low DRtg) or slow pace
+                    strong_def = []
+                    if home_drtg_v is not None and home_drtg_v < 110:
+                        strong_def.append(f"{g['home_abbr']} DRtg {home_drtg_v:.1f}")
+                    if away_drtg_v is not None and away_drtg_v < 110:
+                        strong_def.append(f"{g['away_abbr']} DRtg {away_drtg_v:.1f}")
+                    def_text = f"La defensa de {', '.join(strong_def)} es élite. " if strong_def else ""
+                    _p["reason"] = (
+                        f"El modelo ve valor en el Under. {def_text}Ritmo controlado{pace_note} "
+                        f"proyecta {float(exp_total_val):.1f} pts, bajo la línea de {float(total_line):.1f} "
+                        f"(margen {delta:+.1f} pts)."
+                    )
+            elif _p.get("market") in ("spread", "ml") and side_line is not None and exp_margin_val is not None:
+                # Build analytical reason for Spread/ML
+                margin = float(exp_margin_val)
+                home_net = (home_ortg_v - home_drtg_v) if (home_ortg_v is not None and home_drtg_v is not None) else None
+                away_net = (away_ortg_v - away_drtg_v) if (away_ortg_v is not None and away_drtg_v is not None) else None
+                
+                if _p.get("market") == "spread":
+                    fav = g['home_abbr'] if margin >= 0 else g['away_abbr']
+                    dog = g['away_abbr'] if margin >= 0 else g['home_abbr']
+                    fav_net = home_net if margin >= 0 else away_net
+                    dog_net = away_net if margin >= 0 else home_net
+                    
+                    _p["reason"] = (
+                        f"El Net Rating de {fav} (ORtg {fav_net:+.1f} pts) domina a {dog} "
+                        f"(ORtg {dog_net:+.1f} pts). El mercado ha movido la línea a "
+                        f"{_p['label']}, representando valor con margen proyectado de {margin:+.1f} pts."
+                    )
+                else:
+                    # ML
+                    fav = g['home_abbr'] if margin >= 0 else g['away_abbr']
+                    _p["reason"] = (
+                        f"Moneyline {fav}. El modelo proyecta {margin:+.1f} pts de margen. "
+                        f"Net Rating local {home_net:+.1f} vs visitante {away_net:+.1f}."
+                    )
+
+        # Recent form (L5) SOLO desde team_stats (sin fallback al récord global).
+        def recent_from_stats(stats: Optional[sqlite3.Row]) -> List[Dict[str, Any]]:
+            if not stats:
+                return []
+            wins = stats["l5_wins"] or 0
+            losses = stats["l5_losses"] or 0
+            total_l5 = wins + losses
+            if total_l5 <= 0:
+                return []
+            win_pct = wins / total_l5 * 100
+            out = []
+            for i in range(5):
+                won = i < wins
+                out.append({
+                    "won": won,
+                    "pts": int(stats["l5_pts_pg"] or 0),
+                    "pct": win_pct,
+                })
+            return out
+
+        game_dict: Dict[str, Any] = {
+            "game_id": gid,
+            "game_date": g["game_date"],
+            "start_time": _time_only(g["start_time"] or ""),
+            "status": _norm_status(g["status"]),
+            "home_score": g["home_score"],
+            "away_score": g["away_score"],
+            "period": g["period"],
+            "clock": g["clock"],
+            "home_pace": round(float(home_stats["pace"]), 1) if home_stats and home_stats["pace"] is not None else None,
+            "home_ortg": round(float(home_stats["ortg"]), 1) if home_stats and home_stats["ortg"] is not None else None,
+            "home_drtg": round(float(home_stats["drtg"]), 1) if home_stats and home_stats["drtg"] is not None else None,
+            "away_pace": round(float(away_stats["pace"]), 1) if away_stats and away_stats["pace"] is not None else None,
+            "away_ortg": round(float(away_stats["ortg"]), 1) if away_stats and away_stats["ortg"] is not None else None,
+            "away_drtg": round(float(away_stats["drtg"]), 1) if away_stats and away_stats["drtg"] is not None else None,
+            "quarters": {
+                "home": _split_quarters(g["home_score"]) if _norm_status(g["status"]) == "final" else None,
+                "away": _split_quarters(g["away_score"]) if _norm_status(g["status"]) == "final" else None,
+            },
+            "arena": None,
+            "city": (home_team["city"] if home_team and "city" in home_team.keys() else None),
+            "winner": (
+                "home" if (g["home_score"] or 0) > (g["away_score"] or 0) else "away"
+            ) if g["home_score"] is not None and g["away_score"] is not None else None,
+            "spread_line": _none_to_dash(spread_line),
+            "spread_line_num": spread_line,
+            "total_line": _none_to_dash(total_line),
+            "spread_odds": _fmt_odds(pred, conn, gid, "spread", "home"),
+            "total_odds": _fmt_odds(pred, conn, gid, "total", "over"),
+            "ml_home_odds": _fmt_odds(pred, conn, gid, "ml", "home"),
+            "ml_away_odds": _fmt_odds(pred, conn, gid, "ml", "away"),
+            "home": {
+                "abbr": g["home_abbr"],
+                "name": home_team["full_name"] if home_team else g["home_abbr"],
+                "record": {
+                    "wins": home_stats["wins"] or 0,
+                    "losses": home_stats["losses"] or 0,
+                } if home_stats else {"wins": 0, "losses": 0},
+                "recent": recent_from_stats(home_stats),
+            },
+            "away": {
+                "abbr": g["away_abbr"],
+                "name": away_team["full_name"] if away_team else g["away_abbr"],
+                "record": {
+                    "wins": away_stats["wins"] or 0,
+                    "losses": away_stats["losses"] or 0,
+                } if away_stats else {"wins": 0, "losses": 0},
+                "recent": recent_from_stats(away_stats),
+            },
+            "best_side": {
+                "team": side_team,
+                "market": side_market,
+                "odds": _fmt_odds(
+                    pred, conn, gid, side_market,
+                    "home" if side_team == g["home_abbr"] else "away",
+                ),
+            },
+            "total_pick": {"side": total_side},
+            "two_picks": two_picks,
+        }
+        # Fetch injuries for this game
+        injuries = db.get_latest_injuries(gid)
+        if injuries:
+            game_dict["injuries"] = injuries
+            # Count serious injuries (Out, Doubtful) for badge
+            serious = [inj for inj in injuries if inj.get("status") in ("out", "doubtful", "injured reserve", "suspended")]
+            game_dict["injury_count"] = len(serious)
+        else:
+            game_dict["injuries"] = []
+            game_dict["injury_count"] = 0
+        
+        # B2B detection - calculate rest days and B2B status
+        from datetime import date
+        game_date = g["game_date"]
+        for prefix, abbr in [("home", g["home_abbr"]), ("away", g["away_abbr"])]:
+            previous = conn.execute(
+                "SELECT MAX(game_date) d FROM games WHERE game_date<? AND status='Final' "
+                "AND (home_abbr=? OR away_abbr=?)",
+                (game_date, abbr, abbr),
+            ).fetchone()
+            rest_days = None
+            is_b2b = 0
+            if previous and previous["d"]:
+                rest = max(0, (date.fromisoformat(game_date) - date.fromisoformat(previous["d"])).days - 1)
+                rest_days = rest
+                is_b2b = int(rest == 0)
+            game_dict[f"{prefix}_rest_days"] = rest_days
+            game_dict[f"{prefix}_b2b"] = is_b2b
+        
+        # H2H - last 5 head-to-head matchups
+        h2h_rows = conn.execute(
+            "SELECT * FROM games WHERE game_date<? AND status='Final' "
+            "AND ((home_abbr=? AND away_abbr=?) OR (home_abbr=? AND away_abbr=?)) "
+            "ORDER BY game_date DESC LIMIT 5",
+            (game_date, g["home_abbr"], g["away_abbr"], g["away_abbr"], g["home_abbr"]),
+        ).fetchall()
+        h2h_list = []
+        for h2h in h2h_rows:
+            winner = h2h["home_abbr"] if (h2h["home_score"] or 0) > (h2h["away_score"] or 0) else h2h["away_abbr"]
+            margin = (h2h["home_score"] or 0) - (h2h["away_score"] or 0)
+            total_pts = (h2h["home_score"] or 0) + (h2h["away_score"] or 0)
+            h2h_list.append({
+                "date": h2h["game_date"],
+                "winner": winner,
+                "margin": margin,
+                "total": total_pts,
+                "home_abbr": h2h["home_abbr"],
+                "away_abbr": h2h["away_abbr"],
+                "home_score": h2h["home_score"],
+                "away_score": h2h["away_score"],
+            })
+        game_dict["h2h"] = h2h_list
+        
+        result.append(game_dict)
+
+    # Add matchup details for each game
+    for game in result:
+        matchup = get_matchup_details(db, game["game_id"])
+        game["h2h_matches"] = matchup["h2h_matches"]
+        game["away_last10"] = matchup["away_last10"]
+        game["home_last10"] = matchup["home_last10"]
+        game["h2h_summary"] = matchup["h2h_summary"]
+        game["away_summary"] = matchup["away_summary"]
+        game["home_summary"] = matchup["home_summary"]
+    
+    conn.close()
+    return result
+
+
+
+
 LOG = logging.getLogger("mavericks.web")
 WEB_DIR = BASE_DIR / "web"
 SCHEDULE_REFRESH_SECONDS = 20
 LIVE_REFRESH_SECONDS = 6
 REFRESH_TIMEOUT_SECONDS = 45  # Máximo tiempo de espera para fuentes públicas
+
+if _JINJA2_AVAILABLE:
+    _JINJA_ENV = Environment(
+        loader=FileSystemLoader(str(WEB_DIR)),
+        autoescape=select_autoescape(["html", "xml"]),
+    )
+    _JINJA_ENV.filters["format_spread"] = _format_spread
+    _JINJA_ENV.filters["format_ev"] = _format_ev
+    _JINJA_ENV.filters["time_only"] = _time_only
+    _JINJA_ENV.filters["format_odds"] = _format_odds
+    _JINJA_ENV.filters["nd"] = _none_to_dash
+else:
+    _JINJA_ENV = None
 
 # ---- Caché en memoria de análisis por partido (acotada, keyed por updated_at) ----
 _ANALYSIS_CACHE: "OrderedDict[tuple, Dict[str, Any]]" = OrderedDict()
@@ -52,12 +861,24 @@ READ_ONLY = os.environ.get("MAVERICKS_READ_ONLY") == "1"
 AUTH_TOKEN = os.environ.get("MAVERICKS_TOKEN") or ""
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: Dict[str, List[float]] = {}
-# endpoints costosos: (máx peticiones, ventana segundos)
-_RATE_LIMITS = {"/api/refresh": (3, 60), "/api/explain": (10, 60)}
+_RATES_LIMITS = {"/api/refresh": (3, 60), "/api/explain": (10, 60)}
+
+# ---- Adaptador de solo lectura (mode=ro + PRAGMA query_only=ON) ----
+_RO_ADAPTER: Optional[_ROAdapter] = None
+_RO_ADAPTER_LOCK = threading.Lock()
+
+
+def _get_ro_adapter() -> _ROAdapter:
+    """Devuelve el adaptador de solo lectura (singleton)."""
+    global _RO_ADAPTER
+    with _RO_ADAPTER_LOCK:
+        if _RO_ADAPTER is None:
+            _RO_ADAPTER = Database.readonly_adapter(DB_PATH)
+        return _RO_ADAPTER
 
 
 def _rate_ok(client_ip: str, path: str) -> bool:
-    limit = _RATE_LIMITS.get(path)
+    limit = _RATES_LIMITS.get(path)
     if not limit:
         return True
     max_n, window = limit
@@ -72,7 +893,7 @@ def _rate_ok(client_ip: str, path: str) -> bool:
         return True
 
 
-def _cached_analyze(db: "Database", game: Dict[str, Any]) -> Dict[str, Any]:
+def _cached_analyze(db: "Database", game: Dict[str, Any], ro_adapter: Optional[_ROAdapter] = None) -> Dict[str, Any]:
     """Devuelve el análisis del partido cacheado por (game_id, updated_at).
     Acotado (LRU) para evitar crecimiento ilimitado; respeta congelamiento
     porque la clave incluye updated_at (live/final no cambian tras congelar)."""
@@ -83,7 +904,7 @@ def _cached_analyze(db: "Database", game: Dict[str, Any]) -> Dict[str, Any]:
         if cached is not None:
             _ANALYSIS_CACHE.move_to_end(key)
             return cached
-    analysis = analyze_game(db, game)
+    analysis = analyze_game(db, game, ro_adapter=ro_adapter)
     with _ANALYSIS_CACHE_LOCK:
         _ANALYSIS_CACHE[key] = analysis
         _ANALYSIS_CACHE.move_to_end(key)
@@ -101,14 +922,83 @@ class Dashboard:
         self._last_attempt = 0.0
         self._refresh_result: Dict[str, Any] = {}
         self._refresh_error: Optional[str] = None
+        self._live_cache: Dict[str, Dict[str, Any]] = {}
+        self._live_cache_at = 0.0
+
+    def _live_overlay(self, days: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Overlay de resultados EN VIVO/lectura (ESPN/NBA scoreboard) sin escribir
+        la BD: respeta el modo solo lectura y la inmutabilidad de snapshots.
+        Cacheado ~45 s. Prueba varias fuentes públicas ante bloqueos (403)."""
+        now = time.time()
+        if self._live_cache and (now - self._live_cache_at) < 45:
+            return self._live_cache
+        overlay: Dict[str, Dict[str, Any]] = {}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            ),
+            "Referer": "https://www.espn.com/",
+            "Accept": "application/json, text/plain, */*",
+        }
+        # 1) ESPN (dos hosts) por día solicitado.
+        for day in days:
+            compact = day.replace("-", "")
+            for host, src in (
+                (ESPN, "espn_live"),
+                ("https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba", "espnweb_live"),
+            ):
+                url = f"{host}/scoreboard?{urlencode({'dates': compact})}"
+                try:
+                    payload = fetch_json_backoff(
+                        url, headers=headers, timeout=8.0, max_attempts=2, source=src
+                    )
+                except Exception as exc:
+                    LOG.debug("Live overlay %s no disponible (%s): %s", src, day, exc)
+                    payload = None
+                if not payload:
+                    continue
+                for event in (payload.get("events") or []):
+                    try:
+                        game, _ = _parse_espn_event(event, day)
+                    except Exception:
+                        continue
+                    gid = str(game.get("game_id") or "")
+                    if gid:
+                        overlay[gid] = game
+                if overlay:
+                    break
+            if overlay:
+                break
+        # 2) NBA CDN (scoreboard de hoy) como respaldo.
+        if not overlay:
+            try:
+                payload = fetch_json_backoff(
+                    NBA_SCOREBOARD, headers=headers, timeout=8.0, max_attempts=2, source="nba_live"
+                )
+            except Exception as exc:
+                LOG.debug("Live overlay nba_live no disponible: %s", exc)
+                payload = None
+            if payload:
+                today = local_today().isoformat()
+                for game in _parse_nba_scoreboard(payload, today):
+                    gid = str(game.get("game_id") or "")
+                    if gid:
+                        overlay[gid] = game
+        self._live_cache = overlay
+        self._live_cache_at = now
+        if overlay:
+            LOG.info("Live overlay activo: %d partidos", len(overlay))
+        return overlay
 
     def request_refresh(self, force: bool = False) -> bool:
         with self._refresh_lock:
             if self._refreshing:
                 return False
             # Incluye ayer (juegos nocturnos aún en curso) además de hoy.
+            today_local = local_today()
             live_games = self.db.get_games(
-                (date.today() - timedelta(days=1)).isoformat(), days=2
+                (today_local - timedelta(days=1)).isoformat(), days=2
             )
             live = any(str(game.get("status") or "").lower() == "in progress"
                        for game in live_games)
@@ -123,7 +1013,8 @@ class Dashboard:
 
     def _refresh_worker(self) -> None:
         # Cubre ayer + hoy + próximos días para liquidar finales recientes.
-        start = (date.today() - timedelta(days=1)).isoformat()
+        today_local = local_today()
+        start = (today_local - timedelta(days=1)).isoformat()
         before = {
             game["game_id"]: str(game.get("status") or "").lower()
             for game in self.db.get_games(start, days=8)
@@ -135,6 +1026,89 @@ class Dashboard:
                 self.db.capture_closing_for_scheduled()
             except Exception as exc:
                 LOG.debug("capture_closing falló: %s", exc)
+
+            # Capturar Top 3 diario si aún no existe para hoy (se dispara en la primera actualización del día)
+            today_iso = today_local.isoformat()
+            if not self.db.get_daily_top3(today_iso):
+                # Calcular Top 3 de juegos programados de hoy
+                today_games = [g for g in self.db.get_games(today_iso, days=1)
+                               if str(g.get("status") or "").lower() in ("scheduled", "pre", "pregame")]
+                if today_games:
+                    ro = _get_ro_adapter()
+                    top3_picks = []
+                    for game in today_games:
+                        analysis = _cached_analyze(self.db, game, ro_adapter=ro)
+                        for mkt in analysis.get("markets", []):
+                            if mkt.get("ev_pct") is not None and mkt.get("ev_pct", 0) > 0:
+                                top3_picks.append({
+                                    "game_id": game["game_id"],
+                                    "matchup": f"{game['away_abbr']} @ {game['home_abbr']}",
+                                    "market": mkt.get("market"),
+                                    "selection": mkt.get("selection"),
+                                    "label": mkt.get("label"),
+                                    "prob": mkt.get("prob"),
+                                    "odds": mkt.get("odds"),
+                                    "ev_pct": mkt.get("ev_pct"),
+                                    "line": mkt.get("line"),
+                                })
+                    # Ordenar por EV y tomar top 3 (uno por partido)
+                    top3_picks.sort(key=lambda x: x.get("ev_pct", 0), reverse=True)
+                    seen_games = set()
+                    final_top3 = []
+                    for pick in top3_picks:
+                        if pick["game_id"] not in seen_games:
+                            seen_games.add(pick["game_id"])
+                            final_top3.append(pick)
+                        if len(final_top3) >= 3:
+                            break
+                    if final_top3:
+                        self.db.save_daily_top3(today_iso, final_top3)
+                        LOG.info("Top 3 diario guardado para %s: %d picks", today_iso, len(final_top3))
+
+                    # Capturar Parley diario (3 y 6 picks) si aún no existe para hoy
+                    if not self.db.get_daily_parlay(today_iso):
+                        # Generar Parley de 3 (top 3 picks con más valor del día)
+                        parley_3 = final_top3[:3] if len(final_top3) >= 3 else final_top3
+                        
+                        # Generar Parley soñador de 6 (top 6 picks con más valor, máx 2 por partido: Total + mejor Lado)
+                        parley_6 = []
+                        if final_top3:
+                            # Reusar la lógica de renderDreamParley pero tomar hasta 6
+                            cands = []
+                            for game in today_games:
+                                analysis = _cached_analyze(self.db, game, ro_adapter=ro)
+                                for mkt in analysis.get("markets", []):
+                                    if mkt.get("ev_pct") is not None and mkt.get("ev_pct", 0) > 0:
+                                        cands.append({ "ev": mkt.get("ev_pct", 0), "g": game, "r": mkt })
+                            cands.sort(key=lambda x: x["ev"], reverse=True)
+                            seen_games = set()
+                            seen_markets = set()
+                            for c in cands:
+                                g = c["g"]
+                                mkt = c["r"]
+                                market = mkt.get("market")
+                                if market == "total" or (market != "total" and "side" not in seen_markets):
+                                    if market == "spread" or market == "ml":
+                                        seen_markets.add("side")
+                                    seen_games.add(g["game_id"])
+                                    parley_6.append({
+                                        "game_id": g["game_id"],
+                                        "matchup": f"{g['away_abbr']} @ {g['home_abbr']}",
+                                        "market": mkt.get("market"),
+                                        "selection": mkt.get("selection"),
+                                        "label": mkt.get("label"),
+                                        "prob": mkt.get("prob"),
+                                        "odds": mkt.get("odds"),
+                                        "ev_pct": mkt.get("ev_pct"),
+                                        "line": mkt.get("line"),
+                                    })
+                                    if "total" in seen_markets and "side" in seen_markets:
+                                        break
+                            if len(parley_6) > 6:
+                                parley_6 = parley_6[:6]
+                            self.db.save_daily_parlay(today_iso, parley_3, parley_6)
+                            LOG.info("Parley diario guardado para %s: 3=%d, 6=%d", today_iso, len(parley_3), len(parley_6))
+
             finalized = [
                 game for game in self.db.get_games(start, days=8)
                 if str(game.get("status") or "").lower() == "final"
@@ -150,6 +1124,9 @@ class Dashboard:
                 self._refresh_result["postgame"] = close_and_learn(
                     self.db, connector=self.connector, auto_calibrate=True
                 )
+            # Save sync metadata
+            self.db.set_meta("last_live_sync", self._refresh_result.get("last_sync"))
+            self.db.set_meta("last_live_sources", self._refresh_result.get("sources", []))
             self._refresh_error = self._refresh_result.get("error")
         except Exception as exc:
             self._refresh_error = f"{type(exc).__name__}: {exc}"
@@ -159,19 +1136,44 @@ class Dashboard:
                 self._refreshing = False
 
     def state(self, query: Dict[str, List[str]]) -> Dict[str, Any]:
-        today = date.today()
+        today = local_today()
         start = _valid_date(_first(query, "date"), today)
         days = max(1, min(14, _to_int(_first(query, "days"), 1)))
         self.request_refresh()
-        games = _dedupe_games(self.db.get_games(start.isoformat(), days=days))
+        games = self.db.get_games(start.isoformat(), days=days)
+        # Overlay en vivo (solo lectura): actualiza marcador/estado sin tocar la
+        # BD para ver resultados en directo y liquidar picks de juegos que
+        # terminaron después del snapshot horneado.
+        overlay = self._live_overlay(
+            [(start + timedelta(days=i)).isoformat() for i in range(days)]
+        )
+        if overlay:
+            merged: List[Dict[str, Any]] = []
+            for game in games:
+                live = overlay.get(str(game.get("game_id")))
+                if live:
+                    game = {
+                        **game,
+                        "status": live.get("status") or game.get("status"),
+                        "status_detail": live.get("status_detail") or game.get("status_detail"),
+                        "home_score": live.get("home_score") if live.get("home_score") is not None else game.get("home_score"),
+                        "away_score": live.get("away_score") if live.get("away_score") is not None else game.get("away_score"),
+                        "period": live.get("period") if live.get("period") is not None else game.get("period"),
+                        "clock": live.get("clock") or game.get("clock"),
+                        "live_summary": live.get("live_summary") or game.get("live_summary"),
+                    }
+                merged.append(game)
+            games = merged
+        games = _dedupe_games(games)
         selected_id = _first(query, "game_id")
         selected = next((game for game in games if game["game_id"] == selected_id), None)
         if selected is None and games:
             selected = games[0]
         analyses: Dict[str, Dict[str, Any]] = {}
         cards = []
+        ro = _get_ro_adapter()
         for game in games:
-            analysis = _cached_analyze(self.db, game)
+            analysis = _cached_analyze(self.db, game, ro_adapter=ro)
             analyses[str(game["game_id"])] = analysis
             prediction = self.db.get_prediction(str(game["game_id"]))
             cards.append(_game_card(game, analysis, prediction))
@@ -197,11 +1199,26 @@ class Dashboard:
             "high_conf": sum(1 for c in cards if (c.get("home_win_prob") or 0) >= 0.65 or (c.get("home_win_prob") or 1) <= 0.35),
             "total": len(cards),
         }
+        live_games = [
+            {
+                "game_id": c.get("game_id"),
+                "away_abbr": c.get("away") or c.get("away_abbr"),
+                "home_abbr": c.get("home") or c.get("home_abbr"),
+                "away_score": c.get("away_score"),
+                "home_score": c.get("home_score"),
+                "period": c.get("period"),
+                "clock": c.get("clock"),
+                "status": c.get("status"),
+            }
+            for c in cards
+            if str(c.get("status") or "").lower() in ("live", "in_progress", "in progress", "progress")
+        ]
         return {
             "app_name": APP_NAME,
             "date": start.isoformat(),
             "days": days,
             "games": cards,
+            "live_games": live_games,
             "selected": detail,
             "day_summary": day_summary,
             "read_only": READ_ONLY,
@@ -212,11 +1229,15 @@ class Dashboard:
                 "error": self._refresh_error or self.db.get_meta("last_live_error"),
             },
             "performance": _json_safe(report),
-            "daily_learning": _json_safe(self.get_daily_learning(start.isoformat())),
+            "daily_learning": _json_safe(
+                self.get_daily_learning(start.isoformat(), overlay=overlay)
+            ),
             "learning_insights": _json_safe(self.get_learning_insights(12)),
             "parlays": _json_safe(self.db.get_parlays(20)),
             "weights": _json_safe(self.db.get_active_weights()),
             "training_samples": self.db.count_training_samples(),
+            "daily_top3": _json_safe(self.db.get_daily_top3(start.isoformat())),
+            "daily_parlay": _json_safe(self.db.get_daily_parlay(start.isoformat())),
         }
 
     def save_lines(self, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -356,13 +1377,53 @@ class Dashboard:
         except Exception as exc:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
-    def get_daily_learning(self, game_date: Optional[str] = None) -> Dict[str, Any]:
+    def _with_live_finals(
+        self,
+        game_date: str,
+        settled: List[Dict[str, Any]],
+        overlay: Optional[Dict[str, Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """Añade a `settled` los partidos FINALIZADOS (vía overlay en vivo o BD)
+        que aún no estaban liquidados, con su marcador real, para que Aprendizaje
+        muestre los picks de ayer sin esperar a rehornear el snapshot."""
+        seen = {str(p.get("game_id")) for p in settled}
+        for game in self.db.get_games(game_date, days=1):
+            gid = str(game.get("game_id"))
+            if gid in seen:
+                continue
+            live = (overlay or {}).get(gid)
+            status = (live or {}).get("status") or game.get("status")
+            if str(status or "").lower() != "final":
+                continue
+            home_score = live.get("home_score") if live and live.get("home_score") is not None else game.get("home_score")
+            away_score = live.get("away_score") if live and live.get("away_score") is not None else game.get("away_score")
+            if home_score is None or away_score is None:
+                continue
+            pred = self.db.get_prediction(gid)
+            if not pred:
+                continue
+            merged = dict(pred)
+            merged["actual_home_score"] = home_score
+            merged["actual_away_score"] = away_score
+            merged["home_abbr"] = (live or {}).get("home_abbr") or game.get("home_abbr") or merged.get("home_abbr")
+            merged["away_abbr"] = (live or {}).get("away_abbr") or game.get("away_abbr") or merged.get("away_abbr")
+            settled.append(merged)
+            seen.add(gid)
+        return settled
+
+    def get_daily_learning(
+        self,
+        game_date: Optional[str] = None,
+        overlay: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
         """Get learning summary for a specific date (defaults to yesterday)."""
-        from datetime import date, timedelta
         if game_date is None:
-            game_date = (date.today() - timedelta(days=1)).isoformat()
-        
-        settled = self.db.get_settled_predictions_for_date(game_date)
+            game_date = (local_today() - timedelta(days=1)).isoformat()
+        if overlay is None:
+            overlay = self._live_overlay([game_date])
+
+        settled = list(self.db.get_settled_predictions_for_date(game_date) or [])
+        settled = self._with_live_finals(game_date, settled, overlay)
         if not settled:
             # Sin liquidados en la fecha pedida (p. ej. hoy aún sin finalizar):
             # usar el último día con partidos liquidados como respaldo.
@@ -373,7 +1434,9 @@ class Dashboard:
             last_date = row.get("d") if row else None
             if last_date and last_date != game_date:
                 game_date = last_date
-                settled = self.db.get_settled_predictions_for_date(game_date)
+                overlay = self._live_overlay([game_date])
+                settled = list(self.db.get_settled_predictions_for_date(game_date) or [])
+                settled = self._with_live_finals(game_date, settled, overlay)
         if not settled:
             return {
                 "date": game_date,
@@ -407,9 +1470,21 @@ class Dashboard:
         
         # Game details
         games_detail = []
+        picks_hits = 0
+        picks_evaluated = 0
         for p in settled:
             home_abbr = p.get("home_abbr", "").upper() if p.get("home_abbr") else "LOCAL"
             away_abbr = p.get("away_abbr", "").upper() if p.get("away_abbr") else "VISITANTE"
+            has_spread = p.get("spread_line") is not None
+            has_total = p.get("total_line") is not None
+            p_eff = effective_prediction_lines(self.db, p)
+            has_spread = p_eff.get("spread_line") is not None
+            has_total = p_eff.get("total_line") is not None
+            two_picks = two_picks_from_prediction(p_eff, home_abbr, away_abbr)
+            evaluated_picks = [x for x in two_picks if x.get("result") in ("hit", "miss", "push")]
+            game_hits = sum(1 for x in evaluated_picks if x.get("result") == "hit")
+            picks_hits += game_hits
+            picks_evaluated += len(evaluated_picks)
             games_detail.append({
                 "game_id": p.get("game_id"),
                 "matchup": f"{away_abbr} @ {home_abbr}",
@@ -421,9 +1496,16 @@ class Dashboard:
                 "margin_error": p.get("err_margin"),
                 "total_error": p.get("err_total"),
                 "ml_result": "hit" if p.get("res_ml") == 1 else ("miss" if p.get("res_ml") == 0 else "push"),
-                "spread_result": "hit" if p.get("res_spread") == 1 else ("miss" if p.get("res_spread") == 0 else "push"),
-                "total_result": "hit" if p.get("res_total") == 1 else ("miss" if p.get("res_total") == 0 else "push"),
+                "spread_result": ("hit" if p.get("res_spread") == 1 else 
+                                  ("miss" if p.get("res_spread") == 0 else 
+                                   ("push" if has_spread else "not_evaluated"))),
+                "total_result": ("hit" if p.get("res_total") == 1 else 
+                                 ("miss" if p.get("res_total") == 0 else 
+                                  ("push" if has_total else "not_evaluated"))),
                 "brier_ml": p.get("brier_ml"),
+                "picks": two_picks,
+                "hits": game_hits,
+                "evaluated": len(evaluated_picks),
             })
         
         return {
@@ -436,11 +1518,35 @@ class Dashboard:
                 "spread": {"hits": spread_hits, "misses": spread_misses, "accuracy": round(spread_hits / (spread_hits + spread_misses), 3) if (spread_hits + spread_misses) > 0 else 0},
                 "total": {"hits": total_hits, "misses": total_misses, "accuracy": round(total_hits / (total_hits + total_misses), 3) if (total_hits + total_misses) > 0 else 0},
                 "team_totals": {"hits": tt_hits, "misses": tt_misses, "accuracy": round(tt_hits / (tt_hits + tt_misses), 3) if (tt_hits + tt_misses) > 0 else 0},
+                "picks": {
+                    "hits": picks_hits,
+                    "evaluated": picks_evaluated,
+                    "accuracy": round(picks_hits / picks_evaluated, 3) if picks_evaluated > 0 else 0,
+                },
                 "avg_brier": avg_brier,
                 "avg_margin_error": avg_margin_err,
                 "avg_total_error": avg_total_err,
             },
             "games": games_detail,
+        }
+
+    def get_parlays_history(self, game_date: Optional[str] = None) -> Dict[str, Any]:
+        """Get parlays for a specific date with leg evaluation."""
+        if game_date is None:
+            game_date = (local_today() - timedelta(days=1)).isoformat()
+        
+        parlays = self.db.get_parlays_by_date(game_date)
+        
+        evaluated_parlays = []
+        for parlay in parlays:
+            evaluation = self.db.evaluate_parlay_legs(parlay.get("id"))
+            if "error" not in evaluation:
+                evaluated_parlays.append(evaluation)
+        
+        return {
+            "date": game_date,
+            "has_data": len(evaluated_parlays) > 0,
+            "parlays": evaluated_parlays,
         }
 
     def get_learning_insights(self, limit: int = 12) -> Dict[str, Any]:
@@ -678,6 +1784,113 @@ def _dedupe_games(games: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return ordered
 
 
+def _two_picks_with_results(
+    game: Dict[str, Any],
+    analysis: Dict[str, Any],
+    prediction: Optional[Dict[str, Any]],
+    total_line: Optional[float] = None,
+    spread_line: Optional[float] = None,
+    settle: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """Anota `result` (hit/miss/push) en los 2 picks del partido para liquidar
+    X/2 en finalizados. Fuente única para tarjeta, Rendimiento y Aprendizaje.
+    `settle` fuerza la liquidación (p. ej. overlay en vivo) aunque no haya fila
+    de predicción guardada."""
+    home_score = game.get("home_score")
+    away_score = game.get("away_score")
+    if settle is None:
+        settle = bool(prediction and int(prediction.get("settled") or 0))
+    do_settle = bool(settle and home_score is not None and away_score is not None)
+    picks: List[Dict[str, Any]] = []
+    for raw in (analysis.get("two_picks") or []):
+        pick = dict(raw)
+        market = pick.get("market")
+        selection = pick.get("selection")
+        line = pick.get("line")
+        if line is None:
+            if market == "total":
+                line = total_line
+            elif market == "spread":
+                line = spread_line
+        result = None
+        if do_settle:
+            result = _pick_result_from_scores(market, selection, line, home_score, away_score)
+            if result is None and prediction is not None:
+                res_key = {"total": "res_total", "spread": "res_spread", "ml": "res_ml"}.get(market)
+                if res_key and prediction.get(res_key) is not None:
+                    value = int(prediction.get(res_key))
+                    result = "hit" if value == 1 else "push" if value == -1 else "miss"
+        pick["result"] = result
+        pick["line"] = line
+        picks.append(pick)
+    return picks
+
+
+def _pick_reason(
+    pick: Dict[str, Any],
+    game: Dict[str, Any],
+    analysis: Dict[str, Any],
+    prediction: Optional[Dict[str, Any]],
+    exp_total: Optional[float],
+    exp_margin: Optional[float],
+) -> str:
+    """Razón determinista (1-2 frases) y 100% fiel a los datos reales para un
+    pick. Omite limpiamente cualquier factor ausente (sin None ni rellenos)."""
+    market = pick.get("market")
+    selection = pick.get("selection")
+    line = pick.get("line")
+    prob = pick.get("prob")
+    home = game.get("home_abbr") or "LOCAL"
+    away = game.get("away_abbr") or "VISITANTE"
+    team = home if selection == "home" else away if selection == "away" else None
+    parts: List[str] = []
+
+    if market == "total" and line is not None:
+        if exp_total is not None:
+            rel = "por encima" if float(exp_total) > float(line) else "por debajo"
+            parts.append(f"Proyecta {float(exp_total):.1f} pts, {rel} de la línea {float(line):.1f}")
+        if prob is not None:
+            side = "OVER" if selection == "over" else "UNDER"
+            parts.append(f"{side} al {float(prob) * 100:.0f}%")
+    elif market == "spread" and line is not None:
+        if exp_margin is not None:
+            parts.append(
+                f"Proyecta un margen {float(exp_margin):+.1f} y {team or home} va {float(line):+.1f}"
+            )
+        if prob is not None:
+            parts.append(f"Al {float(prob) * 100:.0f}%")
+    elif market == "ml":
+        if prob is not None:
+            parts.append(f"Da {float(prob) * 100:.0f}% a {team or (home if selection == 'home' else away)}")
+
+    feats = (analysis or {}).get("features") or {}
+    injuries = (analysis or {}).get("injuries") or []
+    factors: List[str] = []
+    for abbr, key in ((home, "home"), (away, "away")):
+        impact = float((feats.get(key) or {}).get("inj_total") or 0)
+        if impact < 6:
+            impact = sum(
+                float(i.get("impact_pts") or 0)
+                for i in injuries
+                if i.get("team_abbr") == abbr
+            )
+        if impact >= 6:
+            factors.append(f"{abbr} con {impact:.0f} pts por bajas")
+        if int((feats.get(key) or {}).get("b2b") or 0):
+            factors.append(f"{abbr} en back-to-back")
+        season = (feats.get(key) or {}).get("season_ortg")
+        recent = (feats.get(key) or {}).get("recent_ortg")
+        if season is not None and recent is not None and abs(float(recent) - float(season)) >= 4:
+            factors.append(
+                f"{abbr} {'mejor' if float(recent) > float(season) else 'peor'} ofensiva reciente"
+            )
+    if factors:
+        parts.append("; ".join(factors[:2]))
+
+    text = ". ".join(p for p in parts if p)
+    return (text + ".") if text else ""
+
+
 def _game_card(
     game: Dict[str, Any],
     analysis: Dict[str, Any],
@@ -718,7 +1931,6 @@ def _game_card(
             )
         if primary_pick is None:
             primary_pick = _market_pick_view(game, top_pick_row)
-    two_side = _two_pick_side(analysis)
     pick_locked = not _is_pre_game(game)
     # Extract actual market lines for display
     def get_line(market: str, selection: str) -> Optional[float]:
@@ -747,12 +1959,63 @@ def _game_card(
     total_odds = get_odds("total", "over") or get_odds("total", "under")
     home_tt_odds = get_odds("tt_home", "over") or get_odds("tt_home", "under")
     away_tt_odds = get_odds("tt_away", "over") or get_odds("tt_away", "under")
-    
+
+    # Discrepancia entre campos: si `market_lines` no trae una línea pero la
+    # predicción guardada sí (o viceversa), se toma la que exista para no
+    # mostrar "Sin línea" cuando el dato real está disponible.
+    if prediction:
+        if spread_line is None and prediction.get("spread_line") is not None:
+            spread_line = float(prediction.get("spread_line"))
+        if total_line is None and prediction.get("total_line") is not None:
+            total_line = float(prediction.get("total_line"))
+        if home_tt_line is None and prediction.get("home_tt_line") is not None:
+            home_tt_line = float(prediction.get("home_tt_line"))
+        if away_tt_line is None and prediction.get("away_tt_line") is not None:
+            away_tt_line = float(prediction.get("away_tt_line"))
+        pred_odds = prediction.get("odds") or {}
+        if ml_home_odds is None:
+            ml_home_odds = (pred_odds.get("ml:home") or {}).get("odds")
+        if ml_away_odds is None:
+            ml_away_odds = (pred_odds.get("ml:away") or {}).get("odds")
+        if spread_odds is None:
+            spread_odds = (pred_odds.get("spread:home") or {}).get("odds") or (pred_odds.get("spread:away") or {}).get("odds")
+        if total_odds is None:
+            total_odds = (pred_odds.get("total:over") or {}).get("odds") or (pred_odds.get("total:under") or {}).get("odds")
+
+    # EXACTAMENTE 2 picks (Total + mejor Lado) con liquidación X/2 en finalizados.
+    is_final = str(game.get("status") or "").lower() == "final"
+    has_score = game.get("home_score") is not None and game.get("away_score") is not None
+    two_picks = _two_picks_with_results(
+        game, analysis, prediction, total_line, spread_line, settle=is_final
+    )
+    two_side = next((p for p in two_picks if p.get("market") in ("ml", "spread")), None)
+    total_pick = next((p for p in two_picks if p.get("market") == "total"), None)
+    settled_final = bool(is_final and has_score)
+    evaluated_picks = [p for p in two_picks if p.get("result") in ("hit", "miss", "push")]
+    settlement = {
+        "settled": settled_final,
+        "pending": not settled_final,
+        "score": (
+            f"{game.get('away_score')}–{game.get('home_score')}"
+            if has_score
+            else None
+        ),
+        "hits": sum(1 for p in evaluated_picks if p.get("result") == "hit"),
+        "evaluated": len(evaluated_picks),
+        "outcomes": two_picks,
+    }
+
     # Calculate deltas (model projection - market line)
     exp_margin = float(projection.get("exp_margin") or 0)
     exp_total = float(projection.get("exp_total") or 0)
     home_pts = float(projection.get("home_pts") or 0)
     away_pts = float(projection.get("away_pts") or 0)
+
+    # Razón determinista por pick (1-2 frases, solo datos reales).
+    for _pick in two_picks:
+        _pick["reason"] = _pick_reason(
+            _pick, game, analysis, prediction, exp_total, exp_margin
+        )
     
     spread_delta = (exp_margin + spread_line) if spread_line is not None else None
     total_delta = (exp_total - total_line) if total_line is not None else None
@@ -839,7 +2102,11 @@ def _game_card(
         "best_ev_key": best_ev.get("key") if best_ev else None,
         "pick_label": (two_side.get("label") if two_side else (primary_pick.get("conclusion") if primary_pick else None)),
         "pick_market": (two_side.get("market") if two_side else (primary_pick.get("market") if primary_pick else None)),
-        "pick2_label": _two_pick_total_label(analysis),
+        "pick2_label": (
+            f"{total_pick.get('label')} · {round(float(total_pick.get('prob')) * 100, 1)}%"
+            if total_pick and total_pick.get("prob") is not None
+            else (total_pick.get("label") if total_pick else None)
+        ),
         "pick2_market": "total",
         "pick_probability": (
             round(float(primary_pick.get("probability")), 4)
@@ -857,7 +2124,10 @@ def _game_card(
                 item.get("frozen") for item in market_lines.values()
             )
         ),
-        "lines_available": bool(market_lines),
+        "lines_available": bool(market_lines) or any(
+            value is not None
+            for value in (spread_line, total_line, home_tt_line, away_tt_line, ml_home_odds, ml_away_odds)
+        ),
         "has_closing": bool(
             prediction and (
                 prediction.get("closing_spread") is not None
@@ -888,12 +2158,11 @@ def _game_card(
         "odds_ml_away": next((r.get("odds") for r in markets if r.get("key") == "ml:away"), None),
         "odds_spread_home": next((r.get("odds") for r in markets if r.get("key") == "spread:home"), None),
         "odds_over": next((r.get("odds") for r in markets if r.get("key") == "total:over"), None),
+        "odds_under": next((r.get("odds") for r in markets if r.get("key") == "total:under"), None),
+        "total_odds": next((r.get("odds") for r in markets if r.get("key") in ("total:over", "total:under") and r.get("selection") == next((m.get("selection") for m in markets if m.get("market") == "total" and m.get("selection") in ("over", "under")), None)), None),
         "source": game.get("source"),
         "lineups": game.get("lineups") or {},
-        "settlement": _prediction_outcomes(
-            prediction, game["home_abbr"], game["away_abbr"],
-            game.get("home_score"), game.get("away_score"),
-        ),
+        "settlement": settlement,
         # New fields for enhanced display
         "opening_spread": opening_spread,
         "opening_total": opening_total,
@@ -906,6 +2175,12 @@ def _game_card(
         "market_analysis": market_analysis,
         "markets": markets,
         "covers": analysis.get("covers") or {},
+        "primary_picks": analysis.get("primary_picks") or [],
+        "picks": analysis.get("picks") or [],
+        "two_picks": two_picks,
+        "projection": projection,
+        "total_line": total_line,
+        "total_odds": total_odds,
     }
 
 
@@ -914,14 +2189,11 @@ def _game_detail(
     analysis: Dict[str, Any],
     prediction: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    settlement = _prediction_outcomes(
-        prediction, game["home_abbr"], game["away_abbr"],
-        game.get("home_score"), game.get("away_score"),
-    )
-    picks = analysis["picks"]
+    card = _game_card(game, analysis, prediction)
+    settlement = card["settlement"]
     started = not _is_pre_game(game)
-    if started and prediction:
-        picks = _final_prediction_picks(game, prediction, settlement)
+    # Unificar en EXACTAMENTE 2 picks (Total + mejor Lado) también en el detalle.
+    picks = card.get("two_picks") or analysis["picks"]
     primary_picks = _primary_market_picks(
         picks,
         {
@@ -933,7 +2205,7 @@ def _game_detail(
         },
     )
     return {
-        **_game_card(game, analysis, prediction),
+        **card,
         "venue": game.get("venue"),
         "summary": game.get("live_summary"),
         "last_score_update": game.get("updated_at"),
@@ -954,6 +2226,25 @@ def _game_detail(
         "injuries": analysis["injuries"],
         "lineups": game.get("lineups") or {},
         "stats_available": analysis["stats_available"],
+        # CLV & Kelly metrics (for settled games)
+        "clv_spread": prediction.get("clv_spread") if prediction else None,
+        "clv_total": prediction.get("clv_total") if prediction else None,
+        "clv_ml": prediction.get("clv_ml") if prediction else None,
+        "clv_spread_pct": prediction.get("clv_spread_pct") if prediction else None,
+        "clv_total_pct": prediction.get("clv_total_pct") if prediction else None,
+        "clv_ml_pct": prediction.get("clv_ml_pct") if prediction else None,
+        "clv_spread_fair_prob": prediction.get("clv_spread_fair_prob") if prediction else None,
+        "clv_total_fair_prob": prediction.get("clv_total_fair_prob") if prediction else None,
+        "clv_ml_fair_prob": prediction.get("clv_ml_fair_prob") if prediction else None,
+        "clv_spread_beat": prediction.get("clv_spread_beat") if prediction else None,
+        "clv_total_beat": prediction.get("clv_total_beat") if prediction else None,
+        "clv_ml_beat": prediction.get("clv_ml_beat") if prediction else None,
+        "kelly_spread_stake": prediction.get("kelly_spread_stake") if prediction else None,
+        "kelly_spread_ev": prediction.get("kelly_spread_ev") if prediction else None,
+        "kelly_total_stake": prediction.get("kelly_total_stake") if prediction else None,
+        "kelly_total_ev": prediction.get("kelly_total_ev") if prediction else None,
+        "kelly_ml_stake": prediction.get("kelly_ml_stake") if prediction else None,
+        "kelly_ml_ev": prediction.get("kelly_ml_ev") if prediction else None,
     }
 
 
@@ -1387,6 +2678,21 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     return
                 self._json(202, {"started": dashboard.request_refresh(force=True)})
                 return
+            if parsed.path == "/api/refresh_injuries":
+                if READ_ONLY:
+                    self._json(403, {"error": "Servidor en modo solo lectura."})
+                    return
+                q = parse_qs(parsed.query)
+                game_id = q.get("game_id", [None])[0]
+                if not game_id:
+                    self._json(400, {"error": "game_id requerido"})
+                    return
+                from data_connectors import fetch_game_injuries_espn
+                injuries = fetch_game_injuries_espn(game_id)
+                if injuries:
+                    dashboard.db.save_injury_snapshot(injuries, game_id=game_id)
+                self._json(200, {"game_id": game_id, "injuries_count": len(injuries), "injuries": injuries})
+                return
             if parsed.path == "/api/live":
                 q = parse_qs(parsed.query)
                 self._json(200, dashboard.live_details((q.get("game_id", [""])[0])))
@@ -1394,10 +2700,23 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
             if parsed.path == "/api/health":
                 self._json(200, {"ok": True, "app": APP_NAME, "db": str(DB_PATH)})
                 return
+            if parsed.path == "/api/agents":
+                q = parse_qs(parsed.query)
+                game_id = q.get("game_id", [None])[0]
+                game = dashboard.db.get_game(game_id) if game_id else None
+                # Usar adaptador de solo lectura para consistencia
+                ro = _get_ro_adapter()
+                self._json(200, agents_status(ro, game))
+                return
             if parsed.path == "/api/daily_learning":
                 query = parse_qs(parsed.query)
                 game_date = query.get("date", [None])[0]
                 self._json(200, dashboard.get_daily_learning(game_date))
+                return
+            if parsed.path == "/api/parlays_history":
+                query = parse_qs(parsed.query)
+                game_date = query.get("date", [None])[0]
+                self._json(200, dashboard.get_parlays_history(game_date))
                 return
             if parsed.path == "/api/learning_insights":
                 query = parse_qs(parsed.query)
@@ -1410,7 +2729,75 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 market = query.get("market", [None])[0]
                 self._json(200, dashboard.get_pick_performance(days, market))
                 return
-            path = WEB_DIR / ("index.html" if parsed.path == "/" else parsed.path.lstrip("/"))
+            if parsed.path == "/":
+                if not _JINJA2_AVAILABLE:
+                    self._send(500, b"Jinja2 no disponible", "text/plain; charset=utf-8")
+                    return
+                try:
+                    game_date = parse_qs(parsed.query).get("date", [date.today().isoformat()])[0]
+                    games = get_games_for_date(dashboard.db, game_date)
+                    # Overlay en vivo (solo lectura) para reflejar marcador/estado reales.
+                    overlay = dashboard._live_overlay([game_date])
+                    if overlay:
+                        for gm in games:
+                            live = overlay.get(gm["game_id"])
+                            if live:
+                                gm["status"] = _norm_status(live.get("status") or gm["status"])
+                                gm["home_score"] = live.get("home_score") if live.get("home_score") is not None else gm.get("home_score")
+                                gm["away_score"] = live.get("away_score") if live.get("away_score") is not None else gm.get("away_score")
+                                gm["period"] = live.get("period") if live.get("period") is not None else gm.get("period")
+                                gm["clock"] = live.get("clock") or gm.get("clock")
+                    live_games = [
+                        {
+                            "game_id": gm["game_id"],
+                            "away_abbr": gm["away"]["abbr"],
+                            "home_abbr": gm["home"]["abbr"],
+                            "away_score": gm.get("away_score"),
+                            "home_score": gm.get("home_score"),
+                            "period": gm.get("period"),
+                            "clock": gm.get("clock"),
+                            "status": gm.get("status"),
+                        }
+                        for gm in games
+                        if str(gm.get("status") or "").lower()
+                        in ("live", "in_progress", "in progress", "progress")
+                    ]
+                    parleys = build_parleys(games)
+                    standings = get_standings(dashboard.db)
+                    standings_full = get_full_standings(dashboard.db)
+                    stats_table = get_team_stats_table(dashboard.db)
+                    perf_history = get_performance_history(dashboard.db)
+                    learning = get_learning_insights(dashboard.db)
+                    line_movement = [
+                        {
+                            "matchup": f"{gm['away']['abbr']} @ {gm['home']['abbr']}",
+                            "spread": gm.get("spread_line"),
+                            "home_fav": (gm.get("spread_line_num") or 0) < 0,
+                        }
+                        for gm in games
+                        if gm.get("spread_line_num") is not None
+                    ][:3]
+                    html = _JINJA_ENV.get_template("index.html").render(
+                        games=games,
+                        live_games=live_games,
+                        parley_3=parleys["parley_3"],
+                        parley_6=parleys["parley_6"],
+                        standings=standings,
+                        standings_full=standings_full,
+                        stats_table=stats_table,
+                        perf_history=perf_history,
+                        learning=learning,
+                        line_movement=line_movement,
+                        today=game_date,
+                        tomorrow=(date.fromisoformat(game_date) + timedelta(days=1)).isoformat(),
+                        yesterday=(date.fromisoformat(game_date) - timedelta(days=1)).isoformat(),
+                    )
+                    self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+                except Exception as exc:
+                    LOG.exception("Error renderizando schedule")
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            path = WEB_DIR / parsed.path.lstrip("/")
             if not path.is_file() or WEB_DIR.resolve() not in path.resolve().parents:
                 self._send(404, b"Not found", "text/plain; charset=utf-8")
                 return
@@ -1531,6 +2918,253 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
         dashboard.db.close()
 
 
+
+def get_matchup_details(db: "Database", game_id: str) -> Dict[str, Any]:
+    """
+    Obtiene detalles completos de enfrentamiento para un partido específico.
+    Devuelve H2H (últimos 10), últimos 10 de cada equipo, y resúmenes.
+    """
+    from config import normalize_abbr
+    
+    # Get game info
+    game_row = db.query_one("SELECT * FROM games WHERE game_id=?", (game_id,))
+    if not game_row:
+        return {"h2h_matches": [], "away_last10": [], "home_last10": [], 
+                "h2h_summary": {"win_loss": "—", "ats": "—", "ou": "—"},
+                "away_summary": {"win_loss": "—", "ats": "—", "ou": "—"},
+                "home_summary": {"win_loss": "—", "ats": "—", "ou": "—"}}
+    
+    home_abbr = normalize_abbr(game_row["home_abbr"])
+    away_abbr = normalize_abbr(game_row["away_abbr"])
+    game_date = game_row["game_date"]
+    
+    # Helper: get spread and total for a game
+    def get_spread_total(gid: str):
+        spread = None
+        total = None
+        spread_rows = db.query(
+            "SELECT line FROM market_lines WHERE game_id=? AND market='spread' AND selection='home'",
+            (gid,)
+        )
+        if spread_rows:
+            spread = spread_rows[0]["line"]
+        total_rows = db.query(
+            "SELECT line FROM market_lines WHERE game_id=? AND market='total' AND selection='over'",
+            (gid,)
+        )
+        if total_rows:
+            total = total_rows[0]["line"]
+        return spread, total
+    
+    # Helper: determine ATS result for a team in a game
+    def calc_ats(team_abbr: str, home_abbr: str, away_abbr: str, 
+                 home_score: int, away_score: int, spread: float) -> str:
+        """Returns 'W', 'L', or 'P' for ATS result for the given team."""
+        if spread is None:
+            return "—"
+        # Spread is from home perspective (negative = home favored)
+        # If team is home: they cover if home_score + spread > away_score
+        # If team is away: they cover if away_score - spread > home_score
+        if team_abbr == home_abbr:
+            margin = home_score - away_score
+        else:
+            margin = away_score - home_score
+        if abs(margin + spread) < 0.5:  # Push (within 0.5 points)
+            return "P"
+        return "W" if margin > -spread else "L"
+    
+    # Helper: determine O/U result
+    def calc_ou(home_score: int, away_score: int, total: float) -> str:
+        """Returns 'O', 'U', or 'P' for Over/Under."""
+        if total is None:
+            return "—"
+        total_pts = home_score + away_score
+        if abs(total_pts - total) < 0.5:
+            return "P"
+        return "O" if total_pts > total else "U"
+    
+    # Helper: format ATS display (Covers style)
+    def format_ats_display(winner_abbr: str, spread: float, team_abbr: str, 
+                           home_abbr: str, away_abbr: str, 
+                           home_score: int, away_score: int) -> tuple:
+        """Returns (display_str, class_str) for ATS."""
+        if spread is None:
+            return "—", "ats-push"
+        if team_abbr == home_abbr:
+            margin = home_score - away_score
+        else:
+            margin = away_score - home_score
+        if abs(margin + spread) < 0.5:
+            return f"{team_abbr} 0", "ats-push"
+        if margin > -spread:
+            # Winner covered
+            pts = round(abs(spread), 1)
+            return f"{winner_abbr} {pts}", "ats-win"
+        else:
+            pts = round(abs(spread), 1)
+            return f"{winner_abbr} -{pts}", "ats-loss"
+    
+    # Helper: format O/U display (Covers style)
+    def format_ou_display(ou_result: str, total: float) -> tuple:
+        """Returns (display_str, class_str) for O/U."""
+        if total is None:
+            return "—", "ou-push"
+        if ou_result == "O":
+            return f"o{total}", "ou-over"
+        elif ou_result == "U":
+            return f"u{total}", "ou-under"
+        else:
+            return f"{total}", "ou-push"
+    
+    # 1. H2H Matches (last 10 direct matchups)
+    h2h_rows = db.query(
+        """SELECT * FROM games WHERE game_date<? AND status='Final' 
+           AND ((home_abbr=? AND away_abbr=?) OR (home_abbr=? AND away_abbr=?)) 
+           ORDER BY game_date DESC LIMIT 10""",
+        (game_date, home_abbr, away_abbr, away_abbr, home_abbr)
+    )
+    
+    h2h_matches = []
+    h2h_w = h2h_l = h2h_ats_w = h2h_ats_l = h2h_ats_p = 0
+    h2h_o = h2h_u = h2h_p = 0
+    
+    for h2h in h2h_rows:
+        h_home = h2h["home_abbr"]
+        h_away = h2h["away_abbr"]
+        h_home_score = h2h["home_score"] or 0
+        h_away_score = h2h["away_score"] or 0
+        
+        spread, total = get_spread_total(h2h["game_id"])
+        
+        winner = h_home if h_home_score > h_away_score else h_away
+        result_str = f"{h_away_score} - {h_home_score}"
+        
+        # ATS from perspective of winner
+        ats_result = calc_ats(winner, h_home, h_away, h_home_score, h_away_score, spread)
+        
+        # O/U
+        ou_result = calc_ou(h_home_score, h_away_score, total)
+        
+        if winner == h_home:
+            h2h_w += 1
+        else:
+            h2h_l += 1
+        if ats_result == "W":
+            h2h_ats_w += 1
+        elif ats_result == "L":
+            h2h_ats_l += 1
+        elif ats_result == "P":
+            h2h_ats_p += 1
+        if ou_result == "O":
+            h2h_o += 1
+        elif ou_result == "U":
+            h2h_u += 1
+        elif ou_result == "P":
+            h2h_p += 1
+        
+        # Format display fields
+        ats_display, ats_class = format_ats_display(winner, spread, winner, h_home, h_away, h_home_score, h_away_score)
+        ou_display, ou_class = format_ou_display(ou_result, total)
+        
+        h2h_matches.append({
+            "date": h2h["game_date"],
+            "home": h_home,
+            "winner_abbr": winner,
+            "result": result_str,
+            "ats_display": ats_display,
+            "ats_class": ats_class,
+            "ou_display": ou_display,
+            "ou_class": ou_class,
+        })
+    
+    # 2. Last 10 games for each team
+    def get_last10(team_abbr: str, exclude_game_id: str):
+        rows = db.query(
+            """SELECT * FROM games WHERE game_date<? AND status='Final' 
+               AND game_id!=? AND (home_abbr=? OR away_abbr=?) 
+               ORDER BY game_date DESC LIMIT 10""",
+            (game_date, exclude_game_id, team_abbr, team_abbr)
+        )
+        matches = []
+        w = l = ats_w = ats_l = ats_p = o = u = p = 0
+        for r in rows:
+            r_home = r["home_abbr"]
+            r_away = r["away_abbr"]
+            r_home_score = r["home_score"] or 0
+            r_away_score = r["away_score"] or 0
+            is_home = team_abbr == r_home
+            opponent = r_away if is_home else r_home
+            
+            spread, total = get_spread_total(r["game_id"])
+            
+            # Result
+            team_score = r_home_score if is_home else r_away_score
+            opp_score = r_away_score if is_home else r_home_score
+            result = "W" if team_score > opp_score else "L"
+            if result == "W":
+                w += 1
+            else:
+                l += 1
+            
+            # ATS
+            ats_result = calc_ats(team_abbr, r_home, r_away, r_home_score, r_away_score, spread)
+            if ats_result == "W":
+                ats_w += 1
+            elif ats_result == "L":
+                ats_l += 1
+            elif ats_result == "P":
+                ats_p += 1
+            
+            # O/U
+            ou_result = calc_ou(r_home_score, r_away_score, total)
+            if ou_result == "O":
+                o += 1
+            elif ou_result == "U":
+                u += 1
+            elif ou_result == "P":
+                p += 1
+            
+            # Format display fields
+            winner_abbr = team_abbr if result == "W" else opponent
+            ats_display, ats_class = format_ats_display(winner_abbr, spread, team_abbr, r_home, r_away, r_home_score, r_away_score)
+            ou_display, ou_class = format_ou_display(ou_result, total)
+            
+            matches.append({
+                "date": r["game_date"],
+                "opponent": opponent,
+                "result": result,
+                "ats_display": ats_display,
+                "ats_class": ats_class,
+                "ou_display": ou_display,
+                "ou_class": ou_class,
+            })
+        summary = {
+            "win_loss": f"{w}-{l}",
+            "ats": f"{ats_w}-{ats_l}" + (f"-{ats_p}" if ats_p else ""),
+            "ou": f"{o}-{u}" + (f"-{p}" if p else ""),
+        }
+        return matches, summary
+    
+    away_last10, away_summary = get_last10(away_abbr, game_id)
+    home_last10, home_summary = get_last10(home_abbr, game_id)
+    
+    # H2H Summary
+    h2h_summary = {
+        "win_loss": f"{h2h_w}-{h2h_l}",
+        "ats": f"{h2h_ats_w}-{h2h_ats_l}" + (f"-{h2h_ats_p}" if h2h_ats_p else ""),
+        "ou": f"{h2h_o}-{h2h_u}" + (f"-{h2h_p}" if h2h_p else ""),
+    }
+    
+    return {
+        "h2h_matches": h2h_matches,
+        "away_last10": away_last10,
+        "home_last10": home_last10,
+        "h2h_summary": h2h_summary,
+        "away_summary": away_summary,
+        "home_summary": home_summary,
+    }
+
+
 def backfill(days: int = 30) -> Dict[str, Any]:
     """
     Backfill histórico: ingiere y liquida los últimos `days` días (pasados) para
@@ -1539,7 +3173,7 @@ def backfill(days: int = 30) -> Dict[str, Any]:
     """
     db = Database()
     connector = DataConnector(db)
-    today = date.today()
+    today = local_today()
     settled_total = 0
     per_day = []
     try:

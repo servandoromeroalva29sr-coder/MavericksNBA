@@ -46,7 +46,7 @@ def clamp(value: float, low: float, high: float) -> float:
 
 
 PROBABILITY_FLOOR = 0.02
-PROBABILITY_CEILING = 0.70
+PROBABILITY_CEILING = 0.98
 
 
 def calibrate_probability_pair(
@@ -442,6 +442,281 @@ def devig_probit_2way(decimal_a: Optional[float],
     p_a = normal_cdf(z - margin / 2.0)
     p_b = 1.0 - p_a
     return clamp(p_a, 0.001, 0.999), clamp(p_b, 0.001, 0.999)
+
+
+# ============================================================================
+# EWMA (Exponentially Weighted Moving Average) Multi-Horizon
+# ============================================================================
+
+def ewma_series(values: List[float], alpha: float = 0.3) -> List[float]:
+    """
+    Exponentially Weighted Moving Average (EWMA) multi-horizon.
+    
+    Args:
+        values: List of values (most recent last)
+        alpha: Smoothing factor (0.3 ~ 7-day half-life)
+    
+    Returns:
+        List of EWMA values (same length as input)
+    """
+    if not values:
+        return []
+    ewma = [float(values[0])]
+    for v in values[1:]:
+        ewma.append(alpha * float(v) + (1 - alpha) * ewma[-1])
+    return ewma
+
+
+def ewma_multi_horizon(
+    values: List[float],
+    alphas: Optional[List[float]] = None
+) -> Dict[str, List[float]]:
+    """
+    EWMA at multiple horizons for pace/efficiency trends.
+    
+    Default alphas:
+        - 0.15: long-term (~20 days)
+        - 0.30: medium-term (~7 days)  
+        - 0.50: short-term (~3 days)
+    """
+    if alphas is None:
+        alphas = [0.15, 0.30, 0.50]
+    
+    result = {}
+    for alpha in alphas:
+        horizon = "long" if alpha < 0.2 else ("medium" if alpha < 0.4 else "short")
+        result[horizon] = ewma_series(values, alpha)
+    return result
+
+
+def apply_ewma_to_team_stats(
+    game_logs: List[Dict[str, Any]],
+    team_abbr: str,
+    alphas: Optional[List[float]] = None
+) -> Dict[str, float]:
+    """
+    Apply EWMA to recent team game logs for pace, ORtg, DRtg.
+    
+    Returns EWMA-adjusted values for the team.
+    """
+    team_games = [g for g in game_logs if g.get("team_abbr") == team_abbr]
+    if not team_games:
+        return {}
+    
+    # Sort by date (most recent last for EWMA)
+    team_games.sort(key=lambda x: x.get("game_date", ""))
+    
+    # Extract metrics
+    pace_vals = [float(g.get("pace", 100.0)) for g in team_games]
+    ortg_vals = [float(g.get("ortg", 110.0)) for g in team_games]
+    drtg_vals = [float(g.get("drtg", 110.0)) for g in team_games]
+    efg_vals = [float(g.get("efg_pct", 0.54)) for g in team_games]
+    tov_vals = [float(g.get("tov_pct", 0.128)) for g in team_games]
+    orb_vals = [float(g.get("orb_pct", 0.275)) for g in team_games]
+    ft_rate_vals = [float(g.get("ft_rate", 0.24)) for g in team_games]
+    
+    if alphas is None:
+        alphas = [0.15, 0.30, 0.50]
+    
+    result = {}
+    for metric_name, metric_vals in [
+        ("pace", pace_vals),
+        ("ortg", ortg_vals),
+        ("drtg", drtg_vals),
+        ("efg_pct", efg_vals),
+        ("tov_pct", tov_vals),
+        ("orb_pct", orb_vals),
+        ("ft_rate", ft_rate_vals),
+    ]:
+        ewma_result = ewma_multi_horizon(metric_vals, alphas)
+        for horizon, vals in ewma_result.items():
+            if vals:
+                result[f"{metric_name}_{horizon}_ewma"] = vals[-1]
+    
+    return result
+
+
+# ============================================================================
+# Situational & Rotation Adjustments
+# ============================================================================
+
+def situational_adjustments(
+    home_abbr: str,
+    away_abbr: str,
+    home_rest: Optional[int],
+    away_rest: Optional[int],
+    home_b2b: int,
+    away_b2b: int,
+    is_b2b_home_return: bool = False,
+    is_b2b_away_return: bool = False,
+    altitude_bonus: bool = False,
+) -> Dict[str, float]:
+    """
+    Situational adjustments for team factors:
+    - Home court base (moderate)
+    - B2B differentiating home return vs road trip
+    - Altitude bonus for DEN/UTA
+    - Rest advantage
+    
+    Returns dict with adjustment points.
+    """
+    # Home court advantage (moderate base)
+    home_court_base = HOME_COURT_MODERN
+    
+    # B2B adjustments
+    # B2B home return (playing at home after road game): less penalty
+    # B2B road trip (playing away on second night): more penalty
+    b2b_penalty = 1.8
+    b2b_home_return_penalty = b2b_penalty * 0.8   # -1.44 pts
+    b2b_road_trip_penalty = b2b_penalty * 1.2     # -2.16 pts
+    
+    # Altitude bonus (Denver +1.0, Utah +0.75)
+    altitude_den = 1.0
+    altitude_uta = 0.75
+    
+    adjustments = {
+        "home_court": home_court_base,
+        "home_b2b_adj": 0.0,
+        "away_b2b_adj": 0.0,
+        "home_altitude": 0.0,
+        "away_altitude": 0.0,
+        "rest_advantage": 0.0,
+    }
+    
+    # B2B adjustments
+    if home_b2b:
+        if is_b2b_home_return:
+            adjustments["home_b2b_adj"] = -b2b_home_return_penalty
+        else:
+            adjustments["home_b2b_adj"] = -b2b_road_trip_penalty
+    
+    if away_b2b:
+        if is_b2b_away_return:
+            adjustments["away_b2b_adj"] = -b2b_home_return_penalty
+        else:
+            adjustments["away_b2b_adj"] = -b2b_road_trip_penalty
+    
+    # Altitude
+    if home_abbr.upper() == "DEN":
+        adjustments["home_altitude"] = altitude_den
+    elif home_abbr.upper() == "UTA":
+        adjustments["home_altitude"] = altitude_uta
+    
+    if away_abbr.upper() == "DEN":
+        adjustments["away_altitude"] = altitude_den
+    elif away_abbr.upper() == "UTA":
+        adjustments["away_altitude"] = altitude_uta
+    
+    # Rest advantage (difference in rest days)
+    if home_rest is not None and away_rest is not None:
+        rest_diff = home_rest - away_rest
+        if rest_diff > 0:
+            adjustments["rest_advantage"] = min(rest_diff * 0.15, 0.6)
+        elif rest_diff < 0:
+            adjustments["rest_advantage"] = max(rest_diff * 0.15, -0.6)
+    
+    return adjustments
+
+
+def rotation_adjustment(
+    injuries: List[Dict[str, Any]],
+    team_abbr: str,
+    starters_min_threshold: float = 28.0,
+    bench_quality_penalty: float = 0.5
+) -> Dict[str, float]:
+    """
+    Adjustment for rotation depth based on injuries.
+    - Key starter out: larger impact
+    - Bench quality matters (simplified proxy)
+    
+    Returns dict with offensive/defensive adjustment points.
+    """
+    team_injuries = [inj for inj in injuries if inj.get("team_abbr", "").upper() == team_abbr.upper()]
+    
+    off_impact = 0.0
+    def_impact = 0.0
+    rotation_impact = 0.0
+    
+    for inj in team_injuries:
+        if inj.get("status", "").lower() not in ("out", "doubtful"):
+            continue
+        
+        minutes = float(inj.get("minutes_per_game", 0) or 0)
+        is_starter = minutes >= starters_min_threshold
+        
+        impact = float(inj.get("impact_pts", 0) or 0)
+        off_impact_pts = float(inj.get("off_impact_pts", 0) or 0)
+        def_impact_pts = float(inj.get("def_impact_pts", 0) or 0)
+        
+        if is_starter:
+            off_impact += off_impact_pts
+            def_impact += def_impact_pts
+            rotation_impact += bench_quality_penalty
+        else:
+            # Bench player - smaller impact
+            off_impact += off_impact_pts * 0.5
+            def_impact += def_impact_pts * 0.5
+            rotation_impact += bench_quality_penalty * 0.3
+    
+    return {
+        "off_impact": off_impact,
+        "def_impact": def_impact,
+        "rotation_impact": rotation_impact,
+    }
+
+
+def calculate_situational_efficiencies(
+    home_ortg: float,
+    home_drtg: float,
+    away_ortg: float,
+    away_drtg: float,
+    situational_adj: Dict[str, float],
+    rotation_home: Dict[str, float],
+    rotation_away: Dict[str, float],
+) -> Tuple[float, float, float, float]:
+    """
+    Apply situational and rotation adjustments to team efficiencies.
+    """
+    # Home court advantage
+    h_off = home_ortg + situational_adj.get("home_court", 0) / 2.0
+    a_off = away_ortg - situational_adj.get("home_court", 0) / 2.0
+    
+    # Altitude
+    h_off += situational_adj.get("home_altitude", 0) * 0.5
+    h_def = home_drtg - situational_adj.get("home_altitude", 0) * 0.5
+    a_off -= situational_adj.get("away_altitude", 0) * 0.5
+    a_def = away_drtg + situational_adj.get("away_altitude", 0) * 0.5
+    
+    # B2B
+    h_off += situational_adj.get("home_b2b_adj", 0) * 0.6
+    a_off += situational_adj.get("away_b2b_adj", 0) * 0.6
+    h_def -= situational_adj.get("home_b2b_adj", 0) * 0.4
+    a_def -= situational_adj.get("away_b2b_adj", 0) * 0.4
+    
+    # Rest advantage
+    rest_adv = situational_adj.get("rest_advantage", 0)
+    h_off += rest_adv * 0.5
+    a_off -= rest_adv * 0.5
+    
+    # Rotation impact from injuries
+    h_off -= rotation_home.get("off_impact", 0)
+    h_def += rotation_home.get("def_impact", 0)
+    a_off -= rotation_away.get("off_impact", 0)
+    a_def += rotation_away.get("def_impact", 0)
+    
+    # Rotation depth penalty
+    h_off -= rotation_home.get("rotation_impact", 0)
+    h_def += rotation_home.get("rotation_impact", 0)
+    a_off -= rotation_away.get("rotation_impact", 0)
+    a_def += rotation_away.get("rotation_impact", 0)
+    
+    # Clamp to reasonable bounds
+    h_off = max(92.0, min(132.0, h_off))
+    a_off = max(92.0, min(132.0, a_off))
+    h_def = max(92.0, min(132.0, h_def))
+    a_def = max(92.0, min(132.0, a_def))
+    
+    return h_off, h_def, a_off, a_def
 
 
 def devig_worst_case_2way(decimal_a: Optional[float],
@@ -1340,23 +1615,65 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     injury_factor = float(w.get("injury_factor", DEFAULT_WEIGHTS["injury_factor"]))
     per100 = max(poss / 100.0, 1e-6)
     
-    # Eficiencias ajustadas por oponente con shrinkage
-    h_off = blended_rating(h, "ortg", lg_ortg) - injury_factor * float(h.get("inj_off_pts") or 0) / per100
-    a_off = blended_rating(a, "ortg", lg_ortg) - injury_factor * float(a.get("inj_off_pts") or 0) / per100
-    h_def = blended_rating(h, "drtg", lg_drtg) + injury_factor * float(h.get("inj_def_pts") or 0) / per100
-    a_def = blended_rating(a, "drtg", lg_drtg) + injury_factor * float(a.get("inj_def_pts") or 0) / per100
-    h_off = clamp(h_off, 92.0, 132.0)
-    a_off = clamp(a_off, 92.0, 132.0)
-    h_def = clamp(h_def, 92.0, 132.0)
-    a_def = clamp(a_def, 92.0, 132.0)
-
+    # Eficiencias base ajustadas por oponente con shrinkage
+    h_off_base = blended_rating(h, "ortg", lg_ortg) - injury_factor * float(h.get("inj_off_pts") or 0) / per100
+    a_off_base = blended_rating(a, "ortg", lg_ortg) - injury_factor * float(a.get("inj_off_pts") or 0) / per100
+    h_def_base = blended_rating(h, "drtg", lg_drtg) + injury_factor * float(h.get("inj_def_pts") or 0) / per100
+    a_def_base = blended_rating(a, "drtg", lg_drtg) + injury_factor * float(a.get("inj_def_pts") or 0) / per100
+    h_off_base = clamp(h_off_base, 92.0, 132.0)
+    a_off_base = clamp(a_off_base, 92.0, 132.0)
+    h_def_base = clamp(h_def_base, 92.0, 132.0)
+    a_def_base = clamp(a_def_base, 92.0, 132.0)
+    
     # Regresión a la media (Bayesian Padding)
     shrink = clamp(float(w.get("rating_shrink", DEFAULT_WEIGHTS["rating_shrink"])), 0.5, 1.0)
-    h_off = lg_ortg + shrink * (h_off - lg_ortg)
-    a_off = lg_ortg + shrink * (a_off - lg_ortg)
-    h_def = lg_drtg + shrink * (h_def - lg_drtg)
-    a_def = lg_drtg + shrink * (a_def - lg_drtg)
-
+    h_off_base = lg_ortg + shrink * (h_off_base - lg_ortg)
+    a_off_base = lg_ortg + shrink * (a_off_base - lg_ortg)
+    h_def_base = lg_drtg + shrink * (h_def_base - lg_drtg)
+    a_def_base = lg_drtg + shrink * (a_def_base - lg_drtg)
+    
+    # ============================================================================
+    # SITUATIONAL ADJUSTMENTS (EWMA, B2B, Altitude, Rotation)
+    # ============================================================================
+    home_abbr = h.get("abbr", "")
+    away_abbr = a.get("abbr", "")
+    home_rest = h.get("rest")
+    away_rest = a.get("rest")
+    home_b2b = int(h.get("b2b") or 0)
+    away_b2b = int(a.get("b2b") or 0)
+    
+    # Determine if B2B is home return (team played at home on night 1, now playing at home on night 2)
+    # For simplicity, we check if the team is at home and it's a B2B
+    is_b2b_home_return = home_b2b and home_abbr and h.get("venue") == "home"
+    is_b2b_away_return = away_b2b and away_abbr and a.get("venue") == "away"
+    
+    situational_adj = situational_adjustments(
+        home_abbr=home_abbr,
+        away_abbr=away_abbr,
+        home_rest=home_rest,
+        away_rest=away_rest,
+        home_b2b=home_b2b,
+        away_b2b=away_b2b,
+        is_b2b_home_return=is_b2b_home_return,
+        is_b2b_away_return=is_b2b_away_return,
+    )
+    
+    # Rotation adjustments from injuries
+    injuries_list = []
+    for inj in h.get("injuries", []):
+        injuries_list.append({**inj, "team_abbr": h.get("abbr", "")})
+    for inj in a.get("injuries", []):
+        injuries_list.append({**inj, "team_abbr": a.get("abbr", "")})
+    
+    rotation_home = rotation_adjustment(injuries_list, h.get("abbr", ""))
+    rotation_away = rotation_adjustment(injuries_list, a.get("abbr", ""))
+    
+    # Apply situational and rotation adjustments to efficiencies
+    h_off, h_def, a_off, a_def = calculate_situational_efficiencies(
+        h_off_base, h_def_base, a_off_base, a_def_base,
+        situational_adj, rotation_home, rotation_away,
+    )
+    
     # Eficiencia esperada centrada en liga: PPP = o_A + d_B - L
     # Modelo multiplicativo tipo log5 con centering
     home_ppp = h_off + a_def - lg_ortg  # PPP centrado
@@ -1400,28 +1717,22 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     
     home_pts *= 1.0 + ff_w * clamp(h_ff, -0.05, 0.05)
     away_pts *= 1.0 + ff_w * clamp(a_ff, -0.05, 0.05)
-
-    # Ventaja de localía moderna (+1.85 pts)
-    hc = float(w.get("home_court", HOME_COURT_MODERN))
-    home_pts += hc / 2.0
-    away_pts -= hc / 2.0
     
-    # Descanso no lineal
-    home_rest_adjustment = _rest_adjustment(
-        h.get("rest"), int(h.get("b2b") or 0), w
-    )
-    away_rest_adjustment = _rest_adjustment(
-        a.get("rest"), int(a.get("b2b") or 0), w
-    )
-    home_pts += home_rest_adjustment
-    away_pts += away_rest_adjustment
-
+    # Situational adjustments (home court, B2B, altitude, rest) are now applied 
+    # to efficiencies in calculate_situational_efficiencies()
+    # We only need to add momentum here
+    
     # Ajuste de impulso (momentum): racha reciente vs temporada
     home_momentum = float(h.get("momentum") or 0.0)
     away_momentum = float(a.get("momentum") or 0.0)
     home_pts += home_momentum * 2.0
     away_pts += away_momentum * 2.0
-
+    
+    # The rest adjustments and home court are now in calculate_situational_efficiencies
+    # We capture them for reporting
+    home_rest_adjustment = situational_adj.get("home_b2b_adj", 0) * 0.6 + situational_adj.get("rest_advantage", 0) * 0.5
+    away_rest_adjustment = situational_adj.get("away_b2b_adj", 0) * 0.6 - situational_adj.get("rest_advantage", 0) * 0.5
+    
     home_pts = clamp(home_pts, 82.0, 148.0)
     away_pts = clamp(away_pts, 82.0, 148.0)
     home_injury_uncertainty = max(0.0, float(h.get("inj_uncertainty") or 0.0))
@@ -1443,9 +1754,14 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
         "possessions": round(poss, 2),
         "home_injury_uncertainty": round(home_injury_uncertainty, 2),
         "away_injury_uncertainty": round(away_injury_uncertainty, 2),
-        "home_court_margin": round(hc, 2),
+        "home_court_margin": round(situational_adj.get("home_court", HOME_COURT_MODERN), 2),
         "home_rest_adjustment": round(home_rest_adjustment, 2),
         "away_rest_adjustment": round(away_rest_adjustment, 2),
+        "home_b2b_adjustment": round(situational_adj.get("home_b2b_adj", 0), 2),
+        "away_b2b_adjustment": round(situational_adj.get("away_b2b_adj", 0), 2),
+        "home_altitude_adjustment": round(situational_adj.get("home_altitude", 0), 2),
+        "away_altitude_adjustment": round(situational_adj.get("away_altitude", 0), 2),
+        "rest_advantage": round(situational_adj.get("rest_advantage", 0), 2),
         "margin_sd_extra": round(min(4.0, 0.45 * combined_uncertainty), 2),
         "total_sd_extra": round(min(3.0, 0.30 * combined_uncertainty), 2),
         "home_tt_sd_extra": round(min(3.0, 0.45 * home_injury_uncertainty), 2),
@@ -1768,7 +2084,8 @@ def suggest_lines(proj: Dict[str, float]) -> Dict[str, float]:
 def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float]] = None,
                          weights: Optional[Dict[str, float]] = None,
                          platt_a: float = 0.0, platt_b: float = 1.0,
-                         isotonic_map: Optional[List[Tuple[float, float]]] = None) -> Dict[str, Any]:
+                         isotonic_map: Optional[List[Tuple[float, float]]] = None,
+                         odds: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     w = dict(DEFAULT_WEIGHTS)
     if weights:
         w.update({k: v for k, v in weights.items() if v is not None})
@@ -1781,7 +2098,7 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
         1.0,
     )
     total_sd = max(
-        float(w.get("total_sd", 18.4)) + float(proj.get("total_sd_extra") or 0),
+        float(w.get("total_sd", 25.0)) + float(proj.get("total_sd_extra") or 0),
         1.0,
     )
     tt_sd = max(float(w.get("team_total_sd", 13.2)), 1.0)
@@ -1831,18 +2148,43 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
             p_home_ml = shrink_to_market(p_home_ml, p_mkt_home, w_close)
             p_away_ml = shrink_to_market(p_away_ml, p_mkt_away, w_close)
 
+    # Total: initial calculation
+    p_over = 1.0 - normal_cdf((total_line - total) / total_sd)
+    push_total = 0.030 if abs(total_line - round(total_line)) < 1e-9 else 0.0
+    p_over = clamp(p_over * (1.0 - push_total), 0.001, 0.998)
+    p_under = clamp(1.0 - p_over - push_total, 0.001, 0.998)
+
+    # Total: market-aware shrinkage for large model-market discrepancies
+    # to prevent overconfident projections on totals
+    total_odds_exist = (
+        odds is not None
+        and odds.get("total:over") is not None
+        and odds.get("total:under") is not None
+    )
+    if total_odds_exist:
+        # Check if model projection diverges significantly from market line
+        total_diff = abs(total - total_line)
+        if total_diff > 5.0:  # Lower threshold for shrinkage
+            # Use market implied total probability (from over/under odds)
+            da = odds.get("total:over", {}).get("odds")
+            db = odds.get("total:under", {}).get("odds")
+            if da and db and da > 1.0 and db > 1.0:
+                imp_over = 1.0 / da
+                imp_under = 1.0 / db
+                total_imp = imp_over + imp_under
+                p_mkt_over = imp_over / total_imp
+                # Stronger shrinkage for large divergences (w_model=0.4 → 60% market weight)
+                w_total = 0.4
+                p_over = shrink_to_market(p_over, p_mkt_over, w_total)
+                p_under = 1.0 - p_over - push_total
+                p_under = clamp(p_under, 0.001, 0.998)
+
     # Spread: home_spread negativo = local da puntos
     threshold = -spread_home  # margen que debe superar el local
     p_home_spread = 1.0 - normal_cdf((threshold - margin) / margin_sd)
     push_spread = 0.035 if abs(spread_home - round(spread_home)) < 1e-9 else 0.0
     p_home_spread = clamp(p_home_spread * (1.0 - push_spread), 0.001, 0.998)
     p_away_spread = clamp(1.0 - p_home_spread - push_spread, 0.001, 0.998)
-
-    # Total
-    p_over = 1.0 - normal_cdf((total_line - total) / total_sd)
-    push_total = 0.030 if abs(total_line - round(total_line)) < 1e-9 else 0.0
-    p_over = clamp(p_over * (1.0 - push_total), 0.001, 0.998)
-    p_under = clamp(1.0 - p_over - push_total, 0.001, 0.998)
 
     # Team totals
     p_home_tt_over = 1.0 - normal_cdf((home_tt_line - home_pts) / home_tt_sd)

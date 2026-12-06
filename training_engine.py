@@ -38,6 +38,11 @@ from model_engine import (
     project,
     settle_market_result,
 )
+from core.math_engine import (
+    calculate_clv_from_market,
+    fractional_kelly_stake,
+    aggregate_clv_metrics,
+)
 
 ProgressFn = Optional[Callable[[str, Optional[float]], None]]
 
@@ -166,27 +171,146 @@ def settle_predictions(db, game_date: Optional[str] = None,
         log_loss = -(outcome_home * math.log(_p) + (1 - outcome_home) * math.log(1 - _p))
 
         # --- CLV (Closing Line Value) vs línea de cierre pre-partido ---
-        closing_spread = _optional_line(pred.get("closing_spread"))
-        closing_total = _optional_line(pred.get("closing_total"))
-        closing_ml_home = pred.get("closing_ml_home")
-        clv_spread = None
-        if closing_spread is not None and spread_home is not None:
-            # Δ de línea local: positivo = el cierre subió el hándicap del local.
-            clv_spread = round(closing_spread - spread_home, 3)
-        clv_total = None
-        if closing_total is not None and total_line is not None:
-            clv_total = round(closing_total - total_line, 3)
-        clv_ml = None
-        if closing_ml_home:
+        # Get closing odds from market_lines (is_closing=1) for accurate CLV
+        # For spread/total, we need odds not lines; for ML, odds are already correct
+        game_id = pred.get("game_id")
+        closing_odds = {}
+        if game_id and db is not None:
             try:
-                close_imp = 1.0 / float(closing_ml_home) if float(closing_ml_home) > 1.0 else None
-                taken_odds = (pred.get("odds") or {}).get("ml:home", {}).get("odds") \
-                    if isinstance(pred.get("odds"), dict) else None
-                taken_imp = 1.0 / float(taken_odds) if taken_odds and float(taken_odds) > 1.0 else None
-                if close_imp is not None and taken_imp is not None:
-                    clv_ml = round(close_imp - taken_imp, 4)
-            except (TypeError, ValueError):
-                clv_ml = None
+                ml = db.get_market_lines(game_id)
+                for key, v in ml.items():
+                    if v.get("is_closing"):
+                        market, _, selection = key.partition(":")
+                        if market == "spread":
+                            if selection == "home_closing":
+                                closing_odds["spread_home"] = v.get("odds")
+                            elif selection == "away_closing":
+                                closing_odds["spread_away"] = v.get("odds")
+                        elif market == "total":
+                            if selection == "over_closing":
+                                closing_odds["total_over"] = v.get("odds")
+                            elif selection == "under_closing":
+                                closing_odds["total_under"] = v.get("odds")
+                        elif market == "ml":
+                            if selection == "home_closing":
+                                closing_odds["ml_home"] = v.get("odds")
+                            elif selection == "away_closing":
+                                closing_odds["ml_away"] = v.get("odds")
+            except Exception:
+                pass
+        
+        # Fallback to standard vig if closing odds not available
+        # Spread: -110 both sides = 1.909 odds
+        # Total: -110/-112 = 1.909/1.893 odds
+        if "spread_home" not in closing_odds or closing_odds.get("spread_home") is None:
+            closing_odds["spread_home"] = 1.9090909090909092  # -110
+            closing_odds["spread_away"] = 1.9090909090909092
+        if "total_over" not in closing_odds or closing_odds.get("total_over") is None:
+            closing_odds["total_over"] = 1.9090909090909092   # -110
+            closing_odds["total_under"] = 1.925925925925926    # -108
+        if "ml_home" not in closing_odds or closing_odds.get("ml_home") is None:
+            closing_odds["ml_home"] = pred.get("closing_ml_home")
+        if "ml_away" not in closing_odds or closing_odds.get("ml_away") is None:
+            closing_odds["ml_away"] = pred.get("closing_ml_away")
+        
+        # Build closing lines dict for CLV calculation (use odds, not lines)
+        closing_lines = {}
+        for k, v in closing_odds.items():
+            if v is not None:
+                closing_lines[k] = v
+        
+        # Initialize odds variables for Kelly calculation
+        spread_odds = None
+        total_odds = None
+        ml_odds = None
+        
+        # Initialize CLV variables
+        clv_spread = None
+        clv_total = None
+        clv_ml = None
+        
+        # Calculate CLV for each market using new function
+        clv_metrics = {}
+        
+        # Spread CLV
+        if spread_home is not None:
+            spread_sel = "home" if pred.get("prob_home_spread", 0.5) >= pred.get("prob_away_spread", 0.5) else "away"
+            spread_prob = pred.get(f"prob_{spread_sel}_spread", 0.5)
+            spread_odds = (pred.get("odds") or {}).get(f"spread:{spread_sel}", {}).get("odds")
+            if spread_odds:
+                clv_spread = calculate_clv_from_market(
+                    pick_key=f"spread:{spread_sel}",
+                    pick_odds=spread_odds,
+                    pick_prob=spread_prob,
+                    closing_lines=closing_lines,
+                    market="spread"
+                )
+        
+        # Total CLV
+        total_line = _optional_line(pred.get("total_line"))
+        if total_line is not None:
+            total_sel = "over" if pred.get("prob_over", 0.5) >= pred.get("prob_under", 0.5) else "under"
+            total_prob = pred.get(f"prob_{total_sel}", 0.5)
+            total_odds = (pred.get("odds") or {}).get(f"total:{total_sel}", {}).get("odds")
+            if total_odds:
+                clv_total = calculate_clv_from_market(
+                    pick_key=f"total:{total_sel}",
+                    pick_odds=total_odds,
+                    pick_prob=total_prob,
+                    closing_lines=closing_lines,
+                    market="total"
+                )
+        
+        # ML CLV
+        ml_sel = "home" if pred.get("prob_home_ml", 0.5) >= pred.get("prob_away_ml", 0.5) else "away"
+        ml_prob = pred.get(f"prob_{ml_sel}_ml", 0.5)
+        ml_odds = (pred.get("odds") or {}).get(f"ml:{ml_sel}", {}).get("odds")
+        if ml_odds:
+            clv_ml = calculate_clv_from_market(
+                pick_key=f"ml:{ml_sel}",
+                pick_odds=ml_odds,
+                pick_prob=ml_prob,
+                closing_lines=closing_lines,
+                market="ml"
+            )
+        
+        # Extract CLV values for backward compatibility
+        clv_spread_val = clv_spread.get("clv") if clv_spread else None
+        clv_total_val = clv_total.get("clv") if clv_total else None
+        clv_ml_val = clv_ml.get("clv") if clv_ml else None
+        
+        # Fractional Kelly stake sizing
+        spread_sel = "home" if pred.get("prob_home_spread", 0.5) >= pred.get("prob_away_spread", 0.5) else "away"
+        kelly_spread = None
+        if spread_odds:
+            kelly_spread = fractional_kelly_stake(
+                probability=pred.get(f"prob_{spread_sel}_spread", 0.5),
+                decimal_odds=spread_odds,
+                fraction=0.25,
+                max_stake=0.025,
+                min_prob_for_kelly=0.51
+            )
+        
+        total_sel = "over" if pred.get("prob_over", 0.5) >= pred.get("prob_under", 0.5) else "under"
+        kelly_total = None
+        if total_odds:
+            kelly_total = fractional_kelly_stake(
+                probability=pred.get(f"prob_{total_sel}", 0.5),
+                decimal_odds=total_odds,
+                fraction=0.25,
+                max_stake=0.025,
+                min_prob_for_kelly=0.51
+            )
+        
+        kelly_ml = None
+        if ml_odds:
+            kelly_ml = fractional_kelly_stake(
+                probability=ml_prob,
+                decimal_odds=ml_odds,
+                fraction=0.25,
+                max_stake=0.025,
+                min_prob_for_kelly=0.51
+            )
 
         results = {
             "actual_home_score": hs,
@@ -202,9 +326,24 @@ def settle_predictions(db, game_date: Optional[str] = None,
             "log_loss": round(log_loss, 6),
             "err_margin": round(margin - exp_margin, 3),
             "err_total": round(total - exp_total, 3),
-            "clv_spread": clv_spread,
-            "clv_total": clv_total,
-            "clv_ml": clv_ml,
+            "clv_spread": clv_spread_val,
+            "clv_total": clv_total_val,
+            "clv_ml": clv_ml_val,
+            "clv_spread_pct": clv_spread.get("clv_pct") if clv_spread else None,
+            "clv_total_pct": clv_total.get("clv_pct") if clv_total else None,
+            "clv_ml_pct": clv_ml.get("clv_pct") if clv_ml else None,
+            "clv_spread_fair_prob": clv_spread.get("fair_prob") if clv_spread else None,
+            "clv_total_fair_prob": clv_total.get("fair_prob") if clv_total else None,
+            "clv_ml_fair_prob": clv_ml.get("fair_prob") if clv_ml else None,
+            "clv_spread_beat": clv_spread.get("beat_closing") if clv_spread else None,
+            "clv_total_beat": clv_total.get("beat_closing") if clv_total else None,
+            "clv_ml_beat": clv_ml.get("beat_closing") if clv_ml else None,
+            "kelly_spread_stake": kelly_spread.get("recommended_stake") if kelly_spread else None,
+            "kelly_spread_ev": kelly_spread.get("ev_per_unit") if kelly_spread else None,
+            "kelly_total_stake": kelly_total.get("recommended_stake") if kelly_total else None,
+            "kelly_total_ev": kelly_total.get("ev_per_unit") if kelly_total else None,
+            "kelly_ml_stake": kelly_ml.get("recommended_stake") if kelly_ml else None,
+            "kelly_ml_ev": kelly_ml.get("ev_per_unit") if kelly_ml else None,
         }
         db.mark_prediction_settled(gid, results)
         if features:
@@ -826,11 +965,11 @@ def learning_insights(db, rows: Optional[List[Dict[str, Any]]] = None,
             selection = "OVER" if over_prob >= under_prob else "UNDER"
             line = float(row.get("total_line"))
             bias = "subestimó" if error < 0 else "sobreestimó"
+            side_word = "por debajo" if float(actual_total) < line else "por encima"
             why = (
-                f"Proyectó {float(exp_total):.1f} y el partido terminó "
-                f"{float(actual_total):.1f} ({error:+.1f}). El modelo {bias} "
-                f"la anotación en {abs(error):.1f} pts y el pick {selection} "
-                f"{line:.1f} falló."
+                f"El pick {selection} {line:.1f} falló porque el total real "
+                f"({float(actual_total):.1f}) quedó {side_word} de la línea "
+                f"(el modelo {bias} la anotación en {abs(error):.1f} pts)."
             )
             lessons.append({
                 "game_id": row.get("game_id"), "date": row.get("game_date"),
@@ -857,9 +996,9 @@ def learning_insights(db, rows: Optional[List[Dict[str, Any]]] = None,
             line = float(row.get("spread_line"))
             line_for_side = line if side == "home" else -line
             why = (
-                f"Proyectó un margen de {float(exp_margin):+.1f} para {home} y el "
-                f"resultado fue {float(actual_margin):+.1f} ({error:+.1f}). El pick "
-                f"{team} {line_for_side:+.1f} no cubrió."
+                f"El pick {team} {line_for_side:+.1f} no cubrió: el margen real "
+                f"fue {float(actual_margin):+.1f} para {home} "
+                f"(proyección {float(exp_margin):+.1f}, error {error:+.1f})."
             )
             lessons.append({
                 "game_id": row.get("game_id"), "date": row.get("game_date"),
@@ -887,8 +1026,8 @@ def learning_insights(db, rows: Optional[List[Dict[str, Any]]] = None,
             if int(hf.get("b2b") or 0) or int(af.get("b2b") or 0):
                 b2b_misses += 1
             why = (
-                f"El modelo daba {probability:.1%} a {team}, pero ganó {winner} "
-                f"por {abs(float(actual_margin)):.0f} pts ({score or 'sin marcador'})."
+                f"El pick {team} ML falló: ganó {winner} por "
+                f"{abs(float(actual_margin)):.0f} pts ({score or 'sin marcador'})."
             )
             lessons.append({
                 "game_id": row.get("game_id"), "date": row.get("game_date"),
@@ -1300,92 +1439,18 @@ def performance_report(db) -> Dict[str, Any]:
                     pass
         if evs:
             detail[detail_key] = round(sum(evs) / len(evs), 4)
+    from analytics_service import two_picks_from_prediction, effective_prediction_lines
     recent = []
     for row in rows[:8]:
         home, away = str(row.get("home_abbr") or ""), str(row.get("away_abbr") or "")
-        ml_home = float(row.get("prob_home_ml") or 0)
-        ml_away = float(row.get("prob_away_ml") or 0)
-        spread_home = float(row.get("prob_home_spread") or 0)
-        spread_away = float(row.get("prob_away_spread") or 0)
-        total_over = float(row.get("prob_over") or 0)
-        total_under = float(row.get("prob_under") or 0)
-        home_tt_over = float(row.get("prob_home_tt_over") or 0)
-        home_tt_under = float(row.get("prob_home_tt_under") or 0)
-        away_tt_over = float(row.get("prob_away_tt_over") or 0)
-        away_tt_under = float(row.get("prob_away_tt_under") or 0)
-        market_picks = [
-            (
-                "ml",
-                f"{home if ml_home >= ml_away else away} ML",
-                ml_home if ml_home >= ml_away else ml_away,
-                row.get("res_ml"),
-                True,
-            ),
-            (
-                "spread",
-                (
-                    f"{home if spread_home >= spread_away else away} "
-                    f"{float(row['spread_line'] if spread_home >= spread_away else -row['spread_line']):+.1f}"
-                    if row.get("spread_line") is not None
-                    else "Spread · sin línea real"
-                ),
-                spread_home if spread_home >= spread_away else spread_away,
-                row.get("res_spread"),
-                row.get("spread_line") is not None,
-            ),
-            (
-                "total",
-                (
-                    f"{'OVER' if total_over >= total_under else 'UNDER'} "
-                    f"{float(row['total_line']):.1f}"
-                    if row.get("total_line") is not None
-                    else "Total · sin línea real"
-                ),
-                total_over if total_over >= total_under else total_under,
-                row.get("res_total"),
-                row.get("total_line") is not None,
-            ),
-            (
-                "tt_home",
-                (
-                    f"{home} TT {'OVER' if home_tt_over >= home_tt_under else 'UNDER'} "
-                    f"{float(row['home_tt_line']):.1f}"
-                    if row.get("home_tt_line") is not None
-                    else f"{home} Team Total · sin línea real"
-                ),
-                home_tt_over if home_tt_over >= home_tt_under else home_tt_under,
-                row.get("res_home_tt"),
-                row.get("home_tt_line") is not None,
-            ),
-            (
-                "tt_away",
-                (
-                    f"{away} TT {'OVER' if away_tt_over >= away_tt_under else 'UNDER'} "
-                    f"{float(row['away_tt_line']):.1f}"
-                    if row.get("away_tt_line") is not None
-                    else f"{away} Team Total · sin línea real"
-                ),
-                away_tt_over if away_tt_over >= away_tt_under else away_tt_under,
-                row.get("res_away_tt"),
-                row.get("away_tt_line") is not None,
-            ),
-        ]
-        picks = [
-            {
-                "market": market,
-                "label": label,
-                "probability": probability,
-                "result": (
-                    "hit" if result is not None and int(result) == 1
-                    else "push" if result is not None and int(result) == -1
-                    else "miss" if result is not None
-                    else "not_evaluated"
-                ),
-            }
-            for market, label, probability, result, has_line in market_picks
-            if has_line or market == "ml"
-        ]
-        evaluated = [pick for pick in picks if pick["result"] != "not_evaluated"]
+        pred_for_picks = effective_prediction_lines(db, dict(row))
+        pred_for_picks["ev"] = row.get("_ev") or {}
+        if pred_for_picks.get("actual_home_score") is None:
+            pred_for_picks["actual_home_score"] = row.get("home_score")
+        if pred_for_picks.get("actual_away_score") is None:
+            pred_for_picks["actual_away_score"] = row.get("away_score")
+        picks = two_picks_from_prediction(pred_for_picks, home, away)
+        evaluated = [pick for pick in picks if pick.get("result") in ("hit", "miss", "push")]
         recent.append({
             "game_id": row.get("game_id"),
             "date": row.get("game_date"),
@@ -1406,6 +1471,39 @@ def performance_report(db) -> Dict[str, Any]:
         {},
     )
     min_games = int(MIN_GAMES_FOR_TRAINING)
+    
+    # Aggregate CLV metrics from settled predictions
+    clv_rows = []
+    for r in rows:
+        if any(r.get(k) is not None for k in ["clv_spread", "clv_total", "clv_ml",
+                                               "clv_spread_pct", "clv_total_pct", "clv_ml_pct"]):
+            # Transform to format expected by aggregate_clv_metrics
+            clv_data = []
+            if r.get("clv_spread") is not None:
+                clv_data.append({
+                    "clv": r.get("clv_spread"),
+                    "clv_pct": r.get("clv_spread_pct"),
+                    "beat_closing": r.get("clv_spread_beat"),
+                    "pick_ev": r.get("kelly_spread_ev"),
+                })
+            if r.get("clv_total") is not None:
+                clv_data.append({
+                    "clv": r.get("clv_total"),
+                    "clv_pct": r.get("clv_total_pct"),
+                    "beat_closing": r.get("clv_total_beat"),
+                    "pick_ev": r.get("kelly_total_ev"),
+                })
+            if r.get("clv_ml") is not None:
+                clv_data.append({
+                    "clv": r.get("clv_ml"),
+                    "clv_pct": r.get("clv_ml_pct"),
+                    "beat_closing": r.get("clv_ml_beat"),
+                    "pick_ev": r.get("kelly_ml_ev"),
+                })
+            clv_rows.extend(clv_data)
+    
+    clv_aggregate = aggregate_clv_metrics(clv_rows) if clv_rows else {}
+    
     learning = {
         "version": active_version,
         "training_samples": sample_count,
@@ -1432,6 +1530,7 @@ def performance_report(db) -> Dict[str, Any]:
         "market_confidence": market_confidence_factors(db),
         "backtest": backtest_report(db),
         "sample_progress": sample_progress(db),
+        "clv_aggregate": clv_aggregate,
     }
 
 

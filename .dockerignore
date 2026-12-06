@@ -5,7 +5,12 @@ __pycache__
 nba_analytics.db
 nba_analytics.db-*
 *.bak_*
+!nba_analytics.db.bak_live
 app.log
 diag*.py
 verify_*.py
 _*.py
+test_*.py
+*.backup_*
+.backups
+cache

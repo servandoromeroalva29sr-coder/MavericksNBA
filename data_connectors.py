@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from config import TEAMS, normalize_abbr, now_iso, SETTINGS, nba_season_str
+from config import TEAMS, normalize_abbr, now_iso, SETTINGS, nba_season_str, local_today
 
 LOG = logging.getLogger("volcker.data")
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
@@ -526,9 +526,8 @@ class DataConnector:
         url = f"{ESPN}/scoreboard?{urlencode({'dates': day.replace('-', '')})}"
         # TTL dinámico: hoy = live_scores (15 s) para marcadores en vivo casi
         # en tiempo real; mañana = 60 s; lejano = 20 min.
-        from datetime import date
-        today = date.today().isoformat()
-        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        today = local_today().isoformat()
+        tomorrow = (local_today() + timedelta(days=1)).isoformat()
         if day == today:
             ttl_key = "live_scores"
         elif day == tomorrow:
@@ -683,8 +682,157 @@ class DataConnector:
             self._disk_cache_set("espn_core_odds", events)
         return events
 
+    def fetch_espn_core_odds_for_game(self, event_id: str) -> List[Dict[str, Any]]:
+        """
+        Fetch detailed odds (opening, closing, current) from ESPN Core for a specific event.
+        Uses the competition odds endpoint: /v2/sports/basketball/leagues/nba/events/{id}/competitions/{id}/odds
+        Filters out 'Live Odds' and non-bookmaker sources like numberfire/teamrankings.
+        Prioritizes DraftKings (provider_id=100).
+        """
+        cache_key = f"espn_core_odds:{event_id}"
+        cached = self._disk_cache_get(cache_key, 5 * 60)  # 5 min cache
+        if cached is not None:
+            return cached
+        
+        # Get the competition ID (usually same as event ID)
+        url = f"{ESPN_CORE}/events/{event_id}/competitions/{event_id}/odds"
+        data = fetch_json_backoff(url, timeout=10.0, max_attempts=2, source="espn_core_odds")
+        
+        if not isinstance(data, dict):
+            return []
+        
+        items = data.get("items") or data.get("odds") or []
+        if not isinstance(items, list):
+            return []
+        
+        parsed_odds = []
+        for offer in items:
+            if not isinstance(offer, dict):
+                continue
+            
+            provider = offer.get("provider") or {}
+            provider_id = str(provider.get("id") or offer.get("providerId") or "")
+            book = provider.get("name") or offer.get("providerName") or "ESPN"
+            
+            # Filter: exclude "Live Odds" and non-bookmaker sources
+            book_lower = str(book).lower()
+            if "live odds" in book_lower or "numberfire" in book_lower or "teamrankings" in book_lower:
+                continue
+            
+            # Parse odds data - ESPN Core structure has:
+            # - Root level 'open' and 'current' for total lines
+            # - homeTeamOdds.open/current for home spread/moneyline
+            # - awayTeamOdds.open/current for away spread/moneyline
+            home_odds = offer.get("homeTeamOdds") or {}
+            away_odds = offer.get("awayTeamOdds") or {}
+            open_block = offer.get("open") or {}
+            current_block = offer.get("current") or {}
+            
+            def get_line(block, key):
+                if not isinstance(block, dict):
+                    return None
+                val = block.get(key)
+                if val is not None:
+                    try:
+                        return float(str(val).replace("+", ""))
+                    except (TypeError, ValueError):
+                        return None
+                return None
+            
+            def get_odds(block, key):
+                if not isinstance(block, dict):
+                    return None
+                val = block.get(key)
+                if val is not None:
+                    try:
+                        return float(val)
+                    except (TypeError, ValueError):
+                        return None
+                return None
+            
+            # Opening lines
+            # Total opening from root 'open' block
+            total_open = get_line(open_block.get("total"), "alternateDisplayValue") or get_line(open_block.get("total"), "american")
+            if total_open is None:
+                total_open = get_line(open_block.get("over"), "alternateDisplayValue") or get_line(open_block.get("over"), "american")
+            
+            # Home spread/moneyline opening
+            home_spread_open = get_line(home_odds.get("open", {}).get("pointSpread"), "alternateDisplayValue") or get_line(home_odds.get("open", {}).get("pointSpread"), "american")
+            if home_spread_open is None:
+                home_spread_open = get_line(home_odds.get("open", {}).get("spread"), "alternateDisplayValue") or get_line(home_odds.get("open", {}).get("spread"), "american")
+            home_ml_open = get_odds(home_odds.get("open", {}).get("moneyLine"), "value") or get_odds(home_odds.get("open", {}).get("moneyLine"), "decimal")
+            
+            # Away spread/moneyline opening
+            away_spread_open = get_line(away_odds.get("open", {}).get("pointSpread"), "alternateDisplayValue") or get_line(away_odds.get("open", {}).get("pointSpread"), "american")
+            if away_spread_open is None:
+                away_spread_open = get_line(away_odds.get("open", {}).get("spread"), "alternateDisplayValue") or get_line(away_odds.get("open", {}).get("spread"), "american")
+            away_ml_open = get_odds(away_odds.get("open", {}).get("moneyLine"), "value") or get_odds(away_odds.get("open", {}).get("moneyLine"), "decimal")
+            
+            # Current/Closing lines
+            # Total current from root 'current' block
+            total_current = get_line(current_block.get("total"), "alternateDisplayValue") or get_line(current_block.get("total"), "american")
+            if total_current is None:
+                total_current = get_line(current_block.get("over"), "alternateDisplayValue") or get_line(current_block.get("over"), "american")
+            
+            # Home spread/moneyline current
+            home_spread_current = get_line(home_odds.get("current", {}).get("pointSpread"), "alternateDisplayValue") or get_line(home_odds.get("current", {}).get("pointSpread"), "american")
+            if home_spread_current is None:
+                home_spread_current = get_line(home_odds.get("current", {}).get("spread"), "alternateDisplayValue") or get_line(home_odds.get("current", {}).get("spread"), "american")
+            home_ml_current = get_odds(home_odds.get("current", {}).get("moneyLine"), "value") or get_odds(home_odds.get("current", {}).get("moneyLine"), "decimal")
+            
+            # Away spread/moneyline current
+            away_spread_current = get_line(away_odds.get("current", {}).get("pointSpread"), "alternateDisplayValue") or get_line(away_odds.get("current", {}).get("pointSpread"), "american")
+            if away_spread_current is None:
+                away_spread_current = get_line(away_odds.get("current", {}).get("spread"), "alternateDisplayValue") or get_line(away_odds.get("current", {}).get("spread"), "american")
+            away_ml_current = get_odds(away_odds.get("current", {}).get("moneyLine"), "value") or get_odds(away_odds.get("current", {}).get("moneyLine"), "decimal")
+            
+            # For closing, use current as approximation (ESPN Core doesn't always have explicit closing)
+            home_spread_close = home_spread_current
+            away_spread_close = away_spread_current
+            total_close = total_current
+            home_ml_close = home_ml_current
+            away_ml_close = away_ml_current
+            
+            # Prioritize DraftKings (provider_id=100)
+            priority = 0 if provider_id == "100" else 1
+            
+            parsed_odds.append({
+                "bookmaker": book,
+                "provider_id": provider_id,
+                "priority": priority,
+                "opening": {
+                    "spread_home": home_spread_open,
+                    "spread_away": away_spread_open,
+                    "total": total_open,
+                    "ml_home": home_ml_open,
+                    "ml_away": away_ml_open,
+                },
+                "closing": {
+                    "spread_home": home_spread_close,
+                    "spread_away": away_spread_close,
+                    "total": total_close,
+                    "ml_home": home_ml_close,
+                    "ml_away": away_ml_close,
+                },
+                "current": {
+                    "spread_home": home_spread_current,
+                    "spread_away": away_spread_current,
+                    "total": total_current,
+                    "ml_home": home_ml_current,
+                    "ml_away": away_ml_current,
+                },
+            })
+        
+        # Sort by priority (DraftKings first)
+        parsed_odds.sort(key=lambda x: x["priority"])
+        
+        if parsed_odds:
+            self._disk_cache_set(cache_key, parsed_odds)
+        
+        return parsed_odds
+
     def refresh_scores(self, start_date: Optional[str] = None, days: int = 7) -> Dict[str, Any]:
-        start = date.fromisoformat(start_date) if start_date else date.today()
+        start = date.fromisoformat(start_date) if start_date else local_today()
         days = max(1, min(int(days), 14))
         games: Dict[str, Dict[str, Any]] = {}
         lines: List[Tuple[str, Dict[str, Any]]] = []
@@ -710,7 +858,7 @@ class DataConnector:
                 errors.append(f"OddsAPI {current}: {type(exc).__name__}: {exc}")
             
             # NBA CDN (solo para hoy)
-            today = date.today().isoformat()
+            today = local_today().isoformat()
             if current == today:
                 try:
                     payload = self._paced_json(NBA_SCOREBOARD, source="nba_cdn", ttl_key="live_scores")
@@ -777,7 +925,113 @@ class DataConnector:
                     merged = _merge_live(old, fallback)
                     games[merged["game_id"]] = merged
         
-        # Paralelizar refresh de injuries, lineups, team_stats
+        # ESPN Core Odds (opening/closing lines) - fetch for games without FROZEN lines
+        # Only for pre-game games to avoid rate limiting
+        if games:
+            sources.append("ESPN Core")
+            for game in games.values():
+                game_id = game.get("game_id")
+                if not game_id or str(game.get("status") or "").lower() not in ("scheduled", "pre", "pregame"):
+                    continue
+                # Check if lines are already frozen
+                frozen_lines = self.db.get_market_lines(game_id)
+                has_frozen = any(line.get("frozen") for line in frozen_lines.values())
+                if has_frozen:
+                    continue  # Don't overwrite FROZEN lines
+                
+                # Fetch ESPN Core odds for this game
+                try:
+                    core_odds = self.fetch_espn_core_odds_for_game(game_id)
+                    if core_odds:
+                        # Use the best (highest priority) bookmaker's lines
+                        best = core_odds[0]
+                        opening = best.get("opening", {})
+                        closing = best.get("closing", {})
+                        current = best.get("current", {})
+                        
+                        # Check if opening lines already exist
+                        existing_lines = self.db.get_market_lines(game_id)
+                        has_opening = any(line.get("is_opening") for line in existing_lines.values())
+                        
+                        # Save opening lines if not already captured (use _opening suffix for selection)
+                        if not has_opening:
+                            if opening.get("spread_home") is not None:
+                                self.db.save_market_line(
+                                    game_id, "spread", "home_opening", opening["spread_home"], None, None,
+                                    source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_opening=True
+                                )
+                            if opening.get("spread_away") is not None:
+                                self.db.save_market_line(
+                                    game_id, "spread", "away_opening", opening["spread_away"], None, None,
+                                    source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_opening=True
+                                )
+                            if opening.get("total") is not None:
+                                self.db.save_market_line(
+                                    game_id, "total", "over_opening", opening["total"], None, None,
+                                    source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_opening=True
+                                )
+                            if opening.get("total") is not None:
+                                self.db.save_market_line(
+                                    game_id, "total", "under_opening", opening["total"], None, None,
+                                    source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_opening=True
+                                )
+                            if opening.get("ml_home") is not None:
+                                self.db.save_market_line(
+                                    game_id, "ml", "home_opening", None, opening["ml_home"], None,
+                                    source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_opening=True
+                                )
+                            if opening.get("ml_away") is not None:
+                                self.db.save_market_line(
+                                    game_id, "ml", "away_opening", None, opening["ml_away"], None,
+                                    source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_opening=True
+                                )
+                        
+                        # Save closing lines for final evaluation (use _closing suffix for selection)
+                        # Save closing lines for final evaluation (use _closing suffix for selection)
+                        if closing.get("spread_home") is not None:
+                            self.db.save_market_line(
+                                game_id, "spread", "home_closing", closing["spread_home"], None, None,
+                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                is_closing=True
+                            )
+                        if closing.get("spread_away") is not None:
+                            self.db.save_market_line(
+                                game_id, "spread", "away_closing", closing["spread_away"], None, None,
+                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                is_closing=True
+                            )
+                        if closing.get("total") is not None:
+                            self.db.save_market_line(
+                                game_id, "total", "over_closing", closing["total"], None, None,
+                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                is_closing=True
+                            )
+                        if closing.get("total") is not None:
+                            self.db.save_market_line(
+                                game_id, "total", "under_closing", closing["total"], None, None,
+                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                is_closing=True
+                            )
+                        if closing.get("ml_home") is not None:
+                            self.db.save_market_line(
+                                game_id, "ml", "home_closing", None, closing["ml_home"], None,
+                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                is_closing=True
+                            )
+                        if closing.get("ml_away") is not None:
+                            self.db.save_market_line(
+                                game_id, "ml", "away_closing", None, closing["ml_away"], None,
+                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
+                                is_closing=True
+                            )
+                except Exception as exc:
+                    LOG.debug("ESPN Core odds fetch failed for %s: %s", game_id, exc)
         if games:
             self.db.upsert_games(games.values())
             for game_id, line in lines:
@@ -850,8 +1104,9 @@ class DataConnector:
         for item in records:
             by_team.setdefault(item["team_abbr"], []).append(item)
         for game in games:
-            if game.get("game_date") not in (date.today().isoformat(),
-                                             (date.today() + timedelta(days=1)).isoformat()):
+            today_local = local_today()
+            if game.get("game_date") not in (today_local.isoformat(),
+                                              (today_local + timedelta(days=1)).isoformat()):
                 continue
             selected = (
                 by_team.get(game["home_abbr"], []) + by_team.get(game["away_abbr"], [])
@@ -863,10 +1118,11 @@ class DataConnector:
                 )
 
     def _refresh_lineups(self, games: Iterable[Dict[str, Any]]) -> None:
+        today_local = local_today()
         for game in games:
             if str(game.get("game_date") or "") not in (
-                date.today().isoformat(),
-                (date.today() + timedelta(days=1)).isoformat(),
+                today_local.isoformat(),
+                (today_local + timedelta(days=1)).isoformat(),
             ):
                 continue
             lineups: Dict[str, Any] = {"confirmed": False, "home": [], "away": [], "source": "espn"}
@@ -904,7 +1160,7 @@ class DataConnector:
     def _refresh_team_stats(self, games: Iterable[Dict[str, Any]]) -> None:
         teams = {abbr for game in games for abbr in
                  (game.get("home_abbr"), game.get("away_abbr")) if abbr}
-        today = date.today().isoformat()
+        today = local_today().isoformat()
         for abbr in sorted(teams):
             cached = self.db.get_team_stats(abbr, today)
             if cached and cached.get("as_of_date") == today and cached.get("source") == "espn-public":
@@ -924,7 +1180,7 @@ class DataConnector:
 
 def _parse_injuries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = []
-    cutoff = date.today() - timedelta(days=7)
+    cutoff = local_today() - timedelta(days=7)
     raw = payload.get("injuries") or payload.get("teams") or []
     if isinstance(raw, dict):
         raw = list(raw.values())
@@ -984,6 +1240,63 @@ def _parse_injuries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "player_context": {},
                 "source": "espn",
             })
+    return records
+
+
+def fetch_game_injuries_espn(game_id: str) -> List[Dict[str, Any]]:
+    """
+    Fetch injuries for a specific game from ESPN summary endpoint.
+    Endpoint: https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={game_id}
+    """
+    url = f"{ESPN}/summary?event={game_id}"
+    payload = fetch_json_backoff(url, timeout=10.0, source="espn-summary")
+    if not payload:
+        return []
+    
+    # The summary endpoint has injuries in a different structure
+    records: List[Dict[str, Any]] = []
+    header = payload.get("header") or {}
+    competitions = header.get("competitions") or []
+    for comp in competitions:
+        competitors = comp.get("competitors") or []
+        for team_data in competitors:
+            team = team_data.get("team") or {}
+            team_abbr = team.get("abbreviation")
+            if not team_abbr:
+                continue
+            # Injuries are in the team data under "injuries"
+            injuries = team_data.get("injuries") or []
+            for report in injuries:
+                if not isinstance(report, dict):
+                    continue
+                athlete = report.get("athlete") or {}
+                name = athlete.get("displayName") or athlete.get("fullName") or report.get("name")
+                status_obj = report.get("status") or report.get("type") or {}
+                status = (
+                    status_obj.get("name") or status_obj.get("description")
+                    if isinstance(status_obj, dict) else str(status_obj)
+                )
+                status_lower = str(status or "").lower()
+                if not name or not any(token in status_lower for token in
+                                       ("out", "doubt", "question", "day-to-day")):
+                    continue
+                _default_impact = {
+                    "out": 3.0, "suspended": 3.0, "injured reserve": 3.0,
+                    "doubtful": 2.0, "questionable": 1.0, "day-to-day": 0.5,
+                }.get(status_lower, 0.0)
+                records.append({
+                    "team_abbr": team_abbr,
+                    "player_name": str(name),
+                    "status": status_lower,
+                    "reason": str(report.get("shortComment") or report.get("longComment")
+                                  or report.get("comment") or ""),
+                    "impact_pts": _default_impact,
+                    "off_impact_pts": round(_default_impact * 0.48, 2),
+                    "def_impact_pts": round(_default_impact * 0.52, 2),
+                    "is_key_player": status_lower == "out",
+                    "player_context": {},
+                    "source": "espn-summary",
+                })
     return records
 
 
@@ -1074,9 +1387,22 @@ def _parse_espn_team_stats(payload: Dict[str, Any], abbr: str) -> Optional[Dict[
     possessions = fga + 0.44 * fta - offensive_rebounds + turnovers
     if possessions <= 0:
         return None
+    
+    # Calculate DRtg properly: opponent points per 100 possessions
+    opp_points = values.get("avgPointsAllowed")
+    opp_fga = values.get("avgOppFieldGoalsAttempted")
+    opp_fta = values.get("avgOppFreeThrowsAttempted")
+    opp_off_reb = values.get("avgOppOffensiveRebounds")
+    opp_turnovers = values.get("avgOppTurnovers")
+    
+    # Calculate opponent possessions if we have the data
+    opp_possessions = None
+    if opp_fga is not None and opp_fta is not None and opp_off_reb is not None and opp_turnovers is not None:
+        opp_possessions = opp_fga + 0.44 * opp_fta - opp_off_reb + opp_turnovers
+    
     row: Dict[str, Any] = {
         "team_abbr": abbr,
-        "as_of_date": date.today().isoformat(),
+        "as_of_date": local_today().isoformat(),
         "season": str((payload.get("season") or {}).get("displayName") or ""),
         "gp": _as_int(values.get("gamesPlayed")) or 0,
         "pts_pg": points,
@@ -1103,7 +1429,18 @@ def _parse_espn_team_stats(payload: Dict[str, Any], abbr: str) -> Optional[Dict[
         row["ft_rate"] = 100.0 * fta / fga
     if possessions:
         row["tov_pct"] = 100.0 * turnovers / possessions
-    row["drtg"] = values.get("avgPointsAllowed")
+    
+    # Calculate DRtg properly
+    if opp_points is not None and opp_possessions is not None and opp_possessions > 0:
+        row["drtg"] = opp_points * 100.0 / opp_possessions
+    elif opp_points is not None:
+        # Fallback: use our calculated possessions as approximation
+        row["drtg"] = opp_points * 100.0 / possessions
+    else:
+        # Last resort: estimate from net rating if available
+        # Use league average DRtg as fallback
+        pass  # Let model_engine defaults handle it
+    
     return row
 
 

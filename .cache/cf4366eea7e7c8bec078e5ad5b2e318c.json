@@ -1,0 +1,1 @@
+[{"bookmaker": "DraftKings", "provider_id": "100", "priority": 0, "opening": {"spread_home": 1.5, "spread_away": -1.5, "total": 220.5, "ml_home": 1.91, "ml_away": 1.91}, "closing": {"spread_home": -1.5, "spread_away": 1.5, "total": 218.5, "ml_home": 1.88, "ml_away": 1.96}, "current": {"spread_home": -1.5, "spread_away": 1.5, "total": 218.5, "ml_home": 1.88, "ml_away": 1.96}}]

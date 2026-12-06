@@ -1,12 +1,3 @@
-.venv/
 __pycache__/
 *.pyc
-nba_analytics.db
-nba_analytics.db-*
-*.bak_*
-app.log
-diag*.py
-verify_*.py
-_*.py
-.env
-.DS_Store
+*.db.backup*

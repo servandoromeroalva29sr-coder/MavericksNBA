@@ -21,6 +21,33 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 # ----------------------------------------------------------------------------
+# Timezone handling - America/Caracas (UTC-4) for local date alignment
+# ----------------------------------------------------------------------------
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL_TZ = ZoneInfo("America/Caracas")
+except Exception:
+    # Fallback if zoneinfo not available (Python < 3.9 or missing tzdata)
+    LOCAL_TZ = None
+
+def local_now() -> datetime:
+    """Current datetime in America/Caracas (UTC-4) timezone."""
+    if LOCAL_TZ:
+        return datetime.now(LOCAL_TZ)
+    # Fallback: UTC-4 fixed offset
+    from datetime import timezone, timedelta
+    return datetime.now(timezone(timedelta(hours=-4)))
+
+def local_today() -> date:
+    """Current date in America/Caracas (UTC-4) timezone."""
+    return local_now().date()
+
+def local_now_iso() -> str:
+    """Current datetime in America/Caracas as ISO string with timezone."""
+    return local_now().replace(microsecond=0).isoformat(sep=" ")
+
+
+# ----------------------------------------------------------------------------
 # Rutas y metadatos
 # ----------------------------------------------------------------------------
 APP_NAME = "MAVERICKS"
@@ -49,23 +76,23 @@ except Exception:
 # ----------------------------------------------------------------------------
 def nba_season_str(d: Optional[date] = None) -> str:
     """Temporada NBA en formato nba_api: '2026-27'."""
-    d = d or date.today()
+    d = d or local_today()
     start = d.year if d.month >= 9 else d.year - 1
     return f"{start}-{str(start + 1)[-2:]}"
 
 
 def nba_season_year(d: Optional[date] = None) -> int:
     """Anio final de temporada (formato ESPN): 2027 para 2026-27."""
-    d = d or date.today()
+    d = d or local_today()
     return d.year + 1 if d.month >= 9 else d.year
 
 
 def today_iso() -> str:
-    return date.today().isoformat()
+    return local_today().isoformat()
 
 
 def now_iso() -> str:
-    return datetime.now().replace(microsecond=0).isoformat(sep=" ")
+    return local_now_iso()
 
 
 # ----------------------------------------------------------------------------
