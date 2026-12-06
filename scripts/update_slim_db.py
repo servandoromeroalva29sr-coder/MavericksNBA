@@ -69,6 +69,49 @@ def update_inprogress_games(db: Database) -> int:
     return updated
 
 
+def refresh_standings(db: Database) -> int:
+    """Pobla team_stats con W-L de todos los equipos NBA desde ESPN standings."""
+    url = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings"
+    try:
+        r = requests.get(url, timeout=15, headers=HEADERS)
+        data = r.json()
+    except Exception as exc:
+        print(f"  ESPN standings fallo: {exc}")
+        return 0
+    teams_seen: dict = {}
+    for child in data.get("children") or []:
+        entries = (child.get("standings") or {}).get("entries") or []
+        for entry in entries:
+            team = entry.get("team") or {}
+            abbr = team.get("abbreviation")
+            if not abbr:
+                continue
+            wins = losses = None
+            for stat in entry.get("stats") or []:
+                name = str(stat.get("name") or "")
+                if name == "wins":
+                    wins = stat.get("value")
+                elif name == "losses":
+                    losses = stat.get("value")
+            if wins is not None and losses is not None:
+                teams_seen[abbr.upper()] = (int(wins), int(losses))
+    if not teams_seen:
+        print("  Sin datos de standings en ESPN")
+        return 0
+    conn = sqlite3.connect(str(db.path))
+    today = local_today().isoformat()
+    for abbr, (w, l) in teams_seen.items():
+        conn.execute(
+            "INSERT OR REPLACE INTO team_stats (team_abbr, as_of_date, season, gp, wins, losses, source) "
+            "VALUES (?, ?, '2025-26', ?, ?, ?, 'espn')",
+            (abbr, today, w + l, w, l),
+        )
+    conn.commit()
+    conn.close()
+    print(f"  Standings actualizados: {len(teams_seen)} equipos")
+    return len(teams_seen)
+
+
 def main() -> int:
     slim_path = BASE_DIR / "nba_slim.db"
     if not slim_path.exists():
@@ -97,6 +140,10 @@ def main() -> int:
         print(f"Lesiones refrescadas para {len(games)} partidos")
     else:
         print("Sin partidos hoy; no se refrescan lesiones")
+
+    # 3b) Poblar standings (todos los equipos NBA)
+    print("=== Poblando standings ===")
+    refresh_standings(db)
 
     # 4) Reconstruir slim DB (poda segura + dedupe + VACUUM + integrity_check)
     print("=== Reconstruyendo nba_slim.db ===")

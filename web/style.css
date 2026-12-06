@@ -1005,7 +1005,7 @@ img { max-width: 100%; display: block; }
 .lm-empty,.standings-empty{padding:12px 16px;font-size:11px;color:var(--text-muted);text-align:center}
 
 /* ===== Vistas Standings / Stats ===== */
-.view-section{padding:16px 24px}
+.view-section{padding:16px 24px;flex:1;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
 .standings-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 @media (max-width:760px){.standings-cols{grid-template-columns:1fr}}
 .conf-title{font-size:13px;font-weight:800;color:var(--accent-green);margin:0 0 10px 0;letter-spacing:.3px}
@@ -1050,7 +1050,13 @@ img { max-width: 100%; display: block; }
   .games-grid{grid-template-columns:1fr;gap:12px}
   .game-card{grid-template-columns:1fr;gap:10px}
   .card-footer{grid-column:1}
-  .view-section{overflow-x:auto;padding:12px}
+  .view-section {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 16px 24px 24px;
+}
   .data-table{min-width:480px}
   .standings-cols{grid-template-columns:1fr}
   .top-nav{padding:0 12px}
