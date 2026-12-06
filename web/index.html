@@ -227,7 +227,6 @@
               </div>
               {% endfor %}
             </div>
-            {% if game.injuries %}
             <div class="injury-info">
               <strong>⚠️ Bajas:</strong>
               {% for inj in game.injuries %}
@@ -235,8 +234,11 @@
                 <span class="injury-player">{{ inj.team_abbr }} - {{ inj.player_name }} ({{ inj.status|upper }})</span>
                 {% endif %}
               {% endfor %}
+              {% set away_out = game.injuries|selectattr('team_abbr','equalto',game.away.abbr)|selectattr('status','in',['out','doubtful','injured reserve','suspended'])|list %}
+              {% set home_out = game.injuries|selectattr('team_abbr','equalto',game.home.abbr)|selectattr('status','in',['out','doubtful','injured reserve','suspended'])|list %}
+              {% if not away_out|length %}<span class="injury-none">{{ game.away.abbr }} - Sin bajas</span>{% endif %}
+              {% if not home_out|length %}<span class="injury-none">{{ game.home.abbr }} - Sin bajas</span>{% endif %}
             </div>
-            {% endif %}
           </div>
           </article>
           {% endfor %}

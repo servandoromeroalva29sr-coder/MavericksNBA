@@ -1227,6 +1227,16 @@ img { max-width: 100%; display: block; }
   white-space: nowrap;
 }
 
+.injury-none {
+  display: inline-block;
+  margin-right: 12px;
+  padding: 2px 8px;
+  background: rgba(0, 255, 136, 0.08);
+  border-radius: 4px;
+  color: var(--accent-green);
+  white-space: nowrap;
+}
+
 /* ===== PICKS PANEL HEADER & REFRESH ===== */
 .picks-header {
   display: flex;

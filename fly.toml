@@ -9,6 +9,7 @@ primary_region = "ord"
 
 [env]
   PORT = "8765"
+  HOST = "0.0.0.0"
   MAVERICKS_READ_ONLY = "1"
 
 [mounts]

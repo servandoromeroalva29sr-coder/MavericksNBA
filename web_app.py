@@ -672,13 +672,18 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         f"El Net Rating de {fav} (ORtg {fav_net:+.1f} pts) domina a {dog} "
                         f"(ORtg {dog_net:+.1f} pts). El mercado ha movido la línea a "
                         f"{_p['label']}, representando valor con margen proyectado de {margin:+.1f} pts."
+                        if fav_net is not None and dog_net is not None else
+                        f"El modelo proyecta un margen de {margin:+.1f} pts para {fav}. "
+                        f"El mercado ha movido la línea a {_p['label']}, representando valor."
                     )
                 else:
                     # ML
                     fav = g['home_abbr'] if margin >= 0 else g['away_abbr']
                     _p["reason"] = (
                         f"Moneyline {fav}. El modelo proyecta {margin:+.1f} pts de margen. "
-                        f"Net Rating local {home_net:+.1f} vs visitante {away_net:+.1f}."
+                        + (f"Net Rating local {home_net:+.1f} vs visitante {away_net:+.1f}."
+                           if home_net is not None and away_net is not None else
+                           "Sin datos de Net Rating disponibles.")
                     )
 
         # Recent form (L5) SOLO desde team_stats (sin fallback al récord global).
@@ -2894,7 +2899,7 @@ def _start_refresh_loop(dashboard: "Dashboard", interval_sec: int = 8) -> None:
     threading.Thread(target=_loop, name="mavericks-refresh", daemon=True).start()
 
 
-def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+def serve(host: str = "0.0.0.0", port: int = 8765, open_browser: bool = True) -> None:
     dashboard = Dashboard()
     server = ThreadingHTTPServer((host, port), make_handler(dashboard))
     server.daemon_threads = True

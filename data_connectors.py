@@ -1092,14 +1092,20 @@ class DataConnector:
                 pass
 
     def _refresh_injuries(self, games: Iterable[Dict[str, Any]]) -> None:
-        try:
-            payload = self._paced_json(f"{ESPN}/injuries")
-        except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
-            LOG.warning("No se pudieron actualizar las bajas ESPN: %s", exc)
-            return
+        # Cadena de fuentes: web.api (funciona) -> site.api -> summary por partido
+        payload: Dict[str, Any] = {}
+        for inj_url in (
+            "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/injuries",
+            f"{ESPN}/injuries",
+        ):
+            try:
+                payload = self._paced_json(inj_url)
+            except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                LOG.warning("No se pudieron actualizar las bajas ESPN (%s): %s", inj_url, exc)
+                payload = {}
+            if payload:
+                break
         records = _parse_injuries(payload)
-        if not records:
-            return
         by_team: Dict[str, List[Dict[str, Any]]] = {}
         for item in records:
             by_team.setdefault(item["team_abbr"], []).append(item)
@@ -1111,6 +1117,13 @@ class DataConnector:
             selected = (
                 by_team.get(game["home_abbr"], []) + by_team.get(game["away_abbr"], [])
             )
+            # Fallback: summary endpoint per game (has root-level injuries)
+            if not selected and str(game.get("game_id") or "").isdigit():
+                try:
+                    summary_inj = fetch_game_injuries_espn(str(game["game_id"]))
+                    selected = summary_inj
+                except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                    LOG.debug("No se pudo consultar summary de lesiones: %s", exc)
             if selected:
                 self.db.save_injury_snapshot(
                     [dict(item, game_id=game["game_id"]) for item in selected],
@@ -1297,6 +1310,48 @@ def fetch_game_injuries_espn(game_id: str) -> List[Dict[str, Any]]:
                     "player_context": {},
                     "source": "espn-summary",
                 })
+
+    # Root-level injuries: payload["injuries"] = [{team: {abbreviation}, injuries: [...]}]
+    # (ESPN often puts injuries here instead of under competitors)
+    root_injuries = payload.get("injuries") or []
+    for team_block in root_injuries:
+        if not isinstance(team_block, dict):
+            continue
+        team = team_block.get("team") or {}
+        team_abbr = team.get("abbreviation")
+        if not team_abbr:
+            continue
+        for report in team_block.get("injuries") or []:
+            if not isinstance(report, dict):
+                continue
+            athlete = report.get("athlete") or {}
+            name = athlete.get("displayName") or athlete.get("fullName") or report.get("name")
+            status_obj = report.get("status") or report.get("type") or {}
+            status = (
+                status_obj.get("name") or status_obj.get("description")
+                if isinstance(status_obj, dict) else str(status_obj)
+            )
+            status_lower = str(status or "").lower()
+            if not name or not any(token in status_lower for token in
+                                   ("out", "doubt", "question", "day-to-day")):
+                continue
+            _default_impact = {
+                "out": 3.0, "suspended": 3.0, "injured reserve": 3.0,
+                "doubtful": 2.0, "questionable": 1.0, "day-to-day": 0.5,
+            }.get(status_lower, 0.0)
+            records.append({
+                "team_abbr": team_abbr,
+                "player_name": str(name),
+                "status": status_lower,
+                "reason": str(report.get("shortComment") or report.get("longComment")
+                              or report.get("comment") or ""),
+                "impact_pts": _default_impact,
+                "off_impact_pts": round(_default_impact * 0.48, 2),
+                "def_impact_pts": round(_default_impact * 0.52, 2),
+                "is_key_player": status_lower == "out",
+                "player_context": {},
+                "source": "espn-summary-root",
+            })
     return records
 
 
