@@ -143,11 +143,11 @@
                 </thead>
                 <tbody>
                   <tr class="away">
-                    {% for q in game.quarters.away %}<td>{{ q }}</td>{% endfor %}
+                    {% for q in (game.quarters.away if game.quarters and game.quarters.away else []) %}<td>{{ q }}</td>{% endfor %}
                     <td class="q-total">{{ game.away_score }}</td>
                   </tr>
                   <tr class="home {% if game.winner == 'home' %}winner{% endif %}">
-                    {% for q in game.quarters.home %}<td>{{ q }}</td>{% endfor %}
+                    {% for q in (game.quarters.home if game.quarters and game.quarters.home else []) %}<td>{{ q }}</td>{% endfor %}
                     <td class="q-total">{{ game.home_score }}{% if game.winner == 'home' %}<span class="win-dot"></span>{% endif %}</td>
                   </tr>
                 </tbody>
