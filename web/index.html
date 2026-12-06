@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1011">
+  <link rel="stylesheet" href="/style.css?v=1012">
 </head>
 <body>
   <div class="dashboard">
@@ -161,7 +161,7 @@
             <div class="odds-col">
               <div class="odd-pill">
                 <span class="label">SPREAD</span>
-                <span class="value">{{ game.away.abbr }} {{ game.spread_line|format_spread }}</span>
+                <span class="value">{% if game.spread_line_num is not none %}{{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread }}{% else %}—{% endif %}</span>
                 <span class="odds">{{ game.spread_odds }}</span>
               </div>
               <div class="odd-pill">
@@ -649,7 +649,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1011" defer></script>
+  <script src="/app.js?v=1012" defer></script>
 </body>
 </html>
 
