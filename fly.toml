@@ -1,37 +1,23 @@
+# fly.toml app configuration file
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+
 app = "mavericks-nba"
-primary_region = "iad"
+primary_region = "mia"
 
 [build]
   dockerfile = "Dockerfile"
 
 [env]
-  HOST = "0.0.0.0"
   PORT = "8765"
   MAVERICKS_READ_ONLY = "1"
-  MAVERICKS_NO_BROWSER = "1"
-  MAVERICKS_DB = "/data/nba_analytics.db"
 
-[[mounts]]
+[mounts]
   source = "mavericks_data"
   destination = "/data"
 
-[[services]]
+[http_service]
   internal_port = 8765
-  protocol = "tcp"
-
-  [services.concurrency]
-    type = "connections"
-    hard_limit = 25
-    soft_limit = 20
-
-  [[services.ports]]
-    handlers = ["http"]
-    port = 80
-
-  [[services.ports]]
-    handlers = ["tls", "http"]
-    port = 443
-
-[[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0

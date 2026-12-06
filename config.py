@@ -53,7 +53,7 @@ def local_now_iso() -> str:
 APP_NAME = "MAVERICKS"
 APP_VERSION = "2.0.0"
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.environ.get("MAVERICKS_DB") or (BASE_DIR / "nba_analytics.db"))
+DB_PATH = Path(os.environ.get("DATABASE_PATH") or os.environ.get("MAVERICKS_DB") or (BASE_DIR / "nba_analytics.db"))
 CACHE_DIR = BASE_DIR / "cache"
 SETTINGS_PATH = BASE_DIR / "settings.json"
 LOG_PATH = BASE_DIR / "app.log"

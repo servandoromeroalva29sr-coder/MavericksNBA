@@ -14,6 +14,8 @@ import traceback
 from config import APP_NAME, APP_VERSION, BASE_DIR, LOG_PATH, DB_PATH
 from web_app import serve
 
+logger = logging.getLogger("mavericks")
+
 
 def ensure_database_valid(db_path: str, backup_path: str) -> bool:
     """Restore database from backup. In production (read-only), always restore."""
@@ -25,54 +27,36 @@ def ensure_database_valid(db_path: str, backup_path: str) -> bool:
         logger.info("Producción con Turso detectada, omitiendo validación local de BD")
         return True
     
-    if read_only and os.path.exists(backup_path):
-        # Always restore from backup in production to ensure latest data
-        try:
-            # Remove existing database and WAL/SHM files
-            for suffix in ['', '-wal', '-shm']:
-                stale = db_path + suffix
-                if os.path.exists(stale):
-                    os.remove(stale)
-            
-            # Copy backup
-            shutil.copy2(backup_path, db_path)
-            
-            # Verify restored database
-            conn = sqlite3.connect(db_path)
-            conn.execute("PRAGMA integrity_check")
-            conn.close()
-            
-            size_mb = os.path.getsize(db_path) // (1024*1024)
-            logging.getLogger("mavericks").info("Base de datos restaurada desde backup (%d MB)", size_mb)
-            return True
-        except Exception as e:
-            logging.getLogger("mavericks").error("Fallo al restaurar backup: %s", e)
-            return False
-
-    # Local mode: only restore if corrupted
-    if os.path.exists(db_path):
-        try:
-            conn = sqlite3.connect(db_path)
-            conn.execute("PRAGMA integrity_check")
-            conn.close()
-            return True
-        except sqlite3.DatabaseError:
-            pass
-
-    if os.path.exists(backup_path):
-        try:
-            shutil.copy2(backup_path, db_path)
-            for suffix in ['-wal', '-shm']:
-                stale = db_path + suffix
-                if os.path.exists(stale):
-                    os.remove(stale)
-            conn = sqlite3.connect(db_path)
-            conn.execute("PRAGMA integrity_check")
-            conn.close()
-            return True
-        except Exception as e:
-            logging.getLogger("mavericks").error("Fallo al restaurar backup: %s", e)
-    return False
+    if not backup_path:
+        logger.error("Backup path no configurado")
+        return False
+    
+    if not os.path.exists(backup_path):
+        logger.error("Backup no existe: %s", backup_path)
+        return False
+    
+    # Always restore from backup in production to ensure latest data
+    try:
+        # Remove existing database and WAL/SHM files
+        for suffix in ['', '-wal', '-shm']:
+            stale = db_path + suffix
+            if os.path.exists(stale):
+                os.remove(stale)
+        
+        # Copy backup
+        shutil.copy2(backup_path, db_path)
+        
+        # Verify restored database
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA integrity_check")
+        conn.close()
+        
+        size_mb = os.path.getsize(db_path) // (1024*1024)
+        logging.getLogger("mavericks").info("Base de datos restaurada desde backup (%d MB)", size_mb)
+        return True
+    except Exception as e:
+        logging.getLogger("mavericks").error("Fallo al restaurar backup: %s", e)
+        return False
 
 
 def main() -> int:
@@ -90,21 +74,32 @@ def main() -> int:
 
     try:
         db_path = str(DB_PATH)
-        # El backup se hornea en la imagen (BASE_DIR/nba_analytics.db.bak). En
-        # producción el volumen /data se monta encima, así que el backup NO debe
-        # buscarse dentro de /data. Se admite override por env.
-        backup_path = os.environ.get("MAVERICKS_DB_BACKUP") or str(
-            BASE_DIR / "nba_analytics.db.bak"
-        )
-        if not os.path.exists(backup_path):
-            # Compatibilidad: ubicación histórica junto a la BD.
-            legacy = str(DB_PATH) + ".bak"
-            if os.path.exists(legacy):
-                backup_path = legacy
+        # Backup path: Fly.io monta el volumen en /data, local usa BASE_DIR
+        # En producción (Fly.io), el backup debe estar en /data/nba_analytics.db.bak
+        # En local, busca en BASE_DIR o junto a la BD
+        read_only = os.environ.get("MAVERICKS_READ_ONLY") == "1"
+        use_turso = bool(os.environ.get("TURSO_DATABASE_URL") and os.environ.get("TURSO_AUTH_TOKEN"))
+        
+        # Determinar backup_path según entorno
+        if read_only and not use_turso:
+            # Fly.io con volumen persistente
+            backup_path = os.environ.get("MAVERICKS_DB_BACKUP") or "/data/nba_analytics.db.bak"
+        elif use_turso:
+            # Turso no necesita backup local
+            backup_path = ""
+        else:
+            # Local
+            backup_path = os.environ.get("MAVERICKS_DB_BACKUP") or str(
+                BASE_DIR / "nba_analytics.db.bak"
+            )
+            if not os.path.exists(backup_path):
+                legacy = str(DB_PATH) + ".bak"
+                if os.path.exists(legacy):
+                    backup_path = legacy
         
         logger.info("DB path: %s", db_path)
         logger.info("Backup path: %s", backup_path)
-        logger.info("Backup exists: %s", os.path.exists(backup_path))
+        logger.info("Backup exists: %s", os.path.exists(backup_path) if backup_path else "N/A (Turso)")
         
         if not ensure_database_valid(db_path, backup_path):
             logger.error("Base de datos inválida y sin backup válido")

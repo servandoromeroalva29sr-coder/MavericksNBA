@@ -1,12 +1,18 @@
-FROM python:3.12-slim
+# Instalar dependencias del sistema necesarias para compilar paquetes de Python
+RUN apt-get update && apt-get install -y --no-install-recommends gcc build-essential && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
-RUN pip install --no-cache-dir requests numpy pandas python-dotenv nba_api scipy jinja2
+
+# Copiar e instalar dependencias de Python primero (para aprovechar la caché de Docker)
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copiar el resto del código de la aplicación
 COPY . .
-COPY nba_analytics.db.bak_live /app/nba_analytics.db.bak
-ENV HOST=0.0.0.0 \
-    PORT=8765 \
-    MAVERICKS_READ_ONLY=1 \
-    MAVERICKS_NO_BROWSER=1 \
-    MAVERICKS_DB=/data/nba_analytics.db
+
+# Exponer el puerto en el que corre tu aplicación (ej. 8765)
 EXPOSE 8765
+
+# Comando para iniciar la aplicación. 
+# ¡IMPORTANTE! Asegúrate de que el puerto (8765) coincida con el que usa tu main.py
 CMD ["python", "main.py"]
