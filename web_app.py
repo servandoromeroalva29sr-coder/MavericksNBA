@@ -853,6 +853,7 @@ if _JINJA2_AVAILABLE:
     _JINJA_ENV.filters["time_only"] = _time_only
     _JINJA_ENV.filters["format_odds"] = _format_odds
     _JINJA_ENV.filters["nd"] = _none_to_dash
+    _JINJA_ENV.filters["espn_logo"] = lambda abbr: "utah" if str(abbr).upper() == "UTA" else str(abbr).lower()
 else:
     _JINJA_ENV = None
 

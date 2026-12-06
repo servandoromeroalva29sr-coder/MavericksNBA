@@ -430,6 +430,8 @@ img { max-width: 100%; display: block; }
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
   margin-left: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* Centro: Cuotas en 3 cajitas */
@@ -1733,4 +1735,72 @@ img { max-width: 100%; display: block; }
     min-width: 100%;
   }
 }
+}
+/* ===== MODO CLARO (data-theme=light) ===== */
+[data-theme="light"] {
+  --bg-color: #f4f6f9;
+  --card-bg: #ffffff;
+  --accent-green: #00a854;
+  --accent-green-dim: rgba(0, 168, 84, 0.12);
+  --accent-green-strong: #008f47;
+  --text-main: #1a1d24;
+  --text-muted: #5b6676;
+  --text-faint: #8b95a5;
+  --card-border: rgba(0, 0, 0, 0.10);
+  --red: #dc2626;
+  --red-dim: rgba(220, 38, 38, 0.10);
+}
+[data-theme="light"] .top-nav,
+[data-theme="light"] .sidebar,
+[data-theme="light"] .sidebar-right {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+}
+[data-theme="light"] .game-card,
+[data-theme="light"] .matchup-card,
+[data-theme="light"] .matchup-small-card,
+[data-theme="light"] .modal-content {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+}
+[data-theme="light"] .picks-panel {
+  background: #f8fafc;
+}
+[data-theme="light"] .metrics-table {
+  background: rgba(0, 0, 0, 0.02);
+}
+[data-theme="light"] .metrics-table td,
+[data-theme="light"] .covers-style-table td,
+[data-theme="light"] .matchup-table td {
+  border-bottom-color: rgba(0, 0, 0, 0.06);
+}
+[data-theme="light"] .covers-style-table tbody tr:nth-child(even),
+[data-theme="light"] .matchup-table tbody tr:nth-child(even) {
+  background: rgba(0, 0, 0, 0.02);
+}
+[data-theme="light"] .pick-reason,
+[data-theme="light"] .injury-info,
+[data-theme="light"] .h2h-info {
+  background: rgba(0, 0, 0, 0.02);
+}
+[data-theme="light"] .injury-player {
+  background: rgba(220, 38, 38, 0.10);
+  color: #b91c1c;
+}
+[data-theme="light"] .injury-none {
+  background: rgba(0, 168, 84, 0.10);
+  color: var(--accent-green);
+}
+[data-theme="light"] .b2b-badge {
+  background: #ea580c;
+}
+[data-theme="light"] .nav-item:hover,
+[data-theme="light"] .nav-subitem:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+[data-theme="light"] .nav-item.active {
+  background: var(--accent-green-dim);
+}
+[data-theme="light"] .modal-overlay {
+  background: rgba(0, 0, 0, 0.40);
 }

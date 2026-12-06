@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1009">
+  <link rel="stylesheet" href="/style.css?v=1004">
 </head>
 <body>
   <div class="dashboard">
@@ -108,7 +108,7 @@
             <!-- Columna Izquierda: Equipos uno debajo del otro -->
             <div class="teams-col">
               <div class="team-row">
-                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|lower }}.png" alt="{{ game.away.abbr }}" onerror="this.style.display='none'">
+                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|espn_logo }}.png" alt="{{ game.away.abbr }}" onerror="this.style.display='none'">
                 <span class="team-abbr">{{ game.away.abbr }}
                   {% if game.injury_count and game.away.abbr in game.injuries|map(attribute='team_abbr')|list %}
                   <span class="injury-badge">🏥 {{ game.injuries|selectattr('team_abbr', 'equalto', game.away.abbr)|selectattr('status', 'in', ['out','doubtful','injured reserve','suspended'])|list|length }}</span>
@@ -120,7 +120,7 @@
                 {% endif %}
               </div>
               <div class="team-row">
-                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|lower }}.png" alt="{{ game.home.abbr }}" onerror="this.style.display='none'">
+                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" alt="{{ game.home.abbr }}" onerror="this.style.display='none'">
                 <span class="team-abbr">{{ game.home.abbr }}
                   {% if game.injury_count and game.home.abbr in game.injuries|map(attribute='team_abbr')|list %}
                   <span class="injury-badge">🏥 {{ game.injuries|selectattr('team_abbr', 'equalto', game.home.abbr)|selectattr('status', 'in', ['out','doubtful','injured reserve','suspended'])|list|length }}</span>
@@ -420,9 +420,9 @@
           <!-- Tarjeta pequeña (clickable) -->
           <div class="matchup-small-card" onclick="openMatchupModal('{{ game.game_id }}')">
             <div class="matchup-title-section">
-              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|lower }}.png" class="matchup-logo" alt="{{ game.away.abbr }}">
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|espn_logo }}.png" class="matchup-logo" alt="{{ game.away.abbr }}">
               <span class="matchup-title-text">{{ game.away.abbr }} @ {{ game.home.abbr }}</span>
-              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|lower }}.png" class="matchup-logo" alt="{{ game.home.abbr }}">
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" class="matchup-logo" alt="{{ game.home.abbr }}">
             </div>
             <div class="summary-cards-row">
               <div class="summary-card-box">
@@ -443,9 +443,9 @@
           <!-- Detalle oculto para el modal -->
           <div id="detail-{{ game.game_id }}" style="display:none;">
             <div class="matchup-title-section">
-              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|lower }}.png" class="matchup-logo" alt="{{ game.away.abbr }}">
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|espn_logo }}.png" class="matchup-logo" alt="{{ game.away.abbr }}">
               <span class="matchup-title-text">{{ game.away.abbr }} @ {{ game.home.abbr }}</span>
-              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|lower }}.png" class="matchup-logo" alt="{{ game.home.abbr }}">
+              <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" class="matchup-logo" alt="{{ game.home.abbr }}">
             </div>
             <div class="summary-cards-row">
               <div class="summary-card-box">
@@ -479,7 +479,7 @@
                   <td class="col-date">{{ match.date }}</td>
                   <td class="col-home">{{ match.home }}</td>
                   <td class="col-result">
-                    <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ match.winner_abbr|lower }}.png" class="mini-logo" alt="{{ match.winner_abbr }}">
+                    <img src="https://a.espncdn.com/i/teamlogos/nba/500/{{ match.winner_abbr|espn_logo }}.png" class="mini-logo" alt="{{ match.winner_abbr }}">
                     {{ match.result }}
                   </td>
                   <td class="col-ats {{ match.ats_class }}">{{ match.ats_display }}</td>
@@ -640,7 +640,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1009" defer></script>
+  <script src="/app.js?v=1004" defer></script>
 </body>
 </html>
 
