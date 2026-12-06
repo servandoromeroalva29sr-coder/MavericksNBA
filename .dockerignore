@@ -13,3 +13,9 @@ __pycache__/
 *.md
 !requirements.txt
 assets/
+.venv/
+cache/
+backups/
+.backups/
+backup_v2/
+node_modules/
