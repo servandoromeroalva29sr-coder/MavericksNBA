@@ -17,45 +17,62 @@ from web_app import serve
 logger = logging.getLogger("mavericks")
 
 
+def _db_is_valid(db_path: str) -> bool:
+    """Return True if the SQLite file exists and passes integrity_check."""
+    if not os.path.exists(db_path):
+        return False
+    try:
+        conn = sqlite3.connect(db_path)
+        conn.execute("PRAGMA integrity_check")
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
 def ensure_database_valid(db_path: str, backup_path: str) -> bool:
-    """Restore database from backup. In production (read-only), always restore."""
-    read_only = os.environ.get("MAVERICKS_READ_ONLY") == "1"
+    """Ensure a valid database exists, restoring from backup only if needed."""
     # Check if we're in production with Turso - skip local DB validation
     use_turso = bool(os.environ.get("TURSO_DATABASE_URL") and os.environ.get("TURSO_AUTH_TOKEN"))
-    
     if use_turso:
         logger.info("Producción con Turso detectada, omitiendo validación local de BD")
         return True
-    
+
+    # 1) If the main DB is already valid, nothing to do.
+    if _db_is_valid(db_path):
+        size_mb = os.path.getsize(db_path) // (1024 * 1024)
+        logger.info("Base de datos local válida (%d MB): %s", size_mb, db_path)
+        return True
+
+    # 2) Main DB missing/corrupt -> try to restore from backup.
     if not backup_path:
-        logger.error("Backup path no configurado")
+        logger.error("Base de datos inválida y backup no configurado")
         return False
-    
+
     if not os.path.exists(backup_path):
-        logger.error("Backup no existe: %s", backup_path)
+        logger.error("Base de datos inválida y backup no existe: %s", backup_path)
         return False
-    
-    # Always restore from backup in production to ensure latest data
+
     try:
         # Remove existing database and WAL/SHM files
         for suffix in ['', '-wal', '-shm']:
             stale = db_path + suffix
             if os.path.exists(stale):
                 os.remove(stale)
-        
+
         # Copy backup
         shutil.copy2(backup_path, db_path)
-        
+
         # Verify restored database
-        conn = sqlite3.connect(db_path)
-        conn.execute("PRAGMA integrity_check")
-        conn.close()
-        
-        size_mb = os.path.getsize(db_path) // (1024*1024)
-        logging.getLogger("mavericks").info("Base de datos restaurada desde backup (%d MB)", size_mb)
+        if not _db_is_valid(db_path):
+            logger.error("El backup restaurado no pasa integrity_check")
+            return False
+
+        size_mb = os.path.getsize(db_path) // (1024 * 1024)
+        logger.info("Base de datos restaurada desde backup (%d MB)", size_mb)
         return True
     except Exception as e:
-        logging.getLogger("mavericks").error("Fallo al restaurar backup: %s", e)
+        logger.error("Fallo al restaurar backup: %s", e)
         return False
 
 
