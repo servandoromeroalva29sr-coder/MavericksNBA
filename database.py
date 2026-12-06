@@ -16,12 +16,20 @@ trabajadores de red sin bloquear la UI.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
+from urllib.parse import urljoin
+
+try:
+    import requests
+    _REQUESTS_AVAILABLE = True
+except Exception:
+    _REQUESTS_AVAILABLE = False
 
 from config import DB_PATH, DEFAULT_WEIGHTS, LEAGUE_DEFAULTS, normalize_abbr, now_iso
 
@@ -1930,12 +1938,170 @@ class _ROAdapter:
             pass
 
 
+class TursoDatabase:
+    """
+    Turso database adapter with HTTP API.
+    Provides the same interface as Database class but uses Turso's HTTP API.
+    """
+    def __init__(self):
+        self.url = os.environ.get("TURSO_DATABASE_URL")
+        self.token = os.environ.get("TURSO_AUTH_TOKEN")
+        if not self.url or not self.token:
+            raise ValueError("TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must be set")
+        
+        # Convert libsql:// to https:// for HTTP API
+        if self.url.startswith("libsql://"):
+            self.url = "https://" + self.url[9:]
+        
+        # Ensure URL ends with /v2/pipeline for batch queries
+        self.api_url = urljoin(self.url.rstrip("/") + "/", "v2/pipeline")
+        self.headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json"
+        }
+        self._lock = threading.RLock()
+        # Initialize schema
+        self._init_schema()
+
+    def _execute_batch(self, requests: List[Dict]) -> List[Dict]:
+        """Execute a batch of requests to Turso API."""
+        payload = {"requests": requests}
+        response = requests.post(self.api_url, headers=self.headers, json=payload, timeout=30)
+        response.raise_for_status()
+        return response.json().get("results", [])
+
+    def _init_schema(self):
+        """Initialize database schema via Turso API."""
+        schema_requests = [
+            {"type": "execute", "stmt": {"sql": stmt}}
+            for stmt in SCHEMA.strip().split(";")
+            if stmt.strip()
+        ]
+        if schema_requests:
+            self._execute_batch(schema_requests)
+
+    @contextmanager
+    def cursor(self):
+        """Compatibility context manager - yields a mock cursor."""
+        yield MockCursor(self)
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
+        with self._lock:
+            # Replace ? with actual values for Turso
+            sql_with_params = sql
+            for param in params:
+                if isinstance(param, str):
+                    param_str = f"'{param}'"
+                elif param is None:
+                    param_str = "NULL"
+                else:
+                    param_str = str(param)
+                sql_with_params = sql_with_params.replace("?", param_str, 1)
+            
+            result = self._execute_batch([
+                {"type": "execute", "stmt": {"sql": sql_with_params}}
+            ])
+            # For INSERT, return lastrowid (not directly available, return 1 for success)
+            return 1
+
+    def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> None:
+        with self._lock:
+            requests = []
+            for params in rows:
+                sql_with_params = sql
+                for param in params:
+                    if isinstance(param, str):
+                        param_str = f"'{param}'"
+                    elif param is None:
+                        param_str = "NULL"
+                    else:
+                        param_str = str(param)
+                    sql_with_params = sql_with_params.replace("?", param_str, 1)
+                requests.append({"type": "execute", "stmt": {"sql": sql_with_params}})
+            self._execute_batch(requests)
+
+    def query(self, sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
+        with self._lock:
+            sql_with_params = sql
+            for param in params:
+                if isinstance(param, str):
+                    param_str = f"'{param}'"
+                elif param is None:
+                    param_str = "NULL"
+                else:
+                    param_str = str(param)
+                sql_with_params = sql_with_params.replace("?", param_str, 1)
+            
+            result = self._execute_batch([
+                {"type": "execute", "stmt": {"sql": sql_with_params}}
+            ])
+            if result and "rows" in result[0]:
+                rows = result[0]["rows"]
+                # Convert to list of dicts (assuming column names from first row if available)
+                if "cols" in result[0]:
+                    cols = result[0]["cols"]
+                    return [dict(zip(cols, row)) for row in rows]
+                return rows
+            return []
+
+    def query_one(self, sql: str, params: Sequence[Any] = ()) -> Optional[Dict[str, Any]]:
+        rows = self.query(sql, params)
+        return rows[0] if rows else None
+
+    def _upsert(self, table: str, data: Dict[str, Any], conflict_cols: Sequence[str],
+                update_cols: Optional[Sequence[str]] = None) -> None:
+        cols = list(data.keys())
+        placeholders = ",".join("?" for _ in cols)
+        updates = update_cols or [c for c in cols if c not in conflict_cols]
+        upd_sql = ",".join(f"{c}=excluded.{c}" for c in updates)
+        sql = (
+            f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders}) "
+            f"ON CONFLICT({','.join(conflict_cols)}) DO UPDATE SET {upd_sql}"
+        )
+        self.execute(sql, [data[c] for c in cols])
+
+    def close(self):
+        pass  # No persistent connection for HTTP API
+
+
+class MockCursor:
+    """Mock cursor for compatibility with context manager."""
+    def __init__(self, db: 'TursoDatabase'):
+        self.db = db
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> 'MockCursor':
+        self.db.execute(sql, params)
+        return self
+
+    def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> 'MockCursor':
+        self.db.executemany(sql, rows)
+        return self
+
+    def fetchall(self) -> List[Dict[str, Any]]:
+        return []
+
+    def fetchone(self) -> Optional[Dict[str, Any]]:
+        return None
+
+    def close(self):
+        pass
+
+
 _DB: Optional[Database] = None
+_TURSO_DB: Optional[TursoDatabase] = None
 _DB_LOCK = threading.Lock()
 
 
 def get_db() -> Database:
-    global _DB
+    global _DB, _TURSO_DB
+    use_turso = bool(os.environ.get("TURSO_DATABASE_URL") and os.environ.get("TURSO_AUTH_TOKEN"))
+    
+    if use_turso:
+        with _DB_LOCK:
+            if _TURSO_DB is None:
+                _TURSO_DB = TursoDatabase()
+            return _TURSO_DB
+    
     with _DB_LOCK:
         if _DB is None:
             _DB = Database()

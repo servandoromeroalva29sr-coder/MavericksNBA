@@ -18,6 +18,12 @@ from web_app import serve
 def ensure_database_valid(db_path: str, backup_path: str) -> bool:
     """Restore database from backup. In production (read-only), always restore."""
     read_only = os.environ.get("MAVERICKS_READ_ONLY") == "1"
+    # Check if we're in production with Turso - skip local DB validation
+    use_turso = bool(os.environ.get("TURSO_DATABASE_URL") and os.environ.get("TURSO_AUTH_TOKEN"))
+    
+    if use_turso:
+        logger.info("Producción con Turso detectada, omitiendo validación local de BD")
+        return True
     
     if read_only and os.path.exists(backup_path):
         # Always restore from backup in production to ensure latest data
