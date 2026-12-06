@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1005">
+  <link rel="stylesheet" href="/style.css?v=1006">
 </head>
 <body>
   <div class="dashboard">
@@ -217,13 +217,20 @@
                 </div>
                 <div class="pick-numbers">
                   <span class="pick-prob">Prob: {{ (pick.prob*100)|round(0) if pick.prob is not none else '—' }}%</span>
-                  <span class="pick-ev">EV: {{ pick.ev_pct|format_ev if pick.ev_pct is not none else '—' }}</span>
+                  {% if pick.ev_pct is not none %}
+                  <span class="pick-ev">EV: {{ pick.ev_pct|format_ev }}</span>
+                  {% else %}
+                  <span class="pick-ev pick-ev-missing">EV: Sin línea</span>
+                  {% endif %}
                 </div>
                 <div class="pick-badge">
                   {% if pick.ev_pct and pick.ev_pct > 5.0 and pick.ev_pct < 15.0 %}
                   <span class="value-badge">🔥 VALUE</span>
                   {% endif %}
                 </div>
+                {% if pick.reason %}
+                <div class="pick-reason">{{ pick.reason }}</div>
+                {% endif %}
               </div>
               {% endfor %}
             </div>
@@ -640,7 +647,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1005" defer></script>
+  <script src="/app.js?v=1006" defer></script>
 </body>
 </html>
 

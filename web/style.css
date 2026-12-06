@@ -1808,3 +1808,21 @@ img { max-width: 100%; display: block; }
 }
 [data-theme="light"] .modal-overlay {
   background: rgba(0, 0, 0, 0.40);
+}
+
+/* ===== PICK REASON & EV MISSING ===== */
+.pick-reason {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  padding: 8px 12px;
+  background: rgba(255,255,255,0.02);
+  border-left: 2px solid var(--accent-green);
+  border-radius: 0 4px 4px 0;
+  margin-top: 4px;
+}
+.pick-ev-missing {
+  color: #f59e0b;
+  font-size: 11px;
+}

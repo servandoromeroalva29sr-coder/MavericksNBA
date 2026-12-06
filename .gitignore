@@ -4,3 +4,5 @@ __pycache__/
 *.db.backup*
 *.db-shm
 *.db-wal
+app.log
+.cache/
