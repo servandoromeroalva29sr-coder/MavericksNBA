@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
+*.db*
 *.db.backup*
+*.db-shm
+*.db-wal
