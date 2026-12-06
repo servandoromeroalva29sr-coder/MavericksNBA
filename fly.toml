@@ -1,8 +1,8 @@
 # fly.toml app configuration file
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 
-app = "mavericks-nba"
-primary_region = "mia"
+app = "mavericks-nba-prediccion"
+primary_region = "ord"
 
 [build]
   dockerfile = "Dockerfile"
