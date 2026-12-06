@@ -98,9 +98,22 @@ def main() -> int:
     else:
         print("Sin partidos hoy; no se refrescan lesiones")
 
-    # 4) Reconstruir slim DB
+    # 4) Reconstruir slim DB (poda segura + dedupe + VACUUM + integrity_check)
     print("=== Reconstruyendo nba_slim.db ===")
+    from datetime import date, timedelta
+    cutoff = (date.today() - timedelta(days=30)).isoformat()
     conn = sqlite3.connect(str(slim_path))
+
+    # Poda segura: injuries_log y team_stats >30 días (NUNCA games/predictions/FROZEN)
+    pruned_inj = conn.execute(
+        "DELETE FROM injuries_log WHERE snapshot_date < ?", (cutoff,)
+    ).rowcount
+    pruned_ts = conn.execute(
+        "DELETE FROM team_stats WHERE as_of_date < ?", (cutoff,)
+    ).rowcount
+    print(f"  Podados: injuries_log={pruned_inj}, team_stats={pruned_ts}")
+
+    # Dedupe: una fila por player/team
     conn.execute(
         "DELETE FROM injuries_log WHERE id NOT IN "
         "(SELECT MAX(id) FROM injuries_log GROUP BY player_name, team_abbr)"
