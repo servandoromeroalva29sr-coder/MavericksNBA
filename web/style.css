@@ -22,7 +22,7 @@
   --r-lg: 16px;
   --t: 160ms ease;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
-  --sidebar-width: 220px;
+  --sidebar-width: 240px;
   --sidebar-header-h: 70px;
   --top-nav-h: 70px;
 }
@@ -152,6 +152,9 @@ img { max-width: 100%; display: block; }
   transition: all var(--t);
   cursor: pointer;
   text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nav-item:hover {
@@ -759,8 +762,8 @@ img { max-width: 100%; display: block; }
 
 .standings-header {
   display: grid;
-  grid-template-columns: 30px 1fr 50px 50px 60px;
-  gap: 8px;
+  grid-template-columns: 26px 1fr 44px 44px 70px;
+  gap: 6px;
   padding: 8px 10px;
   font-size: 10px;
   font-weight: 800;
@@ -774,8 +777,8 @@ img { max-width: 100%; display: block; }
 
 .standings-row {
   display: grid;
-  grid-template-columns: 30px 1fr 50px 50px 60px;
-  gap: 8px;
+  grid-template-columns: 26px 1fr 44px 44px 70px;
+  gap: 6px;
   padding: 6px 10px;
   font-size: 12px;
   color: var(--text-muted);
