@@ -1572,6 +1572,31 @@
   });
 
   // ---- DATE NAV ----
+  async function refreshSecondaryViews() {
+    try {
+      const perf = await fetch(`/api/performance?days=7`, { cache:"no-store" }).then(r=>r.json());
+      const perfSection = $("#performance-view");
+      if (perfSection && perf.history) {
+        const tbody = perfSection.querySelector(".data-table tbody");
+        const summary = perfSection.querySelector(".perf-summary");
+        if (summary) summary.innerHTML = `Récord del Modelo: <b>${perf.hits}</b> Aciertos - <b>${perf.misses}</b> Fallos (${Math.round(perf.accuracy*100)}% de efectividad)`;
+        if (tbody) tbody.innerHTML = perf.history.map(h =>
+          `<tr><td>${h.game_date}</td><td class="t-team">${h.matchup}</td><td>${h.market.toUpperCase()}</td><td>${h.selection}</td><td>${h.line ?? '—'}</td><td>${h.actual}</td><td><span class="res-badge ${h.result}">${h.result==='hit'?'ACIERTO':h.result==='miss'?'FALLO':'PUSH'}</span></td></tr>`
+        ).join("");
+      }
+    } catch(e) { console.error("perf refresh:", e); }
+    try {
+      const learn = await fetch(`/api/learning?days=7`, { cache:"no-store" }).then(r=>r.json());
+      const learnSection = $("#learning-view");
+      if (learnSection && Array.isArray(learn)) {
+        const container = learnSection.querySelector(".lessons");
+        if (container) container.innerHTML = learn.map(l =>
+          `<div class="lesson-card"><div class="lesson-head"><b>${l.matchup}</b><span>${l.game_date}</span></div><div class="lesson-cmp">Proy. <b>${l.exp_total}</b> · Real <b>${l.actual_total}</b> · Δ ${l.diff}</div><div class="lesson-text">${l.text}</div></div>`
+        ).join("") || '<div class="empty-state">Sin partidos liquidados</div>';
+      }
+    } catch(e) { console.error("learning refresh:", e); }
+  }
+
   $$(".date-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       $$(".date-btn").forEach(b => b.classList.remove("active"));
@@ -1581,6 +1606,7 @@
       const dp = $("#date-picker");
       if (dp) dp.value = state.date;
       getState();
+      refreshSecondaryViews();
     });
   });
 
@@ -1588,6 +1614,7 @@
     state.date = e.target.value;
     $$(".date-btn").forEach(b => b.classList.remove("active"));
     getState();
+    refreshSecondaryViews();
   });
 
   $("#parlay-history-date")?.addEventListener("change", (e) => {

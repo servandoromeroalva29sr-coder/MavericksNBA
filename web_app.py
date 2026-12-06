@@ -2709,6 +2709,16 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
             if parsed.path == "/api/health":
                 self._json(200, {"ok": True, "app": APP_NAME, "db": str(DB_PATH)})
                 return
+            if parsed.path == "/api/performance":
+                q = parse_qs(parsed.query)
+                days = int(q.get("days", ["7"])[0])
+                self._json(200, get_performance_history(dashboard.db, days=days))
+                return
+            if parsed.path == "/api/learning":
+                q = parse_qs(parsed.query)
+                days = int(q.get("days", ["7"])[0])
+                self._json(200, get_learning_insights(dashboard.db, days=days))
+                return
             if parsed.path == "/api/agents":
                 q = parse_qs(parsed.query)
                 game_id = q.get("game_id", [None])[0]
