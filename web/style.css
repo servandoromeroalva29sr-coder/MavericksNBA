@@ -406,6 +406,7 @@ img { max-width: 100%; display: block; }
   gap: 10px;
   min-width: 0;
   height: 44px;
+  flex-wrap: nowrap;
 }
 
 .team-logo {
@@ -424,12 +425,16 @@ img { max-width: 100%; display: block; }
   letter-spacing: .4px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .team-record { font-size: 12px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
-  margin-left: 4px;
+  margin-left: 2px;
   flex-shrink: 0;
   white-space: nowrap;
 }
@@ -1738,7 +1743,7 @@ img { max-width: 100%; display: block; }
 }
 /* ===== MODO CLARO (data-theme=light) ===== */
 [data-theme="light"] {
-  --bg-color: #f4f6f9;
+  --bg-color: #f4f6f9 !important;
   --card-bg: #ffffff;
   --accent-green: #00a854;
   --accent-green-dim: rgba(0, 168, 84, 0.12);
@@ -1803,4 +1808,3 @@ img { max-width: 100%; display: block; }
 }
 [data-theme="light"] .modal-overlay {
   background: rgba(0, 0, 0, 0.40);
-}
