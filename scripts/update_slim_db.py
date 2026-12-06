@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-Actualiza nba_slim.db: refresca lesiones desde ESPN (IP de GitHub no bloqueada),
-reconstruye el slim DB y lo deja listo para commit.
+Fase 1 — Ciclo de vida de datos:
+  1) Actualiza partidos In Progress → Final desde ESPN (marcador real).
+  2) Liquida predicciones pendientes (settled=1) con settle_predictions.
+  3) Refresca lesiones desde ESPN.
+  4) Reconstruye nba_slim.db (dedupe + VACUUM + integrity_check).
 """
 import os
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -12,22 +14,81 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
+import requests  # noqa: E402
 from database import Database  # noqa: E402
 from data_connectors import DataConnector  # noqa: E402
-from config import local_today  # noqa: E402
+from config import local_today, now_iso  # noqa: E402
+from training_engine import settle_predictions  # noqa: E402
+
+ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={}"
+HEADERS = {"User-Agent": "Mozilla/5.0"}
+
+
+def update_inprogress_games(db: Database) -> int:
+    """Busca partidos In Progress/Pendientes y los marca Final con marcador ESPN."""
+    conn = sqlite3.connect(str(db.path))
+    conn.row_factory = sqlite3.Row
+    pending = conn.execute(
+        "SELECT game_id, home_abbr, away_abbr FROM games "
+        "WHERE status != 'Final' AND game_date <= ?",
+        (local_today().isoformat(),),
+    ).fetchall()
+    updated = 0
+    for g in pending:
+        gid = str(g["game_id"])
+        if not gid.isdigit():
+            continue
+        try:
+            r = requests.get(ESPN_SUMMARY.format(gid), timeout=15, headers=HEADERS)
+            data = r.json()
+        except Exception as exc:
+            print(f"  {gid}: ESPN fallo ({exc})")
+            continue
+        header = data.get("header") or {}
+        comps = header.get("competitions") or []
+        scores: dict = {}
+        for comp in comps:
+            for cd in comp.get("competitors") or []:
+                abbr = (cd.get("team") or {}).get("abbreviation")
+                if abbr:
+                    scores[abbr.upper()] = cd.get("score")
+        hs = scores.get(g["home_abbr"].upper())
+        as_ = scores.get(g["away_abbr"].upper())
+        if hs is None or as_ is None:
+            print(f"  {gid}: sin marcador final en ESPN")
+            continue
+        conn.execute(
+            "UPDATE games SET status='Final', home_score=?, away_score=?, updated_at=? "
+            "WHERE game_id=?",
+            (int(hs), int(as_), now_iso(), gid),
+        )
+        updated += 1
+        print(f"  {gid}: {g['away_abbr']} {as_}-{hs} {g['home_abbr']} → Final")
+    conn.commit()
+    conn.close()
+    return updated
 
 
 def main() -> int:
     slim_path = BASE_DIR / "nba_slim.db"
-    full_path = BASE_DIR / "nba_analytics.db"
-
-    # 1) Partir del slim DB actual (o crear desde cero si no existe)
     if not slim_path.exists():
         print("nba_slim.db no existe; abortando")
         return 1
 
-    # 2) Refrescar lesiones desde ESPN (GitHub runner IP no está bloqueada)
     db = Database(str(slim_path))
+
+    # 1) In Progress → Final
+    print("=== Actualizando partidos In Progress ===")
+    n = update_inprogress_games(db)
+    print(f"Partidos actualizados a Final: {n}")
+
+    # 2) Liquidar predicciones
+    print("=== Liquidando predicciones ===")
+    result = settle_predictions(db)
+    print(f"Settled: {result.get('settled', 0)}, skipped: {result.get('skipped', 0)}")
+
+    # 3) Refrescar lesiones
+    print("=== Refrescando lesiones ===")
     connector = DataConnector(db)
     today = local_today().isoformat()
     games = db.get_games(today, days=1)
@@ -37,7 +98,8 @@ def main() -> int:
     else:
         print("Sin partidos hoy; no se refrescan lesiones")
 
-    # 3) Reconstruir slim DB (dedupe + VACUUM)
+    # 4) Reconstruir slim DB
+    print("=== Reconstruyendo nba_slim.db ===")
     conn = sqlite3.connect(str(slim_path))
     conn.execute(
         "DELETE FROM injuries_log WHERE id NOT IN "
