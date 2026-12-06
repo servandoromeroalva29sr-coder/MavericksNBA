@@ -667,20 +667,23 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     dog = g['away_abbr'] if margin >= 0 else g['home_abbr']
                     fav_net = home_net if margin >= 0 else away_net
                     dog_net = away_net if margin >= 0 else home_net
+                    home_adv = "Como local" if margin >= 0 else "Como visitante"
                     
                     _p["reason"] = (
-                        f"El Net Rating de {fav} (ORtg {fav_net:+.1f} pts) domina a {dog} "
-                        f"(ORtg {dog_net:+.1f} pts). El mercado ha movido la línea a "
-                        f"{_p['label']}, representando valor con margen proyectado de {margin:+.1f} pts."
+                        f"El Net Rating de {fav} ({fav_net:+.1f} pts) domina a {dog} "
+                        f"({dog_net:+.1f} pts). {home_adv}, el modelo proyecta {margin:+.1f} pts de margen. "
+                        f"El mercado ha movido la línea a {_p['label']}, representando valor."
                         if fav_net is not None and dog_net is not None else
-                        f"El modelo proyecta un margen de {margin:+.1f} pts para {fav}. "
+                        f"El modelo proyecta un margen de {margin:+.1f} pts para {fav} {home_adv.lower()}. "
                         f"El mercado ha movido la línea a {_p['label']}, representando valor."
                     )
                 else:
                     # ML
                     fav = g['home_abbr'] if margin >= 0 else g['away_abbr']
+                    home_adv = "localía" if margin >= 0 else "visita"
                     _p["reason"] = (
-                        f"Moneyline {fav}. El modelo proyecta {margin:+.1f} pts de margen. "
+                        f"Moneyline {fav}. El modelo proyecta {margin:+.1f} pts de margen "
+                        f"con {home_adv}. "
                         + (f"Net Rating local {home_net:+.1f} vs visitante {away_net:+.1f}."
                            if home_net is not None and away_net is not None else
                            "Sin datos de Net Rating disponibles.")

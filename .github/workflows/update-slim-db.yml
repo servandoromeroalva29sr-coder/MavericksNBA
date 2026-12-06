@@ -31,3 +31,10 @@ jobs:
           git add -f nba_slim.db
           git diff --staged --quiet || git commit -m "chore: auto-update nba_slim.db"
           git push
+
+      - name: Restart Fly.io to reload DB
+        if: success()
+        run: |
+          curl -s -X POST "https://api.fly.io/v1/apps/mavericks-nba-prediccion/machines/d8959e4f156e08/restart" \
+            -H "Authorization: Bearer ${{ secrets.FLY_API_TOKEN }}" \
+            -H "Content-Type: application/json" || echo "Fly restart skipped (no token)"

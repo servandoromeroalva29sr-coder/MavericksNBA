@@ -398,6 +398,7 @@ img { max-width: 100%; display: block; }
   align-items: center;
   gap: 8px;
   min-width: 0;
+  width: 170px;
 }
 
 .team-row {
@@ -1128,25 +1129,37 @@ img { max-width: 100%; display: block; }
   gap: 12px;
 }
 
-.pick-row-simple {
+.picks-list {
   display: grid;
-  grid-template-columns: 1fr auto auto;
-  gap: 16px;
-  align-items: center;
-  width: 100%;
-  padding: 10px 0;
-  border-bottom: 1px solid rgba(255,255,255,0.05);
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
 }
 
-.pick-row-simple:last-child {
-  border-bottom: none;
+@media (max-width: 768px) {
+  .picks-list { grid-template-columns: 1fr; }
 }
 
-.pick-info {
+.pick-card {
+  background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pick-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pick-card-market {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
 }
 
 .pick-market {
@@ -1163,12 +1176,11 @@ img { max-width: 100%; display: block; }
   color: #fff;
 }
 
-.pick-numbers {
+.pick-card-nums {
   display: flex;
   flex-direction: column;
   gap: 2px;
   text-align: right;
-  min-width: 140px;
 }
 
 .pick-prob {
@@ -1178,14 +1190,36 @@ img { max-width: 100%; display: block; }
 }
 
 .pick-ev {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11px;
   color: var(--text-muted);
 }
 
-.pick-badge {
-  display: flex;
-  justify-content: flex-end;
+.pick-ev-missing {
+  color: #f59e0b;
+}
+
+.pick-confidence-bar {
+  height: 4px;
+  background: rgba(255,255,255,0.06);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.pick-confidence-fill {
+  height: 100%;
+  background: var(--accent-green);
+  border-radius: 2px;
+  transition: width 0.3s;
+}
+
+.pick-reason {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  padding: 8px 10px;
+  background: rgba(0,0,0,0.15);
+  border-left: 2px solid var(--accent-green);
+  border-radius: 0 4px 4px 0;
 }
 
 .value-badge {
