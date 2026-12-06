@@ -11,5 +11,5 @@ __pycache__/
 .git/
 .gitignore
 *.md
-*.txt
+!requirements.txt
 assets/
