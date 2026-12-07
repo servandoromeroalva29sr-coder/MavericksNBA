@@ -45,6 +45,11 @@ def update_inprogress_games(db: Database) -> int:
             print(f"  {gid}: ESPN fallo ({exc})")
             continue
         header = data.get("header") or {}
+        # Check actual status from ESPN — only mark Final if game is truly Final
+        status_type = ((header.get("status") or {}).get("type") or {}).get("state", "").lower()
+        if status_type not in ("post", "postgame"):
+            print(f"  {gid}: ESPN status={status_type}, no es Final")
+            continue
         comps = header.get("competitions") or []
         scores: dict = {}
         for comp in comps:
