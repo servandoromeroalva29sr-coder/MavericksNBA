@@ -63,7 +63,7 @@ def update_inprogress_games(db: Database) -> int:
             (int(hs), int(as_), now_iso(), gid),
         )
         updated += 1
-        print(f"  {gid}: {g['away_abbr']} {as_}-{hs} {g['home_abbr']} → Final")
+        print(f"  {gid}: {g['away_abbr']} {as_}-{hs} {g['home_abbr']} -> Final")
     conn.commit()
     conn.close()
     return updated
@@ -112,6 +112,59 @@ def refresh_standings(db: Database) -> int:
     return len(teams_seen)
 
 
+def refresh_live_scores(db: Database) -> int:
+    """Actualiza status/scores de partidos en vivo desde ESPN scoreboard."""
+    today = local_today().isoformat()
+    compact = today.replace("-", "")
+    url = f"https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={compact}"
+    try:
+        r = requests.get(url, timeout=15, headers=HEADERS)
+        data = r.json()
+    except Exception as exc:
+        print(f"  ESPN scoreboard fallo: {exc}")
+        return 0
+    conn = sqlite3.connect(str(db.path))
+    conn.row_factory = sqlite3.Row
+    updated = 0
+    for ev in data.get("events") or []:
+        gid = str(ev.get("id") or "")
+        if not gid:
+            continue
+        status = ev.get("status") or {}
+        status_type = (status.get("type") or {}).get("state", "").lower()
+        if status_type in ("pre", "pregame"):
+            new_status = "Scheduled"
+        elif status_type in ("in", "inprogress"):
+            new_status = "In Progress"
+        elif status_type in ("post", "postgame"):
+            new_status = "Final"
+        else:
+            new_status = "Scheduled"
+        scores = {}
+        for comp in ev.get("competitions") or []:
+            for cd in comp.get("competitors") or []:
+                abbr = (cd.get("team") or {}).get("abbreviation")
+                if abbr:
+                    scores[abbr.upper()] = cd.get("score")
+        # Find the game in DB
+        game = conn.execute("SELECT home_abbr, away_abbr FROM games WHERE game_id=?", (gid,)).fetchone()
+        if not game:
+            continue
+        hs = scores.get(game["home_abbr"].upper())
+        as_ = scores.get(game["away_abbr"].upper())
+        if hs is not None and as_ is not None:
+            conn.execute(
+                "UPDATE games SET status=?, home_score=?, away_score=?, updated_at=? WHERE game_id=?",
+                (new_status, int(hs), int(as_), now_iso(), gid),
+            )
+            updated += 1
+            print(f"  {gid}: {game['away_abbr']} {as_}-{hs} {game['home_abbr']} -> {new_status}")
+    conn.commit()
+    conn.close()
+    print(f"  Scores en vivo actualizados: {updated}")
+    return updated
+
+
 def main() -> int:
     slim_path = BASE_DIR / "nba_slim.db"
     if not slim_path.exists():
@@ -124,6 +177,10 @@ def main() -> int:
     print("=== Actualizando partidos In Progress ===")
     n = update_inprogress_games(db)
     print(f"Partidos actualizados a Final: {n}")
+
+    # 1b) Scores en vivo (live)
+    print("=== Actualizando scores en vivo ===")
+    refresh_live_scores(db)
 
     # 2) Liquidar predicciones
     print("=== Liquidando predicciones ===")
