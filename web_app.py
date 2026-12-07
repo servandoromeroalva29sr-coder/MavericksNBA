@@ -266,14 +266,15 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
             # Spread pick
             home_side = home_sp >= away_sp
             sel = r["home_abbr"] if home_side else r["away_abbr"]
-            home_line = float(r["spread_line"]) if home_side else -float(r["spread_line"])
-            adj = (hs - as_) + home_line
-            if adj == 0:
-                res = "push"
-            elif (home_side and adj > 0) or (not home_side and adj < 0):
-                res = "hit"
+            spread = float(r["spread_line"])
+            if home_side:
+                # Home covers if home_margin + spread > 0
+                adj = (hs - as_) + spread
+                res = "hit" if adj > 0 else ("push" if adj == 0 else "miss")
             else:
-                res = "miss"
+                # Away covers if away_margin - spread > 0
+                adj = (as_ - hs) - spread
+                res = "hit" if adj > 0 else ("push" if adj == 0 else "miss")
             history.append({
                 "game_date": r["game_date"], "matchup": matchup,
                 "market": "spread", "selection": sel,
