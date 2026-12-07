@@ -23,6 +23,9 @@ from training_engine import settle_predictions  # noqa: E402
 ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={}"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
+# ESPN uses different abbreviations than NBA.com for some teams
+ABBR_MAP = {"WSH": "WAS", "NY": "NYK", "GS": "GSW", "SA": "SAS", "NO": "NOP", "UTAH": "UTA"}
+
 
 def update_inprogress_games(db: Database) -> int:
     """Busca partidos In Progress/Pendientes y los marca Final con marcador ESPN."""
@@ -59,6 +62,12 @@ def update_inprogress_games(db: Database) -> int:
                     scores[abbr.upper()] = cd.get("score")
         hs = scores.get(g["home_abbr"].upper())
         as_ = scores.get(g["away_abbr"].upper())
+        # Try ESPN abbreviation variants (reverse map: NBA→ESPN)
+        espn_to_nba = {v: k for k, v in ABBR_MAP.items()}
+        if hs is None:
+            hs = scores.get(espn_to_nba.get(g["home_abbr"].upper(), g["home_abbr"].upper()))
+        if as_ is None:
+            as_ = scores.get(espn_to_nba.get(g["away_abbr"].upper(), g["away_abbr"].upper()))
         if hs is None or as_ is None:
             print(f"  {gid}: sin marcador final en ESPN")
             continue
@@ -157,6 +166,14 @@ def refresh_live_scores(db: Database) -> int:
             continue
         hs = scores.get(game["home_abbr"].upper())
         as_ = scores.get(game["away_abbr"].upper())
+        # Try ESPN abbreviation variants (reverse map: NBA→ESPN)
+        espn_to_nba = {v: k for k, v in ABBR_MAP.items()}
+        if hs is None:
+            espn_abbr = espn_to_nba.get(game["home_abbr"].upper(), game["home_abbr"].upper())
+            hs = scores.get(espn_abbr)
+        if as_ is None:
+            espn_abbr = espn_to_nba.get(game["away_abbr"].upper(), game["away_abbr"].upper())
+            as_ = scores.get(espn_abbr)
         if hs is not None and as_ is not None:
             conn.execute(
                 "UPDATE games SET status=?, home_score=?, away_score=?, updated_at=? WHERE game_id=?",
