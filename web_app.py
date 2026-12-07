@@ -278,7 +278,7 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
             history.append({
                 "game_date": r["game_date"], "matchup": matchup,
                 "market": "spread", "selection": sel,
-                "line": r["spread_line"], "actual": hs - as_, "result": res,
+                "line": spread if home_side else -spread, "actual": hs - as_, "result": res,
             })
         else:
             # ML pick
