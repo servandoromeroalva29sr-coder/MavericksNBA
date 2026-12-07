@@ -254,9 +254,17 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
             hits += res == "hit"
             misses += res == "miss"
 
-        # Pick Lado (Spread o Moneyline)
-        if r["spread_line"] is not None:
-            home_side = (r["prob_home_spread"] or 0) >= (r["prob_away_spread"] or 0)
+        # Pick Lado: elegir mejor de Spread vs Moneyline (igual que el motor)
+        home_sp = r["prob_home_spread"] or 0
+        away_sp = r["prob_away_spread"] or 0
+        home_ml = r["prob_home_ml"] or 0
+        away_ml = r["prob_away_ml"] or 0
+        best_spread = max(home_sp, away_sp)
+        best_ml = max(home_ml, away_ml)
+        
+        if r["spread_line"] is not None and best_spread >= best_ml:
+            # Spread pick
+            home_side = home_sp >= away_sp
             sel = r["home_abbr"] if home_side else r["away_abbr"]
             home_line = float(r["spread_line"]) if home_side else -float(r["spread_line"])
             adj = (hs - as_) + home_line
@@ -271,10 +279,9 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
                 "market": "spread", "selection": sel,
                 "line": r["spread_line"], "actual": hs - as_, "result": res,
             })
-            hits += res == "hit"
-            misses += res == "miss"
         else:
-            home_side = (r["prob_home_ml"] or 0) >= (r["prob_away_ml"] or 0)
+            # ML pick
+            home_side = home_ml >= away_ml
             sel = r["home_abbr"] if home_side else r["away_abbr"]
             if hs == as_:
                 res = "push"
@@ -287,6 +294,8 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
                 "market": "ml", "selection": sel,
                 "line": None, "actual": hs - as_, "result": res,
             })
+        hits += res == "hit"
+        misses += res == "miss"
     total_picks = hits + misses
     return {
         "history": history,
