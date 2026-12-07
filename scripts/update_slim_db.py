@@ -19,6 +19,7 @@ from database import Database  # noqa: E402
 from data_connectors import DataConnector  # noqa: E402
 from config import local_today, now_iso  # noqa: E402
 from training_engine import settle_predictions  # noqa: E402
+from team_canonical import canonicalize_abbr, validate_spread  # noqa: E402
 
 ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={}"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
@@ -187,6 +188,25 @@ def refresh_live_scores(db: Database) -> int:
     return updated
 
 
+def safe_backup(slim_path: Path) -> bool:
+    """Backup seguro: VACUUM INTO + integrity_check."""
+    backup_path = slim_path.with_suffix(".db.bak")
+    try:
+        conn = sqlite3.connect(str(slim_path))
+        conn.execute(f"VACUUM INTO '{backup_path}'")
+        result = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        conn.close()
+        if result == "ok":
+            print(f"  Backup seguro: {backup_path.name} ({backup_path.stat().st_size // 1024} KB)")
+            return True
+        else:
+            print(f"  ERROR: integrity_check={result}")
+            return False
+    except Exception as exc:
+        print(f"  Backup fallo: {exc}")
+        return False
+
+
 def main() -> int:
     slim_path = BASE_DIR / "nba_slim.db"
     if not slim_path.exists():
@@ -256,6 +276,10 @@ def main() -> int:
     if integrity != "ok":
         print(f"ERROR: integrity_check={integrity}")
         return 1
+
+    # 5) Backup seguro WAL
+    print("=== Backup seguro ===")
+    safe_backup(slim_path)
 
     size_mb = os.path.getsize(slim_path) / (1024 * 1024)
     print(f"nba_slim.db OK ({size_mb:.1f} MB)")
