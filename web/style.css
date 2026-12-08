@@ -1856,3 +1856,36 @@ img { max-width: 100%; display: block; }
   color: #f59e0b;
   font-size: 11px;
 }
+
+/* ===== MOBILE: LIVE SCORES & LIVE NOW ===== */
+@media (max-width: 760px) {
+  /* Barra de fechas: evitar recortes en borde derecho */
+  .date-strip { padding: 10px 16px; }
+  .date-scroll { padding-right: 12px; }
+
+  /* Tarjetas de partido: score en vivo legible y centrado */
+  .score-display.live { font-size: 24px; line-height: 1.1; }
+
+  /* LIVE NOW: lista compacta y sin desbordes */
+  .live-item { gap: 8px; padding: 8px; font-size: 11px; }
+  .live-teams { gap: 6px; min-width: 0; }
+  .live-abbr { font-size: 11px; min-width: 22px; white-space: nowrap; }
+  .live-score { font-size: 13px; min-width: 28px; white-space: nowrap; }
+  .live-vs { font-size: 9px; }
+  .live-status { font-size: 9px; padding: 2px 6px; white-space: nowrap; }
+  .live-empty { font-size: 11px; text-align: center; color: var(--text-faint); padding: 16px; }
+}
+
+@media (max-width: 480px) {
+  .game-card { padding: 12px 14px 10px; gap: 12px; }
+  .teams-col { width: auto; }
+  .team-abbr { font-size: 14px; }
+  .team-record { font-size: 11px; }
+  .odd-pill { padding: 8px 6px; gap: 4px; }
+  .odd-pill .label { font-size: 7px; }
+  .odd-pill .value { font-size: 12px; }
+  .odd-pill .odds { font-size: 9px; }
+  .status-badge { font-size: 8px; padding: 2px 7px; }
+  .time { font-size: 12px; }
+  .card-footer button.expand-btn { font-size: 10px; padding: 6px 12px; }
+}
