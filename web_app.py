@@ -2763,8 +2763,11 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     self._send(500, b"Jinja2 no disponible", "text/plain; charset=utf-8")
                     return
                 try:
-                    game_date = parse_qs(parsed.query).get("date", [date.today().isoformat()])[0]
-                    games = get_games_for_date(dashboard.db, game_date)
+                game_date = parse_qs(parsed.query).get("date", [date.today().isoformat()])[0]
+                games = get_games_for_date(dashboard.db, game_date)
+                # Cargar también juegos de mañana para mostrar sus líneas tan pronto estén disponibles
+                tomorrow_date = (date.fromisoformat(game_date) + timedelta(days=1)).isoformat()
+                games_tomorrow = get_games_for_date(dashboard.db, tomorrow_date)
                     # Overlay en vivo (solo lectura) para reflejar marcador/estado reales.
                     overlay = dashboard._live_overlay([game_date])
                     if overlay:
@@ -2808,6 +2811,7 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     ][:3]
                     html = _JINJA_ENV.get_template("index.html").render(
                         games=games,
+                        games_tomorrow=games_tomorrow,
                         live_games=live_games,
                         parley_3=parleys["parley_3"],
                         parley_6=parleys["parley_6"],
@@ -2818,7 +2822,7 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                         learning=learning,
                         line_movement=line_movement,
                         today=game_date,
-                        tomorrow=(date.fromisoformat(game_date) + timedelta(days=1)).isoformat(),
+                        tomorrow=tomorrow_date,
                         yesterday=(date.fromisoformat(game_date) - timedelta(days=1)).isoformat(),
                     )
                     self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")

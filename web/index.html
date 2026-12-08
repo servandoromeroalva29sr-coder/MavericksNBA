@@ -239,6 +239,60 @@
         {% endif %}
       </section>
 
+      <!-- Mañana: partidos con líneas disponibles -->
+      <section class="games-section">
+        <h2 class="section-title">Mañana · {{ tomorrow }}</h2>
+        {% set tm_rows = [] %}
+        {% for gm in games_tomorrow %}
+        {% set has_line = (gm.spread_line is not none) or (gm.total_line is not none) %}
+        {% if has_line %}
+        {% set _ = tm_rows.append(gm) %}
+        {% endif %}
+        {% endfor %}
+        {% if tm_rows %}
+        <div class="games-grid" aria-label="Partidos de mañana">
+          {% for gm in tm_rows %}
+          <article class="game-card" data-game-id="{{ gm.game_id }}" data-status="{{ gm.status }}">
+            <div class="team-side side-away">
+              <div class="team-cell">
+                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ gm.away.abbr|espn_logo }}.png" alt="{{ gm.away.abbr }}" onerror="this.style.display='none'">
+                <div class="team-info">
+                  <div class="t-abbr">{{ gm.away.abbr }}</div>
+                  <div class="t-record">{{ gm.away.record.wins }}-{{ gm.away.record.losses }}</div>
+                </div>
+                <div class="team-score">—</div>
+              </div>
+            </div>
+            <div class="center-cell">
+              <div class="game-state">{{ gm.start_time }}</div>
+            </div>
+            <div class="team-side side-home">
+              <div class="team-cell">
+                <div class="team-score">—</div>
+                <div class="team-cell">
+                  <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ gm.home.abbr|espn_logo }}.png" alt="{{ gm.home.abbr }}" onerror="this.style.display='none'">
+                  <div class="team-info">
+                    <div class="t-abbr">{{ gm.home.abbr }}</div>
+                    <div class="t-record">{{ gm.home.record.wins }}-{{ gm.home.record.losses }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="card-footer" style="justify-content:center;">
+              <div class="market-pills" style="width:100%;justify-content:center;">
+                <div class="market-pill"><span class="mp-label">SPREAD</span><span class="mp-value">{% if gm.spread_line_num is not none %}{{ gm.away.abbr }} {{ (-gm.spread_line_num)|format_spread }}{% else %}—{% endif %}</span></div>
+                <div class="market-pill"><span class="mp-label">TOTAL</span><span class="mp-value">{{ gm.total_pick.side|upper }} {{ gm.total_line|nd }}</span></div>
+                <div class="market-pill"><span class="mp-label">MONEY</span><span class="mp-value">{{ gm.best_side.team }}</span></div>
+              </div>
+            </div>
+          </article>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">Sin líneas disponibles para mañana todavía</div>
+        {% endif %}
+      </section>
+
       <section id="standings-view" class="view-section" hidden>
         <h2 class="section-title">Standings</h2>
         {% set has_conf = standings_full|selectattr('conf')|list|length > 0 %}
