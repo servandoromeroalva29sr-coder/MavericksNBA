@@ -129,15 +129,15 @@
 
             <!-- Centro: estado/reloj + microtabla por cuartos -->
             <div class="center-cell">
-              <div class="game-state">
-                {% if game.status|lower == 'final' %}
-                  FINAL
-                {% elif game.status|lower in ('live','in_progress','in progress','progress') %}
-                  <span class="live-dot"></span>{{ game.period or '' }}º {{ game.clock or '' }}
-                {% else %}
-                  {{ game.start_time|time_only }}
-                {% endif %}
-              </div>
+                <div class="game-state">
+                  {% if game.status|lower == 'final' %}
+                    FINAL
+                  {% elif game.status|lower in ('live','in_progress','in progress','progress') %}
+                    <span class="live-dot"></span>{{ game.period or '' }}º <span class="game-clock">{{ game.clock or '' }}</span>
+                  {% else %}
+                    {{ game.start_time|time_only }}
+                  {% endif %}
+                </div>
               {% if game.status|lower == 'final' and game.quarters and (game.quarters.away or game.quarters.home) %}
               <table class="quarters-table">
                 <thead><tr><th class="q-label"></th><th>1</th><th>2</th><th>3</th><th>4</th><th class="q-total">T</th></tr></thead>
