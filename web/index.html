@@ -104,94 +104,76 @@
         <h2 class="section-title">Today's Games</h2>
         <div class="games-grid" aria-label="Partidos NBA">
           {% for game in games %}
+          {% set away_l5w = (game.away.recent|selectattr('won')|list|length) if game.away.recent else 0 %}
+          {% set away_l5l = ((game.away.recent|length) - away_l5w) if game.away.recent else 0 %}
+          {% set home_l5w = (game.home.recent|selectattr('won')|list|length) if game.home.recent else 0 %}
+          {% set home_l5l = ((game.home.recent|length) - home_l5w) if game.home.recent else 0 %}
           <article class="game-card" data-game-id="{{ game.game_id }}" data-status="{{ game.status }}">
-            <!-- Columna Izquierda: Equipos uno debajo del otro -->
-            <div class="teams-col">
-              <div class="team-row">
+            <!-- Equipo visitante (izquierda) + su marcador -->
+            <div class="team-side side-away">
+              <div class="team-cell">
                 <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|espn_logo }}.png" alt="{{ game.away.abbr }}" onerror="this.style.display='none'">
-                <span class="team-abbr">{{ game.away.abbr }}
-                  {% if game.injury_count and game.away.abbr in game.injuries|map(attribute='team_abbr')|list %}
-                  <span class="injury-badge">🏥 {{ game.injuries|selectattr('team_abbr', 'equalto', game.away.abbr)|selectattr('status', 'in', ['out','doubtful','injured reserve','suspended'])|list|length }}</span>
+                <div class="team-info">
+                  <div class="t-abbr">{{ game.away.abbr }}</div>
+                  <div class="t-record">{{ game.away.record.wins }}-{{ game.away.record.losses }}{% if game.away.recent and game.away.recent|length == 5 %} · L5 {{ away_l5w }}-{{ away_l5l }}{% endif %}</div>
+                </div>
+                <div class="team-score">
+                  {% if game.status|lower in ('live','in_progress','in progress','progress','final') %}
+                    {{ game.away_score if game.away_score is not none else '—' }}
+                  {% else %}
+                    —
                   {% endif %}
-                </span>
-                <span class="team-record">{{ game.away.record.wins }}-{{ game.away.record.losses }}</span>
-                {% if game.away_b2b %}
-                <span class="b2b-badge">B2B</span>
-                {% endif %}
+                </div>
               </div>
-              <div class="team-row">
-                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" alt="{{ game.home.abbr }}" onerror="this.style.display='none'">
-                <span class="team-abbr">{{ game.home.abbr }}
-                  {% if game.injury_count and game.home.abbr in game.injuries|map(attribute='team_abbr')|list %}
-                  <span class="injury-badge">🏥 {{ game.injuries|selectattr('team_abbr', 'equalto', game.home.abbr)|selectattr('status', 'in', ['out','doubtful','injured reserve','suspended'])|list|length }}</span>
-                  {% endif %}
-                </span>
-                <span class="team-record">{{ game.home.record.wins }}-{{ game.home.record.losses }}</span>
-                {% if game.home_b2b %}
-                <span class="b2b-badge">B2B</span>
-                {% endif %}
-              </div>
-              <div class="sc-arena">{% if game.arena %}{{ game.arena }}{% if game.city %}, {{ game.city }}{% endif %}{% elif game.city %}{{ game.city }}{% endif %}</div>
             </div>
 
-            <!-- Centro: 3 estados -->
-            {% if game.status|lower == 'final' %}
-            <div class="box-score">
-              <table class="sc-quarters">
-                <thead>
-                  <tr><th>1</th><th>2</th><th>3</th><th>4</th><th class="q-total">T</th></tr>
-                </thead>
+            <!-- Centro: estado/reloj + microtabla por cuartos -->
+            <div class="center-cell">
+              <div class="game-state">
+                {% if game.status|lower == 'final' %}
+                  FINAL
+                {% elif game.status|lower in ('live','in_progress','in progress','progress') %}
+                  <span class="live-dot"></span>{{ game.period or '' }}º {{ game.clock or '' }}
+                {% else %}
+                  {{ game.start_time|time_only }}
+                {% endif %}
+              </div>
+              {% if game.status|lower == 'final' and game.quarters and (game.quarters.away or game.quarters.home) %}
+              <table class="quarters-table">
+                <thead><tr><th class="q-label"></th><th>1</th><th>2</th><th>3</th><th>4</th><th class="q-total">T</th></tr></thead>
                 <tbody>
-                  <tr class="away">
-                    {% for q in (game.quarters.away if game.quarters and game.quarters.away else []) %}<td>{{ q }}</td>{% endfor %}
-                    <td class="q-total">{{ game.away_score }}</td>
-                  </tr>
-                  <tr class="home {% if game.winner == 'home' %}winner{% endif %}">
-                    {% for q in (game.quarters.home if game.quarters and game.quarters.home else []) %}<td>{{ q }}</td>{% endfor %}
-                    <td class="q-total">{{ game.home_score }}{% if game.winner == 'home' %}<span class="win-dot"></span>{% endif %}</td>
-                  </tr>
+                  <tr class="away-row"><td class="q-label">{{ game.away.abbr }}</td>
+                    {% for q in (game.quarters.away if game.quarters.away else []) %}<td>{{ q }}</td>{% endfor %}
+                    <td class="q-total">{{ game.away_score }}</td></tr>
+                  <tr class="home-row {% if game.winner == 'home' %}winner{% endif %}"><td class="q-label">{{ game.home.abbr }}</td>
+                    {% for q in (game.quarters.home if game.quarters.home else []) %}<td>{{ q }}</td>{% endfor %}
+                    <td class="q-total">{{ game.home_score }}{% if game.winner == 'home' %}<span class="win-dot"></span>{% endif %}</td></tr>
                 </tbody>
               </table>
-            </div>
-            {% elif game.status|lower in ('live', 'in_progress', 'in progress', 'progress') %}
-            <div class="score-display live">
-              <span>{{ game.away_score if game.away_score is not none else '—' }} - {{ game.home_score if game.home_score is not none else '—' }}</span>
-            </div>
-            {% else %}
-            <div class="odds-col">
-              <div class="odd-pill">
-                <span class="label">SPREAD</span>
-                <span class="value">{% if game.spread_line_num is not none %}{{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread }}{% else %}—{% endif %}</span>
-                <span class="odds">{{ game.spread_odds }}</span>
-              </div>
-              <div class="odd-pill">
-                <span class="label">TOTAL</span>
-                <span class="value">{{ game.total_pick.side|upper }} {{ game.total_line|nd }}</span>
-                <span class="odds">{{ game.total_odds }}</span>
-              </div>
-              <div class="odd-pill">
-                <span class="label">MONEY</span>
-                <span class="value">{{ game.best_side.team }}</span>
-                <span class="odds">{{ game.best_side.odds }}</span>
-              </div>
-            </div>
-            {% endif %}
-
-            <!-- Columna Derecha: Estado -->
-            <div class="status-col">
-              {% if game.status|lower == 'final' %}
-              <span class="status-badge final">FINAL</span>
-              <span class="time">{{ game.game_date }}</span>
-              {% elif game.status|lower in ('live', 'in_progress', 'in progress', 'progress') %}
-              <span class="status-badge live"><span class="live-dot"></span>LIVE</span>
-              <span class="time">{{ game.period or '' }} {{ game.clock or '' }}</span>
-              {% else %}
-              <span class="status-badge scheduled">UPCOMING</span>
-              <span class="time">{{ game.start_time|time_only }}</span>
               {% endif %}
             </div>
 
-            <!-- Footer para el botón de picks -->
+            <!-- Equipo local (derecha) + su marcador -->
+            <div class="team-side side-home">
+              <div class="team-cell">
+                <div class="team-score">
+                  {% if game.status|lower in ('live','in_progress','in progress','progress','final') %}
+                    {{ game.home_score if game.home_score is not none else '—' }}
+                  {% else %}
+                    —
+                  {% endif %}
+                </div>
+                <div class="team-cell">
+                  <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" alt="{{ game.home.abbr }}" onerror="this.style.display='none'">
+                  <div class="team-info">
+                    <div class="t-abbr">{{ game.home.abbr }}</div>
+                    <div class="t-record">{{ game.home.record.wins }}-{{ game.home.record.losses }}{% if game.home.recent and game.home.recent|length == 5 %} · L5 {{ home_l5w }}-{{ home_l5l }}{% endif %}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Footer: 2 Picks -->
             <div class="card-footer">
               <button class="expand-btn" type="button"
                       data-target="picks-{{ game.game_id }}"
