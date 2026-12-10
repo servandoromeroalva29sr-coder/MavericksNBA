@@ -7,24 +7,26 @@
 /* Variables de diseño */
 :root {
   --bg-color: #0A0A0A;
-  --card-bg: #141414;
+  --card-bg: #111111;
+  --card-bg-hover: #141414;
   --accent-green: #00FF88;
-  --accent-green-dim: rgba(0, 255, 136, 0.10);
+  --accent-green-dim: rgba(0, 255, 136, 0.08);
   --accent-green-strong: #00E676;
-  --text-main: #FFFFFF;
-  --text-muted: #8B9BB0;
+  --text-main: #F5F5F5;
+  --text-muted: #94A3B8;
   --text-faint: #5B6676;
-  --card-border: rgba(255, 255, 255, 0.08);
+  --card-border: rgba(255, 255, 255, 0.06);
+  --card-border-hover: rgba(0, 255, 136, 0.20);
   --red: #EF4444;
   --red-dim: rgba(239, 68, 68, 0.10);
-  --r-sm: 8px;
-  --r: 12px;
-  --r-lg: 16px;
-  --t: 160ms ease;
+  --r-sm: 6px;
+  --r: 10px;
+  --r-lg: 14px;
+  --t: 150ms ease;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
   --sidebar-width: 240px;
-  --sidebar-header-h: 70px;
-  --top-nav-h: 70px;
+  --sidebar-header-h: 64px;
+  --top-nav-h: 56px;
 }
 
 * { box-sizing: border-box; }
@@ -46,15 +48,15 @@ img { max-width: 100%; display: block; }
 .empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
 
 /* ============================================================
-   DASHBOARD SHELL — 3 columnas
+   DASHBOARD SHELL — 2 columnas (izquierda: nav/filtros | centro: jornada)
    ============================================================ */
 .dashboard {
   display: grid;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) 300px;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   grid-template-rows: var(--top-nav-h) 1fr;
   grid-template-areas:
-    "sidebar top-nav top-nav"
-    "sidebar main right";
+    "sidebar top-nav"
+    "sidebar main";
   min-height: 100vh;
   height: 100vh;
   width: 100%;
@@ -79,16 +81,6 @@ img { max-width: 100%; display: block; }
   height: 100vh;
   overflow: hidden;
   min-width: 0;
-}
-
-.sidebar-right {
-  grid-area: right;
-  background: var(--card-bg);
-  border-left: 1px solid var(--card-border);
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  overflow-y: auto;
 }
 
 /* ============================================================
@@ -212,7 +204,7 @@ img { max-width: 100%; display: block; }
 }
 
 /* ============================================================
-   CONTENIDO PRINCIPAL
+   TOP NAV COMPACTO
    ============================================================ */
 .top-nav {
   grid-area: top-nav;
@@ -221,157 +213,205 @@ img { max-width: 100%; display: block; }
   border-bottom: 1px solid var(--card-border);
   display: flex;
   align-items: center;
-  padding: 0 24px;
   justify-content: space-between;
+  padding: 0 16px;
 }
 
-.top-nav-left {
+.top-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 9px;
 }
 
-.page-title {
-  font-size: 18px;
-  font-weight: 800;
-  color: var(--text-main);
-  margin: 0;
-  letter-spacing: .2px;
-}
-
-.page-subtitle {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin: 2px 0 0 0;
-}
-
-.top-nav-center {
-  margin-left: 32px;
-}
-
-.sub-tabs {
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--accent-green);
   display: flex;
-  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  color: #050505;
+  font-weight: 800;
+  font-size: 15px;
 }
 
-.sub-tab {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 8px 16px;
-  border-radius: var(--r-sm);
-  color: var(--text-muted);
-  border: 1px solid transparent;
-  background: transparent;
-  text-transform: uppercase;
-  letter-spacing: .3px;
-  cursor: pointer;
-  transition: all var(--t);
-}
-
-.sub-tab:hover {
+.brand-name {
+  font-weight: 800;
+  font-size: 17px;
+  letter-spacing: -.5px;
   color: var(--text-main);
-  background: rgba(255, 255, 255, 0.03);
 }
 
-.sub-tab.active {
-  color: var(--accent-green);
-  background: var(--accent-green-dim);
-  border-color: rgba(0, 255, 136, 0.25);
+.search-wrap {
+  position: relative;
+  flex: 1;
+  max-width: 300px;
+  margin: 0 18px;
 }
 
-.top-nav-right {
+.search-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 32px;
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
+  background: #0d0d0d;
+  color: var(--text-main);
+  font-size: 13px;
+  outline: none;
+}
+
+.search-input::placeholder { color: var(--text-faint); }
+
+.search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.top-controls {
   display: flex;
   gap: 8px;
 }
 
 .icon-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--r-sm);
-  display: grid;
-  place-items: center;
-  color: var(--text-muted);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   border: 1px solid var(--card-border);
-  background: var(--card-bg);
-  transition: all var(--t);
+  background: #0d0d0d;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
 }
 
 .icon-btn:hover {
-  color: var(--text-main);
-  background: var(--card-bg-2, #1A1A1A);
-  border-color: var(--card-border);
+  border-color: var(--accent-green);
+  color: var(--accent-green);
 }
 
 /* ============================================================
-   DATE STRIP
+   BARRA DE FECHA ESTILO FOTMOB
    ============================================================ */
-.date-strip {
-  padding: 12px 24px;
+.date-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 20px;
   background: var(--bg-color);
   border-bottom: 1px solid var(--card-border);
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
-.date-scroll {
+.date-controls {
   display: flex;
+  align-items: center;
   gap: 10px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 8px;
 }
 
-.date-pill {
-  flex: 0 0 auto;
-  font-size: 13px;
-  font-weight: 800;
-  padding: 10px 16px;
-  border-radius: 20px;
-  color: var(--text-muted);
+.date-nav {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
   border: 1px solid var(--card-border);
-  background: var(--card-bg);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: all var(--t);
-  letter-spacing: .3px;
-  text-transform: uppercase;
-}
-
-.date-pill:hover {
+  background: #0d0d0d;
   color: var(--text-main);
-  border-color: rgba(255, 255, 255, 0.14);
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
 }
 
-.date-pill.is-active {
+.date-nav:hover {
+  border-color: var(--accent-green);
   color: var(--accent-green);
-  background: var(--accent-green-dim);
-  border-color: rgba(0, 255, 136, 0.35);
-  box-shadow: 0 0 0 2px rgba(0, 255, 136, 0.15);
+  background: var(--card-bg);
 }
 
-/* ============================================================
-   SECCIÓN DE JUEGOS
-   ============================================================ */
+.date-center {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.date-label {
+  font-weight: 800;
+  font-size: 16px;
+  color: var(--text-main);
+  letter-spacing: .2px;
+  cursor: pointer;
+}
+
+.date-label:hover {
+  color: var(--accent-green);
+}
+
+#date-picker {
+  display: none;
+}
+
+.chip-group {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: #0d0d0d;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all var(--t);
+}
+
+.chip:hover {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.chip.active {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.08);
+}
+
 .games-section {
   flex: 1;
-  padding: 16px 24px 24px;
+  padding: 12px 20px 16px;
   overflow-y: auto;
 }
 
 .section-title {
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 800;
   color: var(--text-main);
-  margin: 0 0 16px 0;
+  margin: 0 0 10px 0;
   letter-spacing: .2px;
 }
 
 .games-grid {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 8px;
   width: 100%;
 }
 
-/* Tarjeta de partido - Horizontal compacta: visitante | centro | local */
+/* Tarjeta de partido - Minimalista, horizontal: visitante | centro | local */
 .game-card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -382,13 +422,13 @@ img { max-width: 100%; display: block; }
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 16px;
-  padding: 12px 16px 10px;
+  gap: 10px;
+  padding: 10px 14px 8px;
 }
 
 .game-card:hover {
-  border-color: rgba(16, 185, 129, 0.35);
-  background: #101214;
+  border-color: var(--card-border-hover);
+  background: var(--card-bg-hover);
 }
 
 /* Lados: equipo + su marcador pegado */
@@ -396,7 +436,7 @@ img { max-width: 100%; display: block; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -406,7 +446,7 @@ img { max-width: 100%; display: block; }
 .team-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -415,41 +455,41 @@ img { max-width: 100%; display: block; }
 .team-info { min-width: 0; display: flex; flex-direction: column; }
 
 .t-abbr {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--text-main);
-  letter-spacing: .4px;
+  letter-spacing: .3px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   line-height: 1;
 }
 
 .t-record {
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   line-height: 1;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .team-logo {
-  width: 34px !important;
-  height: 34px !important;
+  width: 28px !important;
+  height: 28px !important;
   object-fit: contain !important;
   flex-shrink: 0;
-  border-radius: 5px;
-  background: #101214;
+  border-radius: 4px;
+  background: #0f1113;
   border: 1px solid var(--card-border);
 }
 
 .team-score {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 900;
   color: var(--text-main);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  min-width: 26px;
+  min-width: 24px;
   text-align: center;
 }
 
@@ -458,55 +498,55 @@ img { max-width: 100%; display: block; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   text-align: center;
 }
 
 .game-state {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: .3px;
   text-transform: uppercase;
 }
 
 .game-state.final { color: var(--text-muted); }
-.game-state.live { color: var(--accent-green); display: flex; align-items: center; gap: 6px; }
+.game-state.live { color: var(--accent-green); display: flex; align-items: center; gap: 5px; }
 .game-clock { color: var(--accent-green-strong); font-weight: 800; }
 
 .win-dot {
   display: inline-block;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--accent-green);
-  margin-left: 6px;
+  margin-left: 5px;
 }
 
 .quarters-table {
   width: 100%;
-  max-width: 210px;
+  max-width: 190px;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
-  font-size: 10px;
-  margin: 3px 0 0;
+  font-size: 9px;
+  margin: 2px 0 0;
 }
 
 .quarters-table th {
   font-weight: 800;
   color: var(--text-faint);
   text-transform: uppercase;
-  padding: 2px 4px;
+  padding: 1px 3px;
   border-bottom: 1px solid var(--card-border);
   text-align: center;
 }
 
-.quarters-table th.q-label { text-align: left; width: 30px; }
+.quarters-table th.q-label { text-align: left; width: 26px; }
 .quarters-table th.q-total { text-align: right; }
 
 .quarters-table td {
-  padding: 2px 4px;
-  border-bottom: 1px solid rgba(255,255,255,0.04);
+  padding: 1px 3px;
+  border-bottom: 1px solid rgba(255,255,255,0.03);
   text-align: center;
 }
 
@@ -524,44 +564,106 @@ img { max-width: 100%; display: block; }
   margin-left: 6px;
 }
 
-/* Footer: botón 2 Picks */
+/* Footer: métricas clave y botón 2 Picks */
 .card-footer {
   grid-column: 1 / -1;
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 12px;
+  border-top: 1px solid rgba(255,255,255,0.03);
+  background: rgba(0,0,0,0.15);
 }
 
-.status-badge {
-  display: inline-flex;
+.metrics-row {
+  display: flex;
+  gap: 6px;
   align-items: center;
-  gap: 5px;
+}
+
+.market-badge {
   font-size: 9px;
-  font-weight: 800;
-  padding: 3px 9px;
-  border-radius: 10px;
-  letter-spacing: .3px;
-  text-transform: uppercase;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #0d0d0d;
+  border: 1px solid var(--card-border);
+  color: var(--text-faint);
   white-space: nowrap;
 }
 
-.status-badge.final {
-  background: var(--accent-green-dim);
+.market-badge.ev-positive {
   color: var(--accent-green);
-  border: 1px solid rgba(0, 255, 136, 0.3);
+  border-color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.08);
 }
 
-.status-badge.scheduled,
-.status-badge.upcoming {
-  background: #161a26;
-  color: var(--text-muted);
+.market-line {
+  font-size: 9px;
+  font-weight: 800;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  min-width: 22px;
+  text-align: center;
+}
+
+.ev-badge {
+  font-size: 8.5px;
+  font-weight: 800;
+  color: var(--text-faint);
+  background: rgba(255,255,255,0.03);
   border: 1px solid var(--card-border);
+  border-radius: 5px;
+  padding: 1px 5px;
+  white-space: nowrap;
 }
 
-.status-badge.live,
-.status-badge.progress {
-  background: var(--red-dim);
+.ev-badge.positive {
+  color: var(--accent-green);
+  border-color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.08);
+}
+
+.ev-badge.negative {
   color: var(--red);
-  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-color: rgba(239, 68, 68, 0.3);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* Odds row en cada tarjeta de partido: ML, SPREAD, TOTAL */
+.odds-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.odds-badge {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #0d0d0d;
+  border: 1px solid var(--card-border);
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.odds-badge .odds-label {
+  font-size: 7.5px;
+  font-weight: 800;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: .2px;
+}
+
+.odds-badge .odds-val {
+  font-size: 9px;
+  color: var(--accent-green);
+  font-variant-numeric: tabular-nums;
+  margin-left: 3px;
 }
 
 .live-dot {
@@ -672,17 +774,6 @@ img { max-width: 100%; display: block; }
   color: var(--text-faint);
 }
 
-/* ============================================================
-   SIDEBAR DERECHO
-   ============================================================ */
-.sidebar-right .sidebar-panel {
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
-  border-radius: var(--r);
-  margin: 16px;
-  margin-bottom: 16px;
-  overflow: hidden;
-}
 
 .panel-header {
   display: flex;
@@ -863,14 +954,8 @@ img { max-width: 100%; display: block; }
     grid-template-columns: var(--sidebar-width) 1fr;
     grid-template-rows: var(--top-nav-h) 1fr auto;
     grid-template-areas:
-      "top-nav top-nav"
       "sidebar main"
-      "right right";
-  }
-  .sidebar-right {
-    grid-area: right;
-    border-left: none;
-    border-top: 1px solid var(--card-border);
+      "main main";
   }
 }
 
@@ -882,7 +967,7 @@ img { max-width: 100%; display: block; }
       "top-nav"
       "sidebar"
       "main"
-      "right";
+      "main";
   }
   .sidebar-left {
     border-right: none;
@@ -1069,7 +1154,6 @@ img { max-width: 100%; display: block; }
   .sidebar-left{display:none}
   body.menu-open .sidebar-left{display:flex;position:fixed;top:0;left:0;bottom:0;z-index:65;transform:translateX(0);width:260px;box-shadow:var(--shadow)}
   .main-content{padding-top:56px;min-width:0}
-  .sidebar-right{border-left:none;border-top:1px solid var(--card-border);height:auto}
   .games-grid{grid-template-columns:1fr;gap:12px}
   .game-card{grid-template-columns:1fr;gap:10px}
   .card-footer{grid-column:1}
@@ -1083,9 +1167,6 @@ img { max-width: 100%; display: block; }
   .data-table{min-width:480px}
   .standings-cols{grid-template-columns:1fr}
   .top-nav{padding:0 12px}
-  .page-title{font-size:16px}
-  .page-subtitle{font-size:11px}
-}
 
 /* ===== FIX definitivo orden móvil (<768px) ===== */
 @media (max-width:768px){
@@ -1093,7 +1174,6 @@ img { max-width: 100%; display: block; }
   .sidebar-left{display:none !important}
   body.menu-open .sidebar-left{display:flex !important;position:fixed;top:0;left:0;bottom:0;z-index:65;width:260px;transform:translateX(0)}
   .main-content{order:1 !important;width:100% !important;display:flex !important;flex-direction:column}
-  .sidebar-right{order:2 !important;width:100% !important;margin-top:20px !important;border-left:none !important;border-top:1px solid var(--card-border)}
   .games-grid{grid-template-columns:1fr !important}
   .game-card{display:flex !important;flex-direction:column !important;text-align:center;align-items:center}
   .card-footer{justify-content:center !important}
@@ -1460,11 +1540,6 @@ img { max-width: 100%; display: block; }
   padding: 16px;
 }
 
-/* Ensure sidebar-right can scroll when content overflows */
-.sidebar-right {
-  overflow-y: auto;
-}
-
 /* ===== H2H FULL VIEW ===== */
 .h2h-view-container {
   display: flex;
@@ -1809,8 +1884,7 @@ img { max-width: 100%; display: block; }
   --red-dim: rgba(220, 38, 38, 0.10);
 }
 [data-theme="light"] .top-nav,
-[data-theme="light"] .sidebar,
-[data-theme="light"] .sidebar-right {
+[data-theme="light"] .sidebar {
   background: var(--card-bg);
   border-color: var(--card-border);
 }
@@ -1911,4 +1985,342 @@ img { max-width: 100%; display: block; }
   .status-badge { font-size: 8px; padding: 2px 7px; }
   .time { font-size: 12px; }
   .card-footer button.expand-btn { font-size: 10px; padding: 6px 12px; }
+}
+
+/* ============================================================
+   HEADER COMPACTO + BARRA DE FECHA + CHIPS
+   ============================================================ */
+.top-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 56px;
+  padding: 0 16px;
+  background: var(--bg-color);
+  border-bottom: 1px solid var(--card-border);
+  z-index: 40;
+}
+
+.top-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--accent-green);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #050505;
+  font-weight: 800;
+  font-size: 16px;
+}
+
+.brand-name {
+  font-weight: 800;
+  font-size: 17px;
+  letter-spacing: -0.5px;
+  color: var(--text-main);
+}
+
+.search-wrap {
+  position: relative;
+  flex: 1;
+  max-width: 320px;
+  margin: 0 24px;
+}
+
+.search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 34px;
+  border-radius: 17px;
+  border: 1px solid var(--card-border);
+  background: #0d0d0d;
+  color: var(--text-main);
+  font-size: 13px;
+  outline: none;
+}
+
+.search-input::placeholder { color: var(--text-faint); }
+
+.search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.top-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--card-border);
+  background: #0d0d0d;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+}
+
+.icon-btn:hover {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+/* ===== Barra de fecha + chips de filtro ===== */
+.date-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  background: var(--bg-color);
+  border-bottom: 1px solid var(--card-border);
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.date-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip-group {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
+  border: 1px solid var(--card-border);
+  background: #0d0d0d;
+  color: var(--text-faint);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chip:hover {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.chip.active {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.08);
+}
+
+/* ===== Estilo mejorado tarjetas de juego ===== */
+.game-card {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r);
+  overflow: hidden;
+  transition: border-color var(--t), background var(--t);
+}
+
+.game-card:hover {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: #0f1113;
+}
+
+.team-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.team-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.team.winner .t-abbr { color: var(--accent-green); }
+
+.team-info { min-width: 0; display: flex; flex-direction: column; }
+
+.t-abbr {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: .4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.t-record {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1;
+  margin-top: 2px;
+}
+
+.team-logo {
+  width: 34px !important;
+  height: 34px !important;
+  object-fit: contain !important;
+  flex-shrink: 0;
+  border-radius: 5px;
+  background: #0f1113;
+  border: 1px solid var(--card-border);
+}
+
+.vs {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-faint);
+  padding: 0 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.center-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  text-align: center;
+}
+
+.live-score {
+  font-size: 22px;
+  font-weight: 900;
+  color: var(--accent-green);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.game-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--text-main);
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+.game-state {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .3px;
+  text-transform: uppercase;
+}
+
+.game-state.final { color: var(--text-muted); }
+.game-state.live { color: var(--accent-green); display: flex; align-items: center; gap: 6px; }
+
+.win-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-green);
+  margin-left: 6px;
+}
+
+.quarters-table {
+  width: 100%;
+  max-width: 210px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  margin: 3px 0 0;
+}
+
+.quarters-table th {
+  font-weight: 800;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--card-border);
+  text-align: center;
+}
+
+.quarters-table th.q-label { text-align: left; width: 30px; }
+.quarters-table th.q-total { text-align: right; }
+
+.quarters-table td {
+  padding: 2px 4px;
+  border-bottom: 1px solid rgba(255,255,255,0.04);
+  text-align: center;
+}
+
+.quarters-table td.q-label { text-align: left; font-weight: 700; color: var(--text-main); }
+.quarters-table td.q-total { text-align: right; font-weight: 800; color: var(--text-main); }
+
+.quarters-table tr.winner td.q-total { color: var(--accent-green); }
+
+/* ===== Métricas y footer de tarjeta ===== */
+.card-footer {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid rgba(255,255,255,0.03);
+  background: rgba(0,0,0,0.2);
+}
+
+.metrics-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.metric-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #0d0d0d;
+  border: 1px solid var(--card-border);
+  color: var(--text-faint);
+}
+
+.metric-badge.ev-positive {
+  color: var(--accent-green);
+  border-color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.08);
+}
+
+/* ===== Mobile adjustments ===== */
+@media (max-width: 768px) {
+  .date-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .chip-group {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .top-nav {
+    padding: 0 12px;
+  }
+  .search-wrap { max-width: 200px; }
 }

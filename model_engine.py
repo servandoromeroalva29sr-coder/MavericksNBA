@@ -37,6 +37,16 @@ try:
 except Exception:  # pragma: no cover
     _scipy_norm = None
 
+try:
+    from scipy.stats import multivariate_normal as _mvn  # type: ignore
+except Exception:  # pragma: no cover
+    _mvn = None
+
+try:
+    from scipy.stats.qmc import Sobol as _sobol  # type: ignore
+except Exception:  # pragma: no cover
+    _sobol = None
+
 
 # ============================================================================
 # Utilidades matematicas
@@ -166,7 +176,7 @@ def fit_isotonic_calibration(probs: List[float], outcomes: List[int]) -> List[Tu
 
 # Nº mínimo de puntos del mapa isotónico para aplicarlo. Con historiales cortos
 # el mapa tiene pocos bins y sobreajusta; en ese caso se usa solo Platt (paramétrico).
-MIN_ISO_MAP_POINTS = 8
+MIN_ISO_MAP_POINTS = 500
 
 
 def apply_calibration(p_raw: float, platt_a: float, platt_b: float, 
@@ -300,6 +310,12 @@ MIN_PROB_FOR_EV = 0.12  # 12% mínimo (~+750 en cuota americana)
 # ============================================================================
 # Factor de tiros libres para cálculo de posesiones (NBA moderno ~0.42)
 FT_FACTOR = 0.42
+
+# Constantes de prórroga (OT) - ajuste condicional por margen cercano
+OT_RATE_BASE = 0.045          # Tasa base de prórroga en NBA (~4.5%)
+OT_RATE_SENSITIVITY = 0.03    # Sensibilidad de la tasa OT al margen cercano
+OT_PTS_MEAN = 22.5            # Puntos esperados extra en OT promedio
+OT_PTS_SD = 6.0               # Desviación de puntos extra en OT
 
 # Pesos empíricos modernos de Four Factors (Jacobs 2022):
 # eFG% 46%, TOV% 35%, ORB% 12%, FTr 7%
@@ -827,10 +843,10 @@ def kelly_fraction(prob_win: float, decimal_odds: Optional[float],
     k = (prob_win * b - p_lose) / b
     k = clamp(k, 0.0, 1.0)
     
-    # Kelly fraccionado: usar 0.25x-0.50x del Kelly completo
-    # Esto reduce el riesgo y la volatilidad
-    fractional_kelly = k * 0.35  # 35% del Kelly completo (dentro del rango 0.25-0.50)
-    return clamp(fractional_kelly, 0.0, 0.25)  # Cap máximo 25% de banca
+    # Kelly fraccionado: usar 0.25x del Kelly completo (Quarter-Kelly)
+    # para reducir riesgo y volatilidad
+    fractional_kelly = k * 0.25  # 25% del Kelly completo
+    return clamp(fractional_kelly, 0.0, 0.03)  # Cap máximo 3% de banca
 
 
 def prob_to_american(p: float) -> float:
@@ -1740,13 +1756,24 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     combined_uncertainty = math.hypot(
         home_injury_uncertainty, away_injury_uncertainty
     )
+    # --- Ajuste esperado de prórroga (OT) ---
+    # P(OT | exp_margin) es máxima cuando el margen está cerca de 0 (partido parejo)
+    # y decrece a medida que el margen proyectado se aleja de 0.
+    abs_margin = abs(float(home_pts - away_pts))
+    p_ot = OT_RATE_BASE * math.exp(-OT_RATE_SENSITIVITY * abs_margin)
+    ot_expected_pts = p_ot * OT_PTS_MEAN
+    # OT suma puntos a ambos equipos, por lo que afecta al total pero no al margen
+    exp_total_with_ot = float(home_pts + away_pts) + ot_expected_pts
     return {
         "home_poss": round(poss, 2),
         "away_poss": round(poss, 2),
         "home_pts": round(home_pts, 2),
         "away_pts": round(away_pts, 2),
         "exp_margin": round(home_pts - away_pts, 2),
-        "exp_total": round(home_pts + away_pts, 2),
+        "exp_total": round(exp_total_with_ot, 2),
+        "exp_total_regulation": round(home_pts + away_pts, 2),
+        "p_ot": round(p_ot, 4),
+        "ot_expected_pts": round(ot_expected_pts, 2),
         "home_ortg_adj": round(h_off, 2),
         "away_ortg_adj": round(a_off, 2),
         "home_drtg_adj": round(h_def, 2),
@@ -2101,7 +2128,18 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
         float(w.get("total_sd", 25.0)) + float(proj.get("total_sd_extra") or 0),
         1.0,
     )
-    tt_sd = max(float(w.get("team_total_sd", 13.2)), 1.0)
+    # --- Heterocedasticidad suave en SD_total según ritmo/línea ---
+    # Partidos con ritmo proyectado más alto tienden a tener mayor varianza en el total.
+    # Escalado leve (±10% máximo) basado en el ritmo proyectado vs media de liga.
+    lg_pace_here = float((proj.get("league") or LEAGUE_DEFAULTS).get("pace") or LEAGUE_DEFAULTS["pace"])
+    poss_here = float(proj.get("possessions") or lg_pace_here)
+    pace_ratio = poss_here / max(lg_pace_here, 1.0)
+    pace_scale = 1.0 + 0.10 * (pace_ratio - 1.0)  # ±10% por desviación de ritmo
+    pace_scale = clamp(pace_scale, 0.90, 1.10)
+    total_sd = max(total_sd * pace_scale, 1.0)
+    # Coherencia Team Totals: sigma_team = sqrt((SD_total^2 + SD_margin^2) / 4)
+    sigma_team = math.sqrt((total_sd ** 2 + margin_sd ** 2) / 4.0)
+    tt_sd = max(sigma_team, 1.0)
     home_tt_sd = tt_sd + float(proj.get("home_tt_sd_extra") or 0)
     away_tt_sd = tt_sd + float(proj.get("away_tt_sd_extra") or 0)
     sug = suggest_lines(proj)
@@ -2546,28 +2584,246 @@ def _correlation_matrix(legs: Sequence[Dict[str, Any]]) -> List[List[float]]:
 
 def _joint_probability(legs: Sequence[Dict[str, Any]], corr: List[List[float]],
                        n_sims: int = 200_000) -> float:
+    """
+    Probabilidad conjunta de un parlay en espacio latente bivariado (M, T).
+
+    Estrategia:
+      - Agrupar legs por game_id.
+      - 1 leg mismo partido: probabilidad marginal.
+      - 2 legs mismo partido: normal bivariada exacta sobre (M, T).
+      - 3+ legs mismo partido: secuencia Sobol QMC determinista (seed 20261121).
+      - Partidos distintos: multiplicación independiente (asumidos independientes).
+
+    Manejo de eventos anidados del mismo partido:
+      - Ej. ML home (M > 0) + Spread home -5.5 (M > 5.5): la conjunta exacta
+        es P(M > 5.5) = P(spread cubre), no una cópula con r=0.86.
+    """
     probs = [clamp(float(l.get("prob") or 0.0), 1e-6, 1 - 1e-6) for l in legs]
-    independent = 1.0
-    for p in probs:
-        independent *= p
+
     if len(legs) <= 1:
-        return independent
-    if np is None:
-        return independent
-    try:
-        thresholds = np.array([norm_ppf(p) for p in probs])
-        C = np.array(corr, dtype=float)
-        vals, vecs = np.linalg.eigh(C)
-        vals = np.clip(vals, 1e-6, None)
-        C = vecs @ np.diag(vals) @ vecs.T
-        d = np.sqrt(np.clip(np.diag(C), 1e-9, None))
-        C = C / np.outer(d, d)
-        rng = np.random.default_rng(20261121)
-        draws = rng.multivariate_normal(np.zeros(len(legs)), C, size=n_sims)
-        joint = float(np.mean(np.all(draws <= thresholds, axis=1)))
-        return clamp(joint, 1e-6, min(probs))
-    except Exception:
-        return independent
+        return probs[0] if probs else 1.0
+
+    # Agrupar por game_id
+    from collections import defaultdict
+    game_groups = defaultdict(list)
+    for i, leg in enumerate(legs):
+        gid = leg.get("game_id")
+        game_groups[gid].append((i, leg))
+
+    joint = 1.0
+    for gid, group in game_groups.items():
+        if len(group) == 1:
+            joint *= probs[group[0][0]]
+        elif len(group) == 2:
+            joint *= _joint_prob_2legs_same_game(group)
+        else:
+            joint *= _joint_prob_3plus_same_game(group)
+
+    return clamp(joint, 1e-6, min(probs) if probs else 1.0)
+
+
+def _leg_to_constraints(leg: Dict[str, Any]) -> list[tuple[str, float, str]]:
+    """
+    Convierte una leg en restricciones sobre el espacio latente (M, T).
+    Retorna lista de (variable, umbral, sentido):
+      variable 'M': margen (home - away)
+      variable 'T': total (home + away)
+      sentido 'gt': variable > umbral
+      sentido 'lt': variable < umbral
+    """
+    market = (leg.get("market") or "").lower()
+    selection = (leg.get("selection") or "").lower()
+    line = leg.get("line")
+    thresholds: list[tuple[str, float, str]] = []
+
+    if market == "ml":
+        if selection == "home":
+            thresholds.append(("M", 0.0, "gt"))
+        else:
+            thresholds.append(("M", 0.0, "lt"))
+    elif market == "spread":
+        line_val = float(line or 0.0)
+        if selection == "home":
+            # Home cubre si M > line_val (home da line_val puntos)
+            thresholds.append(("M", line_val, "gt"))
+        else:
+            thresholds.append(("M", line_val, "lt"))
+    elif market == "total":
+        line_val = float(line or 0.0)
+        if selection == "over":
+            thresholds.append(("T", line_val, "gt"))
+        else:
+            thresholds.append(("T", line_val, "lt"))
+    elif market in ("tt_home", "tt_away"):
+        line_val = float(line or 0.0) * 2.0  # H = (T+M)/2 > Z  <=> T+M > 2Z
+        if selection == "over":
+            thresholds.append(("T_plus_M", line_val, "gt"))
+        else:
+            thresholds.append(("T_plus_M", line_val, "lt"))
+
+    return thresholds
+
+
+def _combine_same_var_constraints(constraints: list[tuple[str, float, str]]) -> tuple[str, float, str] | None:
+    """
+    Combina múltiples restricciones sobre la misma variable en una sola:
+    - Múltiples 'gt' -> tomar el umbral máximo (más restrictivo)
+    - Múltiples 'lt' -> tomar el umbral mínimo (más restrictivo)
+    - Mezcla 'gt' y 'lt' -> verificar consistencia (gt_umbral < lt_umbral)
+    """
+    gts = [t for t in constraints if t[2] == "gt"]
+    lts = [t for t in constraints if t[2] == "lt"]
+
+    if gts and lts:
+        max_gt = max(t[1] for t in gts)
+        min_lt = min(t[1] for t in lts)
+        if max_gt >= min_lt:
+            return None  # imposible (ej. M > 5 y M < 3)
+        # Para simplificar, usamos el gt como restricción principal
+        return ("M", max_gt, "gt") if gts[0][0] == "M" else ("T", max_gt, "gt")
+    elif gts:
+        max_gt = max(t[1] for t in gts)
+        var = gts[0][0]
+        return (var, max_gt, "gt")
+    elif lts:
+        min_lt = min(t[1] for t in lts)
+        var = lts[0][0]
+        return (var, min_lt, "lt")
+    return None
+
+
+def _joint_prob_2legs_same_game(group: list[tuple[int, Dict[str, Any]]]) -> float:
+    """
+    Probabilidad conjunta de 2 legs del mismo partido usando normal bivariada exacta.
+    Maneja eventos anidados (ej. ML + spread mismo equipo = intersección en M).
+    """
+    (_, leg1), (_, leg2) = group
+    p1 = clamp(float(leg1.get("prob") or 0.0), 1e-6, 1 - 1e-6)
+    p2 = clamp(float(leg2.get("prob") or 0.0), 1e-6, 1 - 1e-6)
+
+    cons1 = _leg_to_constraints(leg1)
+    cons2 = _leg_to_constraints(leg2)
+
+    # Agrupar restricciones por variable
+    cons1_by_var: dict[str, list] = {}
+    cons2_by_var: dict[str, list] = {}
+    for v, t, s in cons1:
+        cons1_by_var.setdefault(v, []).append((t, s))
+    for v, t, s in cons2:
+        cons2_by_var.setdefault(v, []).append((t, s))
+
+    # Combinar restricciones por variable
+    c1 = {}
+    for v, lst in cons1_by_var.items():
+        comb = _combine_same_var_constraints([(v, t, s) for t, s in lst])
+        if comb is None:
+            return 1e-6  # imposible
+        c1[v] = comb
+    c2 = {}
+    for v, lst in cons2_by_var.items():
+        comb = _combine_same_var_constraints([(v, t, s) for t, s in lst])
+        if comb is None:
+            return 1e-6  # imposible
+        c2[v] = comb
+
+    vars1 = set(c1.keys())
+    vars2 = set(c2.keys())
+
+    # Si ambas restricciones son sobre la misma variable -> evento anidado/simple
+    if vars1 == vars2:
+        var = list(vars1)[0]
+        _, t1, s1 = c1[var]
+        _, t2, s2 = c2[var]
+        if s1 == "gt" and s2 == "gt":
+            threshold = max(t1, t2)
+            sentido = "gt"
+        elif s1 == "lt" and s2 == "lt":
+            threshold = min(t1, t2)
+            sentido = "lt"
+        else:
+            # Una gt y una lt sobre misma variable: intersección (t1 < M < t2)
+            lo = t1 if s1 == "gt" else t2
+            hi = t2 if s2 == "lt" else t1
+            if lo >= hi:
+                return 1e-6
+            z_lo = norm_ppf(clamp(normal_cdf((lo - 0) / 12.0), 1e-6, 1 - 1e-6))
+            z_hi = norm_ppf(clamp(normal_cdf((hi - 0) / 12.0), 1e-6, 1 - 1e-6))
+            return clamp(normal_cdf(z_hi) - normal_cdf(z_lo), 1e-6, 1 - 1e-6)
+
+        # Usar distribución normal del margen (SD ~ 12.0)
+        sd_m = 12.0
+        if sentido == "gt":
+            z = (threshold - 0.0) / sd_m
+            return clamp(1.0 - normal_cdf(z), 1e-6, 1 - 1e-6)
+        else:
+            z = (threshold - 0.0) / sd_m
+            return clamp(normal_cdf(z), 1e-6, 1 - 1e-6)
+
+    # Una restricción sobre M y otra sobre T: independientes (rho(M,T)=0 si Var(H)=Var(A))
+    p_var1 = 1.0
+    for var, (_, t, s) in c1.items():
+        sd = 12.0 if var == "M" else 17.5
+        z = (t - 0.0) / sd
+        p = 1.0 - normal_cdf(z) if s == "gt" else normal_cdf(z)
+        p_var1 *= clamp(p, 1e-6, 1 - 1e-6)
+
+    p_var2 = 1.0
+    for var, (_, t, s) in c2.items():
+        sd = 12.0 if var == "M" else 17.5
+        z = (t - 0.0) / sd
+        p = 1.0 - normal_cdf(z) if s == "gt" else normal_cdf(z)
+        p_var2 *= clamp(p, 1e-6, 1 - 1e-6)
+
+    return clamp(p_var1 * p_var2, 1e-6, min(p1, p2))
+
+
+def _joint_prob_3plus_same_game(group: list[tuple[int, Dict[str, Any]]]) -> float:
+    """
+    Probabilidad conjunta de 3+ legs del mismo partido usando Sobol QMC.
+    Integra sobre el espacio latente (M, T) con todas las restricciones.
+    """
+    if _sobol is None or np is None:
+        # Fallback: producto independiente
+        p = 1.0
+        for _, leg in group:
+            p *= clamp(float(leg.get("prob") or 0.0), 1e-6, 1 - 1e-6)
+        return clamp(p, 1e-6, min(clamp(float(l.get("prob") or 0.0), 1e-6, 1 - 1e-6) for _, l in group))
+
+    n_points = 4096
+    sampler = _sobol(d=2, scramble=True, seed=20261121)
+    draws = sampler.random(n_points)
+
+    # Transformar draws uniformes a normales (M, T)
+    sd_m, sd_t = 12.0, 17.5
+    z_m = np.array([norm_ppf(clamp(d[0], 1e-9, 1 - 1e-9)) for d in draws])
+    z_t = np.array([norm_ppf(clamp(d[1], 1e-9, 1 - 1e-9)) for d in draws])
+    M = z_m * sd_m
+    T = z_t * sd_t
+
+    # Evaluar todas las restricciones para cada punto
+    mask = np.ones(n_points, dtype=bool)
+    for _, leg in group:
+        cons = _leg_to_constraints(leg)
+        if not cons:
+            continue
+        leg_mask = np.ones(n_points, dtype=bool)
+        for var, threshold, sentido in cons:
+            if var == "M":
+                vals = M
+            elif var == "T":
+                vals = T
+            elif var == "T_plus_M":
+                vals = T + M
+            else:
+                continue
+            if sentido == "gt":
+                leg_mask &= (vals > threshold)
+            else:
+                leg_mask &= (vals < threshold)
+        mask &= leg_mask
+
+    joint = float(np.mean(mask))
+    return clamp(joint, 1e-6, min(clamp(float(l.get("prob") or 0.0), 1e-6, 1 - 1e-6) for _, l in group))
 
 
 def best_value_row(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

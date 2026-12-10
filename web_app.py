@@ -478,6 +478,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         pred = conn.execute(
             "SELECT * FROM predictions WHERE game_id = ?", (gid,)
         ).fetchone()
+        pred = dict(pred) if pred else None
 
         # Market lines (fuente principal de líneas y cuotas)
         ml_rows = conn.execute(
@@ -513,8 +514,13 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         spread_line = spread_line_row["line"] if spread_line_row else None
         total_line = total_line_row["line"] if total_line_row else None
 
-        def _est_ev(prob: Optional[float], odds: Any) -> Optional[float]:
-            """EV% estimado a partir de probabilidad y cuota decimal. None si falta prob."""
+        def clamp(v: float, lo: float, hi: float) -> float:
+            return max(lo, min(hi, v))
+
+        def _est_ev(prob: Optional[float], odds: Any, p_push: float = 0.0) -> Optional[float]:
+            """EV% estimado a partir de probabilidad y cuota decimal, descontando push.
+            EV = P(win)*(cuota - 1) - P(loss), donde P(loss) = 1 - P(win) - P(push).
+            None si falta prob."""
             if prob is None:
                 return None
             try:
@@ -524,7 +530,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             if d <= 1:
                 return None
             p = float(prob)
-            return round((p * (d - 1) - (1 - p)) * 100, 1)
+            p_push = clamp(p_push, 0.0, 1.0)
+            p_lose = max(0.0, 1.0 - p - p_push)
+            return round((p * (d - 1.0) - p_lose) * 100, 1)
 
         prob_over = pred["prob_over"] if pred else None
         prob_under = pred["prob_under"] if pred else None
@@ -600,30 +608,136 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         else:
             side_reason = f"Moneyline {side_team}."
 
-        two_picks = [
-            {
-                "market": "total",
-                "selection": total_side.lower(),
-                "label": f"{total_side} {total_line}" if total_line else "Sin línea",
-                "line": total_line,
-                "prob": total_prob,
-                "ev_pct": _est_ev(total_prob, total_odds_val),
-                "reason": total_reason,
-            },
-            {
-                "market": side_market,
-                "selection": side_team.lower(),
-                "label": (
-                    f"{side_team} {side_line:+.1f}"
-                    if side_line is not None
-                    else side_team
-                ),
-                "line": side_line,
-                "prob": side_prob,
-                "ev_pct": _est_ev(side_prob, side_odds_val),
-                "reason": side_reason,
-            },
-        ]
+        # Construir candidatos de picks (incluye Team Totals) y priorizar edge/EV > umbral
+        umbral_edge = 0.015
+        candidatos = []
+
+        def _push_spread(linea):
+            if linea is None:
+                return 0.0
+            return 0.035 if abs(float(linea) - round(float(linea))) < 1e-9 else 0.0
+
+        def _push_total(linea):
+            if linea is None:
+                return 0.0
+            return 0.030 if abs(float(linea) - round(float(linea))) < 1e-9 else 0.0
+
+        def _odds(clave):
+            return (market_lines.get(clave) or {}).get("odds")
+
+        def _linea_tt(clave):
+            return (market_lines.get(clave) or {}).get("line")
+
+        # Total Over/Under
+        if total_line is not None and pred:
+            under_sel = "under" if total_sel == "over" else "over"
+            for sel, p, key in [
+                (total_sel, prob_over, f"total:{total_sel}"),
+                (under_sel, prob_under, f"total:{under_sel}"),
+            ]:
+                if p is None:
+                    continue
+                d = _odds(key)
+                if d is None:
+                    continue
+                ev = _est_ev(float(p), float(d), _push_total(total_line))
+                edge = float(p) - (1.0 / float(d))
+                if edge is not None and edge > umbral_edge and ev is not None:
+                    candidatos.append({
+                        "market": "total", "selection": sel, "line": total_line,
+                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
+                    })
+
+        # Spread Home/Away
+        if spread_line is not None and pred:
+            for sel, p, key in [("home", home_sp, "spread:home"), ("away", away_sp, "spread:away")]:
+                if p is None:
+                    continue
+                d = _odds(key)
+                if d is None:
+                    continue
+                line_val = spread_line if sel == "home" else -spread_line
+                ev = _est_ev(float(p), float(d), _push_spread(spread_line))
+                edge = float(p) - (1.0 / float(d))
+                if edge is not None and edge > umbral_edge and ev is not None:
+                    candidatos.append({
+                        "market": "spread", "selection": sel, "line": line_val,
+                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
+                    })
+
+        # Moneyline Home/Away
+        if pred:
+            for sel, p, key in [("home", home_ml, "ml:home"), ("away", away_ml, "ml:away")]:
+                if p is None:
+                    continue
+                d = _odds(key)
+                if d is None:
+                    continue
+                ev = _est_ev(float(p), float(d), 0.0)
+                edge = float(p) - (1.0 / float(d))
+                if edge is not None and edge > umbral_edge and ev is not None:
+                    candidatos.append({
+                        "market": "ml", "selection": sel, "line": None,
+                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
+                    })
+
+        # Team Totals
+        if pred:
+            home_tt_line_v = _linea_tt("tt_home:over") or _linea_tt("tt_home:under")
+            away_tt_line_v = _linea_tt("tt_away:over") or _linea_tt("tt_away:under")
+            tt_cands = [
+                ("tt_home", "over", pred.get("prob_home_tt_over"), "tt_home:over", home_tt_line_v),
+                ("tt_home", "under", pred.get("prob_home_tt_under"), "tt_home:under", home_tt_line_v),
+                ("tt_away", "over", pred.get("prob_away_tt_over"), "tt_away:over", away_tt_line_v),
+                ("tt_away", "under", pred.get("prob_away_tt_under"), "tt_away:under", away_tt_line_v),
+            ]
+            for market, sel, p, key, linea in tt_cands:
+                if p is None or linea is None:
+                    continue
+                d = _odds(key)
+                if d is None:
+                    continue
+                ev = _est_ev(float(p), float(d), _push_total(linea))
+                edge = float(p) - (1.0 / float(d))
+                if edge is not None and edge > umbral_edge and ev is not None:
+                    candidatos.append({
+                        "market": market, "selection": sel, "line": float(linea),
+                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
+                    })
+
+        # Ordenar por EV descendente y tomar máximo 2
+        candidatos.sort(key=lambda x: x["ev_pct"], reverse=True)
+        dos_picks = candidatos[:2]
+
+        # Construir two_picks con formato esperado por la UI
+        two_picks = []
+        for c in dos_picks:
+            if c["market"] == "total":
+                label = f"{c['selection'].capitalize()} {c['line']}" if c["line"] else "Sin línea"
+                reason = total_reason
+            elif c["market"] == "spread":
+                team = g["home_abbr"] if c["selection"] == "home" else g["away_abbr"]
+                line_val = c["line"]
+                label = f"{team} {line_val:+.1f}" if line_val is not None else team
+                reason = side_reason
+            elif c["market"] == "ml":
+                team = g["home_abbr"] if c["selection"] == "home" else g["away_abbr"]
+                label = team
+                reason = side_reason
+            else:
+                team = g["home_abbr"] if c["market"] == "tt_home" else g["away_abbr"]
+                label = f"{team} {c['selection'].capitalize()} {c['line']}" if c["line"] else team
+                reason = side_reason
+
+            two_picks.append({
+                "market": c["market"],
+                "selection": c["selection"],
+                "label": label,
+                "line": c["line"],
+                "prob": c["prob"],
+                "ev_pct": c["ev_pct"],
+                "reason": reason,
+            })
 
         # Enriquecer razones con métricas avanzadas (pace/ortg/drtg).
         home_pace_v = home_stats["pace"] if home_stats and home_stats["pace"] is not None else None
@@ -2763,11 +2877,8 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     self._send(500, b"Jinja2 no disponible", "text/plain; charset=utf-8")
                     return
                 try:
-                game_date = parse_qs(parsed.query).get("date", [date.today().isoformat()])[0]
-                games = get_games_for_date(dashboard.db, game_date)
-                # Cargar también juegos de mañana para mostrar sus líneas tan pronto estén disponibles
-                tomorrow_date = (date.fromisoformat(game_date) + timedelta(days=1)).isoformat()
-                games_tomorrow = get_games_for_date(dashboard.db, tomorrow_date)
+                    game_date = parse_qs(parsed.query).get("date", [date.today().isoformat()])[0]
+                    games = get_games_for_date(dashboard.db, game_date)
                     # Overlay en vivo (solo lectura) para reflejar marcador/estado reales.
                     overlay = dashboard._live_overlay([game_date])
                     if overlay:
@@ -2811,7 +2922,6 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     ][:3]
                     html = _JINJA_ENV.get_template("index.html").render(
                         games=games,
-                        games_tomorrow=games_tomorrow,
                         live_games=live_games,
                         parley_3=parleys["parley_3"],
                         parley_6=parleys["parley_6"],
@@ -2822,7 +2932,6 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                         learning=learning,
                         line_movement=line_movement,
                         today=game_date,
-                        tomorrow=tomorrow_date,
                         yesterday=(date.fromisoformat(game_date) - timedelta(days=1)).isoformat(),
                     )
                     self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")

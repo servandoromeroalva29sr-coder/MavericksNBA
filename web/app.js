@@ -1613,8 +1613,24 @@
   $("#date-picker")?.addEventListener("change", (e) => {
     state.date = e.target.value;
     $$(".date-btn").forEach(b => b.classList.remove("active"));
+    const lbl = $("#date-label");
+    if (lbl) {
+      const d = new Date(e.target.value);
+      const today = new Date();
+      today.setHours(0,0,0,0);
+      const tomorrow = new Date(today);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      if (d.getTime() === today.getTime()) lbl.textContent = "Hoy";
+      else if (d.getTime() === tomorrow.getTime()) lbl.textContent = "Mañana";
+      else lbl.textContent = d.toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+    }
     getState();
     refreshSecondaryViews();
+  });
+
+  $("#date-label")?.addEventListener("click", () => {
+    const dp = $("#date-picker");
+    if (dp) dp.showPicker?.();
   });
 
   $("#parlay-history-date")?.addEventListener("change", (e) => {

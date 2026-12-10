@@ -67,35 +67,40 @@
     <!-- ========== CONTENIDO PRINCIPAL ========== -->
     <main class="main-content">
       <button id="menu-toggle" class="icon-btn menu-toggle" type="button" aria-label="Menú">☰</button>
-      <!-- Barra superior -->
+      <!-- Barra superior compacta -->
       <header class="top-nav">
-        <div class="top-nav-left">
-          <h1 class="page-title">NBA Analytics</h1>
-          <p class="page-subtitle">Partidos y predicciones del día</p>
+        <div class="top-brand">
+          <span class="brand-mark">M</span>
+          <span class="brand-name">MAVERICKS</span>
         </div>
 
-        <div class="top-nav-center">
-          <div class="sub-tabs">
-            <button class="sub-tab active" data-view="schedules">SCHEDULES</button>
-            <button class="sub-tab" data-view="standings">STANDINGS</button>
-            <button class="sub-tab" data-view="stats">STATS</button>
-            <button class="sub-tab" data-view="odds">ODDS</button>
-          </div>
+        <div class="search-wrap">
+          <input type="search" id="game-search" class="search-input" placeholder="Buscar equipo o partido..." aria-label="Buscar partido">
+          <span class="search-icon">🔍</span>
         </div>
 
-        <div class="top-nav-right">
-          <button id="theme-toggle" class="icon-btn" aria-label="Tema">â˜€ï¸</button>
-          <button id="refresh-btn" class="icon-btn" aria-label="Actualizar">â†»</button>
+        <div class="top-controls">
+          <button id="theme-toggle" class="icon-btn" aria-label="Tema">🌙</button>
+          <button id="refresh-btn" class="icon-btn" aria-label="Actualizar">⟳</button>
         </div>
       </header>
 
-      <!-- Selector de fechas -->
-      <div class="date-strip">
-        <div class="date-scroll">
-          {% for d in [yesterday, today, tomorrow] %}
-          <a class="date-pill{% if d == today %} is-active{% endif %}" data-date="{{ d }}" href="/?date={{ d }}">{{ d }}</a>
-          {% endfor %}
-          <input id="date-picker" type="date" aria-label="Fecha">
+      <!-- Barra de fecha estilo FotMob + chips de filtro -->
+      <div class="date-filter-bar">
+        <div class="date-controls">
+          <button class="date-nav" data-dir="prev" aria-label="Fecha anterior">‹</button>
+          <div class="date-center">
+            <button class="date-label" id="date-label" type="button">{{ today }}</button>
+            <input id="date-picker" type="date" aria-label="Seleccionar fecha">
+            <button class="date-nav" data-dir="next" aria-label="Fecha siguiente">›</button>
+          </div>
+        </div>
+
+        <div class="chip-group">
+          <button class="chip active" data-filter="todos">Todos</button>
+          <button class="chip" data-filter="vivos">Próximos / En juego</button>
+          <button class="chip" data-filter="edge">Con Edge</button>
+          <button class="chip" data-filter="tt">Team Totals</button>
         </div>
       </div>
 
@@ -173,8 +178,19 @@
               </div>
             </div>
 
-            <!-- Footer: 2 Picks -->
+            <!-- Footer: métricas clave y 2 Picks -->
             <div class="card-footer">
+              <div class="metrics-row">
+                {% set _bs = game.best_side or {} %}
+                <span class="market-badge {% if _bs.get('market') == 'spread' %}ev-positive{% endif %}">{{ (_bs.get('market') or '—')|upper }}</span>
+                <span class="market-line">{{ _bs.get('selection') or _bs.get('team') or '—' }}</span>
+                <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else '—' }}</span>
+              </div>
+              <div class="odds-row">
+                <span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread if game.spread_line_num is not none else '—' }} <span class="odds-val">{{ game.spread_odds or '—' }}</span></span>
+                <span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds or '—' }}</span></span>
+                <span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds or '—' }} / {{ game.ml_away_odds or '—' }}</span>
+              </div>
               <button class="expand-btn" type="button"
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
@@ -236,60 +252,6 @@
         </div>
         {% if not games %}
         <div class="empty-state">No hay partidos programados para esta fecha</div>
-        {% endif %}
-      </section>
-
-      <!-- Mañana: partidos con líneas disponibles -->
-      <section class="games-section">
-        <h2 class="section-title">Mañana · {{ tomorrow }}</h2>
-        {% set tm_rows = [] %}
-        {% for gm in games_tomorrow %}
-        {% set has_line = (gm.spread_line is not none) or (gm.total_line is not none) %}
-        {% if has_line %}
-        {% set _ = tm_rows.append(gm) %}
-        {% endif %}
-        {% endfor %}
-        {% if tm_rows %}
-        <div class="games-grid" aria-label="Partidos de mañana">
-          {% for gm in tm_rows %}
-          <article class="game-card" data-game-id="{{ gm.game_id }}" data-status="{{ gm.status }}">
-            <div class="team-side side-away">
-              <div class="team-cell">
-                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ gm.away.abbr|espn_logo }}.png" alt="{{ gm.away.abbr }}" onerror="this.style.display='none'">
-                <div class="team-info">
-                  <div class="t-abbr">{{ gm.away.abbr }}</div>
-                  <div class="t-record">{{ gm.away.record.wins }}-{{ gm.away.record.losses }}</div>
-                </div>
-                <div class="team-score">—</div>
-              </div>
-            </div>
-            <div class="center-cell">
-              <div class="game-state">{{ gm.start_time }}</div>
-            </div>
-            <div class="team-side side-home">
-              <div class="team-cell">
-                <div class="team-score">—</div>
-                <div class="team-cell">
-                  <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ gm.home.abbr|espn_logo }}.png" alt="{{ gm.home.abbr }}" onerror="this.style.display='none'">
-                  <div class="team-info">
-                    <div class="t-abbr">{{ gm.home.abbr }}</div>
-                    <div class="t-record">{{ gm.home.record.wins }}-{{ gm.home.record.losses }}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="card-footer" style="justify-content:center;">
-              <div class="market-pills" style="width:100%;justify-content:center;">
-                <div class="market-pill"><span class="mp-label">SPREAD</span><span class="mp-value">{% if gm.spread_line_num is not none %}{{ gm.away.abbr }} {{ (-gm.spread_line_num)|format_spread }}{% else %}—{% endif %}</span></div>
-                <div class="market-pill"><span class="mp-label">TOTAL</span><span class="mp-value">{{ gm.total_pick.side|upper }} {{ gm.total_line|nd }}</span></div>
-                <div class="market-pill"><span class="mp-label">MONEY</span><span class="mp-value">{{ gm.best_side.team }}</span></div>
-              </div>
-            </div>
-          </article>
-          {% endfor %}
-        </div>
-        {% else %}
-        <div class="empty-state">Sin líneas disponibles para mañana todavía</div>
         {% endif %}
       </section>
 
@@ -589,79 +551,6 @@
         {% endif %}
       </section>
     </main>
-
-    <!-- ========== SIDEBAR DERECHO ========== -->
-    <aside class="sidebar-right">
-      <!-- Line Movement -->
-      <section class="sidebar-panel">
-        <div class="panel-header">
-          <span class="panel-title">LINE MOVEMENT</span>
-        </div>
-        <div class="lm-list">
-          {% for lm in line_movement %}
-          <div class="lm-item">
-            <span class="lm-team">{{ lm.matchup }}</span>
-            <span class="lm-arrow {{ 'up' if lm.home_fav else 'down' }}">{{ '▲' if lm.home_fav else '▼' }}</span>
-            <span class="lm-value">{{ lm.spread }}</span>
-          </div>
-          {% else %}
-          <div class="lm-empty">Sin líneas disponibles</div>
-          {% endfor %}
-        </div>
-      </section>
-
-      <!-- Live Now -->
-      <section class="sidebar-panel">
-        <div class="panel-header">
-          <span class="panel-title">LIVE NOW</span>
-        </div>
-        {% if live_games %}
-        <div class="live-list">
-          {% for lg in live_games %}
-          <div class="live-item">
-            <div class="live-teams">
-              <span class="live-abbr">{{ lg.away_abbr }}</span>
-              <span class="live-score">{{ lg.away_score if lg.away_score is not none else '—' }}</span>
-              <span class="live-vs">–</span>
-              <span class="live-score">{{ lg.home_score if lg.home_score is not none else '—' }}</span>
-              <span class="live-abbr">{{ lg.home_abbr }}</span>
-            </div>
-            <span class="live-status">{{ lg.period or '' }} {{ lg.clock or '' }}</span>
-          </div>
-          {% endfor %}
-        </div>
-        {% else %}
-        <div class="live-empty">Sin partidos en vivo por ahora</div>
-        {% endif %}
-      </section>
-
-      <!-- Standings -->
-      <section class="sidebar-panel">
-        <div class="panel-header">
-          <span class="panel-title">STANDINGS</span>
-        </div>
-        <div class="standings-table">
-          <div class="standings-header">
-            <span class="st-col st-rank">#</span>
-            <span class="st-col st-team">Team</span>
-            <span class="st-col st-w">W</span>
-            <span class="st-col st-l">L</span>
-            <span class="st-col st-pct">PCT</span>
-          </div>
-          {% for st in standings %}
-          <div class="standings-row">
-            <span class="st-col st-rank">{{ loop.index }}</span>
-            <span class="st-col st-team">{{ st.team_abbr }}</span>
-            <span class="st-col st-w">{{ st.wins }}</span>
-            <span class="st-col st-l">{{ st.losses }}</span>
-            <span class="st-col st-pct">{{ '%.3f'|format(st.wins/(st.wins+st.losses)) if (st.wins+st.losses)>0 else '—' }}</span>
-          </div>
-          {% else %}
-          <div class="standings-empty">Sin datos de standings</div>
-          {% endfor %}
-        </div>
-      </section>
-    </aside>
 
   </div>
 
