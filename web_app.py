@@ -50,6 +50,7 @@ from database import Database, _ROAdapter, _ROAdapter
 from model_engine import (
     calibrate_probability,
     ev_per_unit,
+    market_probabilities,
     parlay_metrics,
     parse_odds,
 )
@@ -513,6 +514,75 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         total_line_row = market_lines.get("total:over")
         spread_line = spread_line_row["line"] if spread_line_row else None
         total_line = total_line_row["line"] if total_line_row else None
+        home_tt_line_real = (market_lines.get("tt_home:over") or market_lines.get("tt_home:under") or {}).get("line")
+        away_tt_line_real = (market_lines.get("tt_away:over") or market_lines.get("tt_away:under") or {}).get("line")
+
+        # Si la predicción guardada NO traía línea real (NULL), recalcular en memoria
+        # las probabilidades de Spread/Total/TT con las líneas reales de market_lines.
+        # No se escribe la BD ni se sobrescribe el snapshot almacenado.
+        prediction_lines_missing = {
+            "spread_home": (pred.get("spread_line") is None) if pred else True,
+            "total": (pred.get("total_line") is None) if pred else True,
+            "home_tt": (pred.get("home_tt_line") is None) if pred else True,
+            "away_tt": (pred.get("away_tt_line") is None) if pred else True,
+        }
+        display_probs: Dict[str, Any] = {}
+        lines_recomputed: List[str] = []
+        if pred and pred.get("exp_margin") is not None and pred.get("exp_total") is not None:
+            _needs_recompute = (
+                (prediction_lines_missing["spread_home"] and spread_line is not None)
+                or (prediction_lines_missing["total"] and total_line is not None)
+                or (prediction_lines_missing["home_tt"] and home_tt_line_real is not None)
+                or (prediction_lines_missing["away_tt"] and away_tt_line_real is not None)
+            )
+            if _needs_recompute:
+                _proj = {
+                    "exp_margin": float(pred.get("exp_margin") or 0.0),
+                    "exp_total": float(pred.get("exp_total") or 0.0),
+                    "home_pts": float(pred.get("home_pts") or 0.0),
+                    "away_pts": float(pred.get("away_pts") or 0.0),
+                    "possessions": float(pred.get("home_poss") or pred.get("away_poss") or 99.4),
+                    "league": {"pace": 99.4},
+                }
+                _lines_for_probs: Dict[str, float] = {}
+                if spread_line is not None:
+                    _lines_for_probs["spread_home"] = float(spread_line)
+                if total_line is not None:
+                    _lines_for_probs["total"] = float(total_line)
+                if home_tt_line_real is not None:
+                    _lines_for_probs["home_tt"] = float(home_tt_line_real)
+                if away_tt_line_real is not None:
+                    _lines_for_probs["away_tt"] = float(away_tt_line_real)
+                _odds_for_probs = {
+                    k: {"odds": v.get("odds")}
+                    for k, v in market_lines.items()
+                    if ":" in k and "opening" not in k and "closing" not in k
+                }
+                try:
+                    _weights = db.get_active_weights() if hasattr(db, "get_active_weights") else {}
+                except Exception:
+                    _weights = {}
+                try:
+                    _computed = market_probabilities(_proj, _lines_for_probs, _weights, odds=_odds_for_probs)
+                except Exception:
+                    _computed = {}
+                if isinstance(_computed, dict):
+                    display_probs = _computed
+                    if prediction_lines_missing["spread_home"] and spread_line is not None:
+                        lines_recomputed.append("spread_home")
+                    if prediction_lines_missing["total"] and total_line is not None:
+                        lines_recomputed.append("total")
+                    if prediction_lines_missing["home_tt"] and home_tt_line_real is not None:
+                        lines_recomputed.append("home_tt")
+                    if prediction_lines_missing["away_tt"] and away_tt_line_real is not None:
+                        lines_recomputed.append("away_tt")
+
+        def _display_prob(stored_key: str, computed_key: str, was_missing: bool) -> Optional[float]:
+            stored_val = pred.get(stored_key) if pred else None
+            if not was_missing and stored_val is not None:
+                return float(stored_val)
+            computed_val = display_probs.get(computed_key)
+            return float(computed_val) if computed_val is not None else (float(stored_val) if stored_val is not None else None)
 
         def clamp(v: float, lo: float, hi: float) -> float:
             return max(lo, min(hi, v))
@@ -534,17 +604,21 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             p_lose = max(0.0, 1.0 - p - p_push)
             return round((p * (d - 1.0) - p_lose) * 100, 1)
 
-        prob_over = pred["prob_over"] if pred else None
-        prob_under = pred["prob_under"] if pred else None
+        prob_over = _display_prob("prob_over", "over", prediction_lines_missing["total"])
+        prob_under = _display_prob("prob_under", "under", prediction_lines_missing["total"])
         total_side = "Over" if (prob_over or 0) >= (prob_under or 0) else "Under"
         total_sel = "over" if total_side == "Over" else "under"
         total_odds_val = (market_lines.get(f"total:{total_sel}") or {}).get("odds")
 
         # Mejor Lado: comparar mejor prob del Spread vs mejor prob del Moneyline.
-        home_sp = pred["prob_home_spread"] if pred else None
-        away_sp = pred["prob_away_spread"] if pred else None
-        home_ml = pred["prob_home_ml"] if pred else None
-        away_ml = pred["prob_away_ml"] if pred else None
+        home_sp = _display_prob("prob_home_spread", "spread_home", prediction_lines_missing["spread_home"])
+        away_sp = _display_prob("prob_away_spread", "spread_away", prediction_lines_missing["spread_home"])
+        home_ml = _display_prob("prob_home_ml", "ml_home", False)
+        away_ml = _display_prob("prob_away_ml", "ml_away", False)
+        prob_home_tt_over = _display_prob("prob_home_tt_over", "home_tt_over", prediction_lines_missing["home_tt"])
+        prob_home_tt_under = _display_prob("prob_home_tt_under", "home_tt_under", prediction_lines_missing["home_tt"])
+        prob_away_tt_over = _display_prob("prob_away_tt_over", "away_tt_over", prediction_lines_missing["away_tt"])
+        prob_away_tt_under = _display_prob("prob_away_tt_under", "away_tt_under", prediction_lines_missing["away_tt"])
         best_spread = max([x for x in (home_sp, away_sp) if x is not None], default=None)
         best_ml = max([x for x in (home_ml, away_ml) if x is not None], default=None)
 
@@ -632,12 +706,11 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         def _linea_tt(clave):
             return (market_lines.get(clave) or {}).get("line")
 
-        # Total Over/Under
+        # Total Over/Under (emparejamiento explícito selección-prob-clave)
         if total_line is not None and pred:
-            under_sel = "under" if total_sel == "over" else "over"
             for sel, p, key in [
-                (total_sel, prob_over, f"total:{total_sel}"),
-                (under_sel, prob_under, f"total:{under_sel}"),
+                ("over", prob_over, "total:over"),
+                ("under", prob_under, "total:under"),
             ]:
                 if p is None:
                     continue
@@ -690,10 +763,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             home_tt_line_v = _linea_tt("tt_home:over") or _linea_tt("tt_home:under")
             away_tt_line_v = _linea_tt("tt_away:over") or _linea_tt("tt_away:under")
             tt_cands = [
-                ("tt_home", "over", pred.get("prob_home_tt_over"), "tt_home:over", home_tt_line_v),
-                ("tt_home", "under", pred.get("prob_home_tt_under"), "tt_home:under", home_tt_line_v),
-                ("tt_away", "over", pred.get("prob_away_tt_over"), "tt_away:over", away_tt_line_v),
-                ("tt_away", "under", pred.get("prob_away_tt_under"), "tt_away:under", away_tt_line_v),
+                ("tt_home", "over", prob_home_tt_over, "tt_home:over", home_tt_line_real),
+                ("tt_home", "under", prob_home_tt_under, "tt_home:under", home_tt_line_real),
+                ("tt_away", "over", prob_away_tt_over, "tt_away:over", away_tt_line_real),
+                ("tt_away", "under", prob_away_tt_under, "tt_away:under", away_tt_line_real),
             ]
             for market, sel, p, key, linea in tt_cands:
                 if p is None or linea is None:
@@ -916,6 +989,14 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             },
             "total_pick": {"side": total_side},
             "two_picks": two_picks,
+            "prediction_lines_missing": prediction_lines_missing,
+            "lines_recomputed_from_market": lines_recomputed,
+            "display_probabilities": {
+                k: display_probs.get(k)
+                for k in ("over", "under", "spread_home", "spread_away", "ml_home", "ml_away",
+                          "home_tt_over", "home_tt_under", "away_tt_over", "away_tt_under")
+                if display_probs.get(k) is not None
+            },
         }
         # Fetch injuries for this game
         injuries = db.get_latest_injuries(gid)

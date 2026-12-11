@@ -733,15 +733,18 @@
         const totalPick = twoPicks.find(p => p.market === "total");
         const sidePick = twoPicks.find(p => p.market !== "total");
         const orderedPicks = [totalPick, sidePick].filter(Boolean);
-        const pickSummary = totalPick && sidePick ? "Alta/Baja + Opcional" : totalPick ? "Alta/Baja" : "Opcional";
+        const pickSummary = totalPick && sidePick ? "Alta/Baja + Lado" : totalPick ? "Alta/Baja" : "Lado";
           const rows = orderedPicks.map(p => {
             const isTotal = p.market === "total";
             const marketLabel = p.market === "total" ? "TOTAL" : (p.market === "spread" ? "SPREAD" : (p.market === "ml" ? "ML" : String(p.market || "").toUpperCase()));
             const labelText = String(p.label || "—");
             const lineNum = p.line != null ? n(p.line,1) : null;
-            // Evita repetir la línea si la etiqueta ya la incluye
-            const line = (lineNum != null && !labelText.includes(lineNum)) ? ` ${lineNum}` : "";
-            const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob)}</span>` : "";
+            const lineSuffix = (lineNum != null && !labelText.includes(lineNum)) ? ` ${lineNum}` : "";
+            const labelWords = labelText.split(/\s+/).filter(Boolean);
+            const selMain = labelWords[0] || "—";
+            const selSecondary = [labelWords.slice(1).join(" "), lineSuffix.trim()].filter(Boolean).join(" ");
+            const selectionHtml = `<span class="gc-pick-selection"><span class="gc-pick-sel-main">${esc(selMain)}</span>${selSecondary ? ` <span class="gc-pick-sel-line">${esc(selSecondary)}</span>` : ""}</span>`;
+            const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob, 1)}</span>` : "";
             const evCls = p.ev_pct == null ? "ev-missing" : (p.ev_pct > 0 ? "ev-pos" : "ev-neg");
             const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV: Sin línea</span>`;
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
@@ -749,10 +752,10 @@
           return `
             <div class="gc-pick-row ${isTotal ? "gc-pick-total" : "gc-pick-side"}">
               <div class="gc-pick-left">
-                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : `OPCIONAL · ${marketLabel}`}</span>
-                <span class="gc-pick-selection">${esc(labelText)}${line}</span>
+                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}</span>
+                ${selectionHtml}
               </div>
-              <div class="gc-pick-nums">${prob}${ev}${valueBadge}</div>
+              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}</div>
               ${reason}
             </div>`;
         }).join("");
@@ -770,7 +773,7 @@
               <div class="gc-trend"><span class="t-team">${esc(g.home)}</span>${hTrend}</div>
             </div>
             <div class="gc-pick-list">${rows}</div>
-            ${sidePick ? "" : `<div class="gc-pick-optional-empty">Sin pick opcional de ML/Spread</div>`}
+            ${sidePick ? "" : `<div class="gc-pick-optional-empty">Sin pick de ML/Spread</div>`}
           </div>`;
       } else {
         gcPick.hidden = true;

@@ -982,7 +982,6 @@ img { max-width: 100%; display: block; }
   }
   .card-footer { grid-column: 1;
   }
-  }
   .teams-col {
     min-width: 0;
   }
@@ -1231,6 +1230,7 @@ img { max-width: 100%; display: block; }
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+  margin-top: 8px;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -1276,15 +1276,15 @@ img { max-width: 100%; display: block; }
 
 /* Tarjeta/fila horizontal de pick: izquierda selección, derecha métricas */
 .pick-card {
-  background: #19201c;
+  background: #18201c;
   border: 1px solid rgba(255,255,255,0.08);
-  border-radius: 10px;
-  padding: 12px 14px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
   align-items: center;
-  column-gap: 14px;
-  row-gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .pick-left {
@@ -1293,11 +1293,12 @@ img { max-width: 100%; display: block; }
   gap: 9px;
   min-width: 0;
   flex-wrap: wrap;
+  flex: 1 1 auto;
 }
 
 .pick-card:hover {
   border-color: rgba(0, 230, 118, 0.35);
-  background: rgba(0, 230, 118, 0.04);
+  background: #18201c;
 }
 
 /* Badge de tipo de pick: TOTAL o LADO */
@@ -1359,6 +1360,8 @@ img { max-width: 100%; display: block; }
   justify-content: flex-end;
   gap: 7px;
   flex-wrap: wrap;
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .pick-prob {
@@ -1417,7 +1420,7 @@ img { max-width: 100%; display: block; }
 
 /* Barra de confianza: ocupa el ancho completo bajo la fila horizontal */
 .pick-conf-bar {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
   height: 5px;
   background: rgba(255,255,255,0.05);
   border-radius: 2px;
@@ -1449,7 +1452,8 @@ img { max-width: 100%; display: block; }
 .injury-list {
   color: #fca5a5;
   font-size: 11px;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .injury-none {
@@ -1504,14 +1508,14 @@ img { max-width: 100%; display: block; }
 }
 
 .gc-pick-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
-  column-gap: 14px;
-  row-gap: 6px;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   padding: 10px 12px;
-  border-radius: 10px;
-  background: #19201c;
+  border-radius: 8px;
+  background: #18201c;
   border: 1px solid rgba(255,255,255,0.08);
 }
 
@@ -1521,6 +1525,7 @@ img { max-width: 100%; display: block; }
   gap: 8px;
   min-width: 0;
   flex-wrap: wrap;
+  flex: 1 1 auto;
 }
 
 .gc-pick-type {
@@ -1572,6 +1577,8 @@ img { max-width: 100%; display: block; }
   justify-content: flex-end;
   gap: 7px;
   flex-wrap: wrap;
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .gc-pick-prob {
@@ -1626,7 +1633,7 @@ img { max-width: 100%; display: block; }
 }
 
 .gc-pick-reason {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
   font-size: 11px;
   line-height: 1.45;
   color: var(--text-muted);
@@ -1635,11 +1642,13 @@ img { max-width: 100%; display: block; }
 @media (max-width: 640px) {
   .pick-card,
   .gc-pick-row {
-    grid-template-columns: 1fr;
+    flex-direction: column;
+    align-items: stretch;
   }
   .pick-nums,
   .gc-pick-nums {
     justify-content: flex-start;
+    margin-left: 0;
   }
 }
 
@@ -2546,4 +2555,196 @@ img { max-width: 100%; display: block; }
     padding: 0 12px;
   }
   .search-wrap { max-width: 200px; }
+}
+
+/* ============================================================
+   OVERRIDE DEFINITIVO — PANEL 2 PICKS MAVERICKS
+   Debe quedar al final para ganar cascada sobre reglas previas.
+   ============================================================ */
+.game-card .picks-panel {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+  padding: 12px 14px;
+  background: #111714;
+  border: 1px solid rgba(34, 197, 94, 0.25);
+  border-radius: 10px;
+}
+
+.game-card .pick-card,
+.gc-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #17201b;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 3px solid #22c55e;
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.game-card .pick-card.pick-side-card,
+.gc-pick-row.gc-pick-side {
+  border-left-color: #3b82f6;
+}
+
+.game-card .pick-left,
+.gc-pick-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
+.game-card .pick-right,
+.game-card .pick-nums,
+.gc-pick-nums {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+
+.game-card .pick-prob,
+.gc-pick-prob {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  padding: 3px 9px;
+  color: var(--accent-green);
+  font-variant-numeric: tabular-nums;
+}
+
+.game-card .pick-ev,
+.gc-pick-ev {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-card .pick-ev.ev-pos,
+.gc-pick-ev.ev-pos {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.game-card .pick-ev.ev-neg,
+.gc-pick-ev.ev-neg {
+  background: rgba(244, 63, 94, 0.10);
+  color: #fb7185;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+}
+
+.game-card .pick-ev.ev-missing,
+.gc-pick-ev.ev-missing {
+  background: rgba(245, 158, 11, 0.10);
+  color: #f59e0b;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.game-card .injury-info {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+/* Jerarquía cromática izquierda: badge por tipo + selección principal/secundaria */
+.game-card .pick-type-badge,
+.gc-pick-total .gc-pick-type {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.game-card .pick-side-card .pick-type-badge,
+.gc-pick-side .gc-pick-type {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.game-card .pick-selection,
+.gc-pick-selection {
+  color: #eafff3;
+}
+
+.game-card .pick-sel-main,
+.gc-pick-selection .gc-pick-sel-main {
+  color: #f0fdf4;
+  font-weight: 800;
+}
+
+.game-card .pick-sel-line,
+.gc-pick-selection .gc-pick-sel-line {
+  color: #8fd8b2;
+  font-weight: 600;
+}
+
+.gc-picks-panel {
+  background: #111714;
+  border: 1px solid rgba(34, 197, 94, 0.25);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+@media (max-width: 640px) {
+  .game-card .pick-card,
+  .gc-pick-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .game-card .pick-right,
+  .game-card .pick-nums,
+  .gc-pick-nums {
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+}
+
+/* ===== Ajuste final móvil: header usable y picks sin desborde ===== */
+@media (max-width: 768px) {
+  .top-nav {
+    padding-left: 52px;
+    padding-right: 10px;
+  }
+  .top-brand {
+    gap: 7px;
+    flex: 0 0 auto;
+  }
+  .brand-name { font-size: 15px; }
+  .search-wrap {
+    min-width: 0;
+    margin: 0 10px;
+  }
+  .search-input { min-width: 0; }
+  .top-controls { flex: 0 0 auto; }
+  .games-section { padding: 10px 12px 16px; }
+  .game-card { padding-inline: 12px; }
+}
+
+@media (max-width: 480px) {
+  .brand-name { display: none; }
+  .search-wrap { margin: 0 8px; }
+  .date-filter-bar { padding: 8px 12px; }
+  .date-controls { justify-content: center; }
+  .game-card .pick-card,
+  .gc-pick-row { padding: 9px 10px; }
+  .game-card .picks-panel,
+  .gc-picks-panel { padding: 10px; }
 }

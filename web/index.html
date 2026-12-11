@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1013">
+  <link rel="stylesheet" href="/style.css?v=1016">
 </head>
 <body>
   <div class="dashboard">
@@ -221,10 +221,10 @@
               <div class="pick-card pick-total-card">
                 <div class="pick-left">
                   <span class="pick-type-badge">ALTA / BAJA · TOTAL</span>
-                  <span class="pick-selection">{{ total_pick.label }}</span>
+                  <span class="pick-selection"><span class="pick-sel-main">{{ total_pick.selection|upper }}</span> <span class="pick-sel-line">{{ total_pick.line }}</span></span>
                 </div>
-                <div class="pick-nums">
-                  <span class="pick-prob">Prob {{ (total_pick.prob*100)|round(0) if total_pick.prob is not none else '—' }}%</span>
+                <div class="pick-nums pick-right">
+                  <span class="pick-prob">Prob {{ (total_pick.prob*100)|round(1) if total_pick.prob is not none else '—' }}%</span>
                   {% if total_pick.ev_pct is not none %}
                   <span class="pick-ev {% if total_pick.ev_pct > 0 %}ev-pos{% elif total_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ total_pick.ev_pct|format_ev }}</span>
                   {% else %}
@@ -236,7 +236,7 @@
                 </div>
                 {% if total_pick.prob is not none %}
                 <div class="pick-conf-bar">
-                  <div class="pick-conf-fill" style="width:{{ (total_pick.prob*100)|round(0) }}%"></div>
+                  <div class="pick-conf-fill" style="width:{{ (total_pick.prob*100)|round(1) }}%"></div>
                 </div>
                 {% endif %}
               </div>
@@ -244,11 +244,12 @@
               {% if side_pick %}
               <div class="pick-card pick-side-card">
                 <div class="pick-left">
-                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}OPCIONAL · ML{% elif side_pick.market == 'spread' %}OPCIONAL · SPREAD{% else %}OPCIONAL · {{ side_pick.market|replace('_', ' ')|upper }}{% endif %}</span>
-                  <span class="pick-selection">{{ side_pick.label }}</span>
+                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}ML{% elif side_pick.market == 'spread' %}SPREAD{% else %}{{ side_pick.market|replace('_', ' ')|upper }}{% endif %}</span>
+                  {% set side_parts = side_pick.label.split(' ') %}
+                  <span class="pick-selection"><span class="pick-sel-main">{{ side_parts[0] }}</span>{% if side_parts|length > 1 %} <span class="pick-sel-line">{{ side_parts[1:]|join(' ') }}</span>{% endif %}</span>
                 </div>
-                <div class="pick-nums">
-                  <span class="pick-prob">Prob {{ (side_pick.prob*100)|round(0) if side_pick.prob is not none else '—' }}%</span>
+                <div class="pick-nums pick-right">
+                  <span class="pick-prob">Prob {{ (side_pick.prob*100)|round(1) if side_pick.prob is not none else '—' }}%</span>
                   {% if side_pick.ev_pct is not none %}
                   <span class="pick-ev {% if side_pick.ev_pct > 0 %}ev-pos{% elif side_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ side_pick.ev_pct|format_ev }}</span>
                   {% else %}
@@ -260,14 +261,14 @@
                 </div>
                 {% if side_pick.prob is not none %}
                 <div class="pick-conf-bar">
-                  <div class="pick-conf-fill" style="width:{{ (side_pick.prob*100)|round(0) }}%"></div>
+                  <div class="pick-conf-fill" style="width:{{ (side_pick.prob*100)|round(1) }}%"></div>
                 </div>
                 {% endif %}
               </div>
               {% endif %}
               {% if not side_pick and total_pick %}
               <div class="pick-empty pick-optional-empty">
-                <span class="empty-text">Sin pick opcional de ML/Spread</span>
+                <span class="empty-text">Sin pick de ML/Spread</span>
               </div>
               {% endif %}
               {% if not total_pick and not side_pick %}
@@ -618,7 +619,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1013" defer></script>
+  <script src="/app.js?v=1016" defer></script>
 </body>
 </html>
 

@@ -554,6 +554,15 @@ def _frozen_analysis(
         value = stored.get(column)
         if value is not None:
             lines[key] = float(value)
+    # Líneas que faltaban en la foto guardada: si market_lines sí las tiene,
+    # se recalculan solo para visualización, sin escribir la BD ni alterar
+    # el snapshot almacenado.
+    stored_missing_lines = {
+        "spread_home": stored.get("spread_line") is None,
+        "total": stored.get("total_line") is None,
+        "home_tt": stored.get("home_tt_line") is None,
+        "away_tt": stored.get("away_tt_line") is None,
+    }
     odds: Dict[str, Dict[str, Any]] = {}
     for key, meta in (stored.get("odds") or {}).items():
         if isinstance(meta, dict) and (meta.get("odds") is not None or meta.get("odds_input")):
@@ -574,9 +583,22 @@ def _frozen_analysis(
         for odds_key, odds_value in fallback_odds.items():
             odds.setdefault(odds_key, odds_value)
 
-    # Base de mercado para push/lineas, y luego se sobrescribe con las
-    # probabilidades exactas que se guardaron antes del partido.
-    probs = market_probabilities(projection, lines, weights)
+    # Base recalculada con las líneas disponibles (incluidas las de market_lines
+    # cuando faltaban en predictions). Luego se restauran las probabilidades
+    # guardadas SOLO para mercados cuya línea sí venía en la predicción: si la
+    # línea guardada era NULL, la probabilidad almacenada pudo calcularse con
+    # una línea sugerida por el modelo y quedaba artificialmente cerca de 50%.
+    probs = market_probabilities(projection, lines, weights, odds=odds)
+    _missing_by_prob_key = {
+        "spread_home": stored_missing_lines["spread_home"],
+        "spread_away": stored_missing_lines["spread_home"],
+        "over": stored_missing_lines["total"],
+        "under": stored_missing_lines["total"],
+        "home_tt_over": stored_missing_lines["home_tt"],
+        "home_tt_under": stored_missing_lines["home_tt"],
+        "away_tt_over": stored_missing_lines["away_tt"],
+        "away_tt_under": stored_missing_lines["away_tt"],
+    }
     for prob_key, column in (
         ("ml_home", "prob_home_ml"),
         ("ml_away", "prob_away_ml"),
@@ -589,9 +611,17 @@ def _frozen_analysis(
         ("away_tt_over", "prob_away_tt_over"),
         ("away_tt_under", "prob_away_tt_under"),
     ):
+        if _missing_by_prob_key.get(prob_key):
+            continue
         value = stored.get(column)
         if value is not None:
             probs[prob_key] = float(value)
+    recomputed_line_markets = [
+        key for key, missing in stored_missing_lines.items()
+        if missing and lines.get(key) is not None
+    ]
+    probs["prediction_lines_missing"] = dict(stored_missing_lines)
+    probs["lines_recomputed_from_market"] = recomputed_line_markets
     probs["lines"] = lines
     probs["market_lines"] = dict(lines)
 
@@ -600,6 +630,15 @@ def _frozen_analysis(
     )
     stored_ev = stored.get("ev") or {}
     for row in markets:
+        _market_name = row.get("market")
+        _line_missing = (
+            (_market_name == "spread" and stored_missing_lines["spread_home"])
+            or (_market_name == "total" and stored_missing_lines["total"])
+            or (_market_name == "tt_home" and stored_missing_lines["home_tt"])
+            or (_market_name == "tt_away" and stored_missing_lines["away_tt"])
+        )
+        if _line_missing:
+            continue
         value = stored_ev.get(row.get("key"))
         if value is None:
             continue
@@ -634,14 +673,15 @@ def _frozen_analysis(
     pred_for_picks["total_line"] = lines.get("total")
     pred_for_picks["home_abbr"] = game.get("home_abbr")
     pred_for_picks["away_abbr"] = game.get("away_abbr")
-    # Añadir probabilidades de market_probabilities para two_picks_from_prediction
+    # Añadir probabilidades de market_probabilities para two_picks_from_prediction.
+    # OJO: las claves que devuelve market_probabilities NO llevan prefijo "prob_".
     if probs:
-        pred_for_picks["prob_over"] = probs.get("prob_over")
-        pred_for_picks["prob_under"] = probs.get("prob_under")
-        pred_for_picks["prob_home_spread"] = probs.get("prob_home_spread")
-        pred_for_picks["prob_away_spread"] = probs.get("prob_away_spread")
-        pred_for_picks["prob_home_ml"] = probs.get("prob_home_ml")
-        pred_for_picks["prob_away_ml"] = probs.get("prob_away_ml")
+        pred_for_picks["prob_over"] = probs.get("over")
+        pred_for_picks["prob_under"] = probs.get("under")
+        pred_for_picks["prob_home_spread"] = probs.get("spread_home")
+        pred_for_picks["prob_away_spread"] = probs.get("spread_away")
+        pred_for_picks["prob_home_ml"] = probs.get("ml_home")
+        pred_for_picks["prob_away_ml"] = probs.get("ml_away")
     if pred_for_picks.get("actual_home_score") is None:
         pred_for_picks["actual_home_score"] = game.get("home_score")
     if pred_for_picks.get("actual_away_score") is None:
@@ -665,6 +705,8 @@ def _frozen_analysis(
             pred_for_picks, game.get("home_abbr"), game.get("away_abbr")
         ),
         "stats_available": bool(features.get("home") and features.get("away")),
+        "prediction_lines_missing": dict(stored_missing_lines),
+        "lines_recomputed_from_market": recomputed_line_markets,
         "stats_coverage": {},
         "injuries": home_injuries + away_injuries,
         "frozen": True,
