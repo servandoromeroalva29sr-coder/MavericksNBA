@@ -105,14 +105,31 @@ def _split_quarters(total: Any) -> Optional[List[int]]:
 
 
 def build_parleys(games: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Recolecta TODOS los picks del día (Total + mejor Lado), los ordena por
-    probabilidad (desempate por EV) y construye Parley de 3 y Parley de 6."""
+    """Recolecta picks con valor (EV > 0) del día y construye Parley de 3 y 6.
+
+    La probabilidad combinada usa el producto de las legs (Total+Lado del mismo
+    partido son independientes en el espacio latente M/T) y el EV combinado se
+    deriva de la cuota total: EV% = (P_conjunta * cuota_total - 1) * 100.
+    No se suman los EV individuales.
+    """
     picks: List[Dict[str, Any]] = []
+    seen_keys = set()
     for gm in games:
         matchup = f"{gm['away']['abbr']} @ {gm['home']['abbr']}"
         for p in gm.get("two_picks", []):
-            if p.get("prob") is None:
+            if p.get("prob") is None or p.get("ev_pct") is None:
                 continue
+            try:
+                ev_pct = float(p.get("ev_pct"))
+            except (TypeError, ValueError):
+                continue
+            if ev_pct <= 0:
+                continue
+            key = (gm["game_id"], p.get("market"), p.get("selection"))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            odds = p.get("odds")
             picks.append({
                 "game_id": gm["game_id"],
                 "matchup": matchup,
@@ -121,21 +138,28 @@ def build_parleys(games: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "label": p.get("label"),
                 "prob": p.get("prob"),
                 "ev_pct": p.get("ev_pct"),
+                "odds": float(odds) if odds is not None else None,
                 "line": p.get("line"),
                 "reason": p.get("reason"),
             })
-    picks.sort(key=lambda x: (x.get("prob") or 0, x.get("ev_pct") or 0), reverse=True)
+    picks.sort(key=lambda x: (x.get("ev_pct") or 0, x.get("prob") or 0), reverse=True)
 
     def combine(legs: List[Dict[str, Any]]) -> Dict[str, Any]:
         prob = 1.0
-        ev = 0.0
+        combined_odds = 1.0
+        all_odds = True
         for l in legs:
             prob *= (l.get("prob") or 0)
-            ev += (l.get("ev_pct") or 0)
+            if l.get("odds") is not None and float(l.get("odds") or 0) > 1:
+                combined_odds *= float(l.get("odds"))
+            else:
+                all_odds = False
+        combined_ev = ((prob * (combined_odds - 1.0) - (1.0 - prob)) * 100.0) if all_odds and legs else None
         return {
             "legs": legs,
-            "combined_prob": round(prob, 4),
-            "combined_ev": round(ev, 2),
+            "combined_prob": round(prob, 4) if legs else 0.0,
+            "combined_odds": round(combined_odds, 4) if all_odds and legs else None,
+            "combined_ev": round(combined_ev, 2) if combined_ev is not None else None,
             "count": len(legs),
         }
 
@@ -842,6 +866,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "label": label,
                 "line": c["line"],
                 "prob": c["prob"],
+                "odds": c.get("odds"),
                 "ev_pct": c["ev_pct"],
                 "reason": reason,
             })
@@ -861,7 +886,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             if _p.get("market") == "total" and total_line is not None and exp_total_val is not None:
                 # Build analytical reason for Total
                 delta = float(exp_total_val) - float(total_line)
-                if total_side == "Over":
+                if _p.get("selection") == "over":
                     # Over: look for weak defenses (high DRtg) or fast pace
                     weak_def = []
                     if home_drtg_v is not None and home_drtg_v > 112:
@@ -887,37 +912,31 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         f"proyecta {float(exp_total_val):.1f} pts, bajo la línea de {float(total_line):.1f} "
                         f"(margen {delta:+.1f} pts)."
                     )
-            elif _p.get("market") in ("spread", "ml") and side_line is not None and exp_margin_val is not None:
+            elif _p.get("market") in ("spread", "ml") and exp_margin_val is not None:
                 # Build analytical reason for Spread/ML
                 margin = float(exp_margin_val)
                 home_net = (home_ortg_v - home_drtg_v) if (home_ortg_v is not None and home_drtg_v is not None) else None
                 away_net = (away_ortg_v - away_drtg_v) if (away_ortg_v is not None and away_drtg_v is not None) else None
                 
                 if _p.get("market") == "spread":
-                    fav = g['home_abbr'] if margin >= 0 else g['away_abbr']
-                    dog = g['away_abbr'] if margin >= 0 else g['home_abbr']
-                    fav_net = home_net if margin >= 0 else away_net
-                    dog_net = away_net if margin >= 0 else home_net
-                    home_adv = "Como local" if margin >= 0 else "Como visitante"
-                    
+                    pick_team = g['home_abbr'] if _p.get("selection") == "home" else g['away_abbr']
+                    pick_net = home_net if _p.get("selection") == "home" else away_net
+                    pick_prob_pct = float(_p.get("prob") or 0.0) * 100.0
                     _p["reason"] = (
-                        f"El Net Rating de {fav} ({fav_net:+.1f} pts) domina a {dog} "
-                        f"({dog_net:+.1f} pts). {home_adv}, el modelo proyecta {margin:+.1f} pts de margen. "
-                        f"El mercado ha movido la línea a {_p['label']}, representando valor."
-                        if fav_net is not None and dog_net is not None else
-                        f"El modelo proyecta un margen de {margin:+.1f} pts para {fav} {home_adv.lower()}. "
-                        f"El mercado ha movido la línea a {_p['label']}, representando valor."
+                        f"El modelo proyecta un margen de {margin:+.1f} pts. "
+                        f"{_p['label']} cubre con {pick_prob_pct:.1f}% de probabilidad."
+                        + (f" Net Rating de {pick_team}: {pick_net:+.1f} pts." if pick_net is not None else "")
                     )
                 else:
-                    # ML
-                    fav = g['home_abbr'] if margin >= 0 else g['away_abbr']
-                    home_adv = "localía" if margin >= 0 else "visita"
+                    # ML: la razón debe nombrar al equipo elegido, no al favorito por margen.
+                    pick_team = g['home_abbr'] if _p.get("selection") == "home" else g['away_abbr']
+                    pick_prob_pct = float(_p.get("prob") or 0.0) * 100.0
                     _p["reason"] = (
-                        f"Moneyline {fav}. El modelo proyecta {margin:+.1f} pts de margen "
-                        f"con {home_adv}. "
-                        + (f"Net Rating local {home_net:+.1f} vs visitante {away_net:+.1f}."
+                        f"Moneyline {pick_team} al {pick_prob_pct:.1f}%. "
+                        f"El modelo proyecta un margen de {margin:+.1f} pts."
+                        + (f" Net Rating local {home_net:+.1f} vs visitante {away_net:+.1f}."
                            if home_net is not None and away_net is not None else
-                           "Sin datos de Net Rating disponibles.")
+                           " Sin datos de Net Rating disponibles.")
                     )
 
         # Recent form (L5) SOLO desde team_stats (sin fallback al récord global).
@@ -1008,6 +1027,23 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 if display_probs.get(k) is not None
             },
         }
+        # El footer debe reflejar el mismo Lado elegido en el panel de 2 Picks.
+        _side_ui = next((p for p in two_picks if p.get("market") != "total"), None)
+        if _side_ui:
+            _side_sel = _side_ui.get("selection")
+            _side_team_ui = (
+                g["home_abbr"] if _side_sel == "home" or _side_ui.get("market") == "tt_home"
+                else g["away_abbr"]
+            )
+            game_dict["best_side"] = {
+                "team": _side_team_ui,
+                "market": _side_ui.get("market"),
+                "odds": _fmt_odds(
+                    pred, conn, gid, _side_ui.get("market"),
+                    _side_sel if _side_sel in ("home", "away") else ("home" if _side_ui.get("market") == "tt_home" else "away"),
+                ),
+                "ev_pct": _side_ui.get("ev_pct"),
+            }
         # Fetch injuries for this game
         injuries = db.get_latest_injuries(gid)
         if injuries:
@@ -1330,29 +1366,36 @@ class Dashboard:
                                     if mkt.get("ev_pct") is not None and mkt.get("ev_pct", 0) > 0:
                                         cands.append({ "ev": mkt.get("ev_pct", 0), "g": game, "r": mkt })
                             cands.sort(key=lambda x: x["ev"], reverse=True)
-                            seen_games = set()
-                            seen_markets = set()
+                            seen_slots = set()
                             for c in cands:
                                 g = c["g"]
                                 mkt = c["r"]
                                 market = mkt.get("market")
-                                if market == "total" or (market != "total" and "side" not in seen_markets):
-                                    if market == "spread" or market == "ml":
-                                        seen_markets.add("side")
-                                    seen_games.add(g["game_id"])
-                                    parley_6.append({
-                                        "game_id": g["game_id"],
-                                        "matchup": f"{g['away_abbr']} @ {g['home_abbr']}",
-                                        "market": mkt.get("market"),
-                                        "selection": mkt.get("selection"),
-                                        "label": mkt.get("label"),
-                                        "prob": mkt.get("prob"),
-                                        "odds": mkt.get("odds"),
-                                        "ev_pct": mkt.get("ev_pct"),
-                                        "line": mkt.get("line"),
-                                    })
-                                    if "total" in seen_markets and "side" in seen_markets:
-                                        break
+                                if market == "total":
+                                    slot = "total"
+                                elif market in ("spread", "ml"):
+                                    slot = "side"
+                                elif market in ("tt_home", "tt_away"):
+                                    slot = f"tt:{mkt.get('selection')}"
+                                else:
+                                    continue
+                                slot_key = (g["game_id"], slot)
+                                if slot_key in seen_slots:
+                                    continue
+                                seen_slots.add(slot_key)
+                                parley_6.append({
+                                    "game_id": g["game_id"],
+                                    "matchup": f"{g['away_abbr']} @ {g['home_abbr']}",
+                                    "market": mkt.get("market"),
+                                    "selection": mkt.get("selection"),
+                                    "label": mkt.get("label"),
+                                    "prob": mkt.get("prob"),
+                                    "odds": mkt.get("odds"),
+                                    "ev_pct": mkt.get("ev_pct"),
+                                    "line": mkt.get("line"),
+                                })
+                                if len(parley_6) >= 6:
+                                    break
                             if len(parley_6) > 6:
                                 parley_6 = parley_6[:6]
                             self.db.save_daily_parlay(today_iso, parley_3, parley_6)

@@ -1494,6 +1494,18 @@
       if (o && o > 1) { cp *= p; co *= o; } else { allOdds = false; }
       if (p < 0.4) warns.push(`Prob baja: ${l.label}`);
     }
+    const byGame = new Map();
+    for (const l of state.legs) {
+      if (!byGame.has(l.game_id)) byGame.set(l.game_id, []);
+      byGame.get(l.game_id).push(l);
+    }
+    for (const legs of byGame.values()) {
+      if (legs.length > 2) warns.push("Más de 2 legs del mismo partido: la prob. conjunta mostrada asume independencia.");
+      const markets = new Set(legs.map(l => l.market));
+      if (markets.has("ml") && markets.has("spread")) {
+        warns.push("ML + Spread del mismo partido están correlacionados: la prob. mostrada puede sobreestimar.");
+      }
+    }
     const stake = Number($("#stake")?.value) || 0;
     const payout = allOdds ? co * stake : null;
     const ev = allOdds ? (cp * co - 1) * 100 : null;

@@ -19,6 +19,7 @@ from database import Database, _ROAdapter
 from model_engine import (
     clamp,
     calibrate_probability,
+    ev_per_unit,
     explain_market_consistency,
     build_features,
     build_market_rows,
@@ -673,6 +674,7 @@ def _frozen_analysis(
     pred_for_picks["total_line"] = lines.get("total")
     pred_for_picks["home_abbr"] = game.get("home_abbr")
     pred_for_picks["away_abbr"] = game.get("away_abbr")
+    pred_for_picks["odds"] = odds
     # Añadir probabilidades de market_probabilities para two_picks_from_prediction.
     # OJO: las claves que devuelve market_probabilities NO llevan prefijo "prob_".
     if probs:
@@ -1008,6 +1010,27 @@ def two_picks_from_prediction(
         except (TypeError, ValueError):
             return None
 
+    odds_map = pred.get("odds") or {}
+
+    def _odds_for(market: str, selection: str) -> Optional[float]:
+        raw = odds_map.get(f"{market}:{selection}") if isinstance(odds_map, dict) else None
+        if isinstance(raw, dict):
+            raw = raw.get("odds")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return None
+        return value if value > 1.0 else None
+
+    def _computed_ev(prob: Optional[float], odds: Optional[float], line: Optional[float], kind: str) -> Optional[float]:
+        if prob is None or odds is None:
+            return None
+        p_push = 0.0
+        if line is not None and abs(float(line) - round(float(line))) < 1e-9:
+            p_push = 0.035 if kind == "spread" else 0.030 if kind == "total" else 0.0
+        per_unit = ev_per_unit(float(prob), float(odds), p_push)
+        return round(per_unit * 100.0, 1) if per_unit is not None else None
+
     home_score = pred.get("actual_home_score")
     away_score = pred.get("actual_away_score")
     picks: List[Dict[str, Any]] = []
@@ -1018,14 +1041,15 @@ def two_picks_from_prediction(
         under_p = _prob("prob_under")
         selection = "over" if (over_p or 0.0) >= (under_p or 0.0) else "under"
         prob = over_p if selection == "over" else under_p
+        odds_total = _odds_for("total", selection)
         picks.append({
             "market": "total",
             "selection": selection,
             "label": f"{selection.upper()} {float(total_line):.1f}",
             "prob": prob,
-            "odds": None,
+            "odds": odds_total,
             "line": float(total_line),
-            "ev_pct": _ev(f"total:{selection}"),
+            "ev_pct": _computed_ev(prob, odds_total, total_line, "total") or _ev(f"total:{selection}"),
             "result": _pick_result_from_scores("total", selection, total_line, home_score, away_score),
         })
 
@@ -1036,14 +1060,15 @@ def two_picks_from_prediction(
         selection = "home" if (home_p or 0.0) >= (away_p or 0.0) else "away"
         line = float(spread_line) if selection == "home" else -float(spread_line)
         prob = home_p if selection == "home" else away_p
+        odds_spread = _odds_for("spread", selection)
         picks.append({
             "market": "spread",
             "selection": selection,
             "label": f"{home if selection == 'home' else away} Spread {line:+.1f}",
             "prob": prob,
-            "odds": None,
+            "odds": odds_spread,
             "line": line,
-            "ev_pct": _ev(f"spread:{selection}"),
+            "ev_pct": _computed_ev(prob, odds_spread, line, "spread") or _ev(f"spread:{selection}"),
             "result": _pick_result_from_scores("spread", selection, line, home_score, away_score),
         })
     else:
@@ -1051,14 +1076,15 @@ def two_picks_from_prediction(
         away_p = _prob("prob_away_ml")
         selection = "home" if (home_p or 0.0) >= (away_p or 0.0) else "away"
         prob = home_p if selection == "home" else away_p
+        odds_ml = _odds_for("ml", selection)
         picks.append({
             "market": "ml",
             "selection": selection,
             "label": f"{home if selection == 'home' else away} Moneyline",
             "prob": prob,
-            "odds": None,
+            "odds": odds_ml,
             "line": None,
-            "ev_pct": _ev(f"ml:{selection}"),
+            "ev_pct": _computed_ev(prob, odds_ml, None, "ml") or _ev(f"ml:{selection}"),
             "result": _pick_result_from_scores("ml", selection, None, home_score, away_score),
         })
     return picks
