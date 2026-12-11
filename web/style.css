@@ -1125,6 +1125,16 @@ img { max-width: 100%; display: block; }
 /* ===== Rendimiento / Aprendizaje ===== */
 .perf-summary{padding:10px 14px;border-radius:8px;background:var(--surface-2,#181e2a);border:1px solid var(--card-border);font-size:13px;color:var(--text-muted);margin-bottom:12px}
 .perf-summary b{color:var(--accent-green);font-variant-numeric:tabular-nums}
+.perf-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.perf-kpi{background:#111714;border:1px solid rgba(34,197,94,.18);border-radius:10px;padding:10px 12px;min-width:0}
+.perf-kpi label{display:block;font-size:9px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:var(--text-faint)}
+.perf-kpi b{display:block;margin-top:4px;font-size:19px;line-height:1;color:var(--text-main);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.perf-kpi span{display:block;margin-top:4px;font-size:10px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.perf-detail-strip{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 12px;margin-bottom:8px;border:1px solid rgba(255,255,255,.06);border-radius:8px;background:rgba(255,255,255,.02);font-size:11px;color:var(--text-muted)}
+.perf-detail-strip b{color:var(--accent-green);font-variant-numeric:tabular-nums}
+.perf-gate{height:6px;border-radius:999px;background:rgba(255,255,255,.06);overflow:hidden;margin-bottom:12px}
+.perf-gate-fill{height:100%;background:var(--accent-green);border-radius:999px;transition:width .3s ease}
+@media (max-width:760px){.perf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .res-badge{font-size:8.5px;font-weight:800;padding:2px 7px;border-radius:4px;letter-spacing:.3px}
 .res-badge.hit{background:var(--accent-green-dim);color:var(--accent-green)}
 .res-badge.miss{background:rgba(239,68,68,0.10);color:var(--red)}

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -36,7 +37,7 @@ from analytics_service import (
     two_picks_from_prediction,
 )
 from agents import agents_status, ask
-from config import APP_NAME, BASE_DIR, DB_PATH, normalize_abbr, team_name, local_today
+from config import APP_NAME, BASE_DIR, DB_PATH, MIN_GAMES_FOR_TRAINING, normalize_abbr, team_name, local_today
 from data_connectors import (
     DataConnector,
     LiveConnector,
@@ -234,20 +235,17 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
     rows = conn.execute(
         """
         SELECT g.game_id, g.game_date, g.home_abbr, g.away_abbr,
-               g.home_score, g.away_score,
-               p.spread_line, p.total_line,
-               p.prob_over, p.prob_under,
-               p.prob_home_spread, p.prob_away_spread,
-               p.prob_home_ml, p.prob_away_ml
+               g.home_score, g.away_score, g.status,
+               p.*
         FROM games g
         JOIN predictions p ON p.game_id = g.game_id
         WHERE g.status = 'Final'
+          AND g.home_score IS NOT NULL AND g.away_score IS NOT NULL
           AND g.game_date >= date('now', ?)
-        ORDER BY g.game_date DESC
+        ORDER BY g.game_date DESC, g.start_time DESC
         """,
         (f"-{days} days",),
     ).fetchall()
-    conn.close()
 
     history: List[Dict[str, Any]] = []
     hits = misses = 0
@@ -260,75 +258,286 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
         as_ = float(as_)
         total = hs + as_
         matchup = f"{r['away_abbr']} @ {r['home_abbr']}"
+        pred = dict(r)
+        pred["actual_home_score"] = hs
+        pred["actual_away_score"] = as_
 
-        # Pick Total
-        if r["total_line"] is not None:
-            over = (r["prob_over"] or 0) >= (r["prob_under"] or 0)
-            sel = "Over" if over else "Under"
-            if total == float(r["total_line"]):
-                res = "push"
-            elif (over and total > float(r["total_line"])) or (not over and total < float(r["total_line"])):
-                res = "hit"
+        missing_spread = pred.get("spread_line") is None
+        missing_total = pred.get("total_line") is None
+        missing_home_tt = pred.get("home_tt_line") is None
+        missing_away_tt = pred.get("away_tt_line") is None
+
+        pred_eff = effective_prediction_lines(db, pred) or pred
+
+        # Si la predicción se generó sin línea real, recalcular SOLO para lectura
+        # con la línea vigente de market_lines. No se escribe la BD.
+        if pred.get("exp_margin") is not None and pred.get("exp_total") is not None:
+            try:
+                ml_rows = conn.execute(
+                    "SELECT market,selection,line,odds FROM market_lines WHERE game_id=?",
+                    (pred.get("game_id"),),
+                ).fetchall()
+            except Exception:
+                ml_rows = []
+            ml_map = {
+                f"{x['market']}:{x['selection']}": {"line": x["line"], "odds": x["odds"]}
+                for x in ml_rows
+                if x["selection"] in ("home", "away", "over", "under")
+            }
+            if (
+                (missing_spread and pred_eff.get("spread_line") is not None)
+                or (missing_total and pred_eff.get("total_line") is not None)
+                or (missing_home_tt and pred_eff.get("home_tt_line") is not None)
+                or (missing_away_tt and pred_eff.get("away_tt_line") is not None)
+            ):
+                proj = {
+                    "exp_margin": float(pred.get("exp_margin") or 0.0),
+                    "exp_total": float(pred.get("exp_total") or 0.0),
+                    "home_pts": float(pred.get("home_pts") or 0.0),
+                    "away_pts": float(pred.get("away_pts") or 0.0),
+                    "possessions": float(pred.get("home_poss") or pred.get("away_poss") or 99.4),
+                    "league": {"pace": 99.4},
+                }
+                lines_for_probs: Dict[str, Any] = {}
+                if pred_eff.get("spread_line") is not None:
+                    lines_for_probs["spread_home"] = float(pred_eff.get("spread_line"))
+                if pred_eff.get("total_line") is not None:
+                    lines_for_probs["total"] = float(pred_eff.get("total_line"))
+                if pred_eff.get("home_tt_line") is not None:
+                    lines_for_probs["home_tt"] = float(pred_eff.get("home_tt_line"))
+                if pred_eff.get("away_tt_line") is not None:
+                    lines_for_probs["away_tt"] = float(pred_eff.get("away_tt_line"))
+                odds_for_probs = {
+                    k: {"odds": v.get("odds")}
+                    for k, v in ml_map.items()
+                }
+                try:
+                    weights_now = db.get_active_weights() if db is not None and hasattr(db, "get_active_weights") else {}
+                except Exception:
+                    weights_now = {}
+                try:
+                    computed = market_probabilities(proj, lines_for_probs, weights_now, odds=odds_for_probs)
+                except Exception:
+                    computed = {}
+                if isinstance(computed, dict):
+                    if missing_total:
+                        if computed.get("over") is not None:
+                            pred_eff["prob_over"] = computed.get("over")
+                        if computed.get("under") is not None:
+                            pred_eff["prob_under"] = computed.get("under")
+                    if missing_spread:
+                        if computed.get("spread_home") is not None:
+                            pred_eff["prob_home_spread"] = computed.get("spread_home")
+                        if computed.get("spread_away") is not None:
+                            pred_eff["prob_away_spread"] = computed.get("spread_away")
+                    if missing_home_tt:
+                        if computed.get("home_tt_over") is not None:
+                            pred_eff["prob_home_tt_over"] = computed.get("home_tt_over")
+                        if computed.get("home_tt_under") is not None:
+                            pred_eff["prob_home_tt_under"] = computed.get("home_tt_under")
+                    if missing_away_tt:
+                        if computed.get("away_tt_over") is not None:
+                            pred_eff["prob_away_tt_over"] = computed.get("away_tt_over")
+                        if computed.get("away_tt_under") is not None:
+                            pred_eff["prob_away_tt_under"] = computed.get("away_tt_under")
+                    pred_eff["odds"] = odds_for_probs
+
+        picks = two_picks_from_prediction(pred_eff, r["home_abbr"], r["away_abbr"])
+        for pick in picks:
+            res = pick.get("result")
+            if res not in ("hit", "miss", "push"):
+                continue
+            market = pick.get("market")
+            if market == "total":
+                selection_disp = "Over" if pick.get("selection") == "over" else "Under"
+                actual_disp = total
+            elif market == "spread":
+                selection_disp = r["home_abbr"] if pick.get("selection") == "home" else r["away_abbr"]
+                actual_disp = hs - as_
+            elif market == "ml":
+                selection_disp = r["home_abbr"] if pick.get("selection") == "home" else r["away_abbr"]
+                actual_disp = hs - as_
             else:
-                res = "miss"
+                selection_disp = str(pick.get("label") or pick.get("selection") or "")
+                actual_disp = total
             history.append({
                 "game_date": r["game_date"], "matchup": matchup,
-                "market": "total", "selection": sel,
-                "line": r["total_line"], "actual": total, "result": res,
+                "market": market, "selection": selection_disp,
+                "line": pick.get("line"), "actual": actual_disp, "result": res,
             })
             hits += res == "hit"
             misses += res == "miss"
-
-        # Pick Lado: elegir mejor de Spread vs Moneyline (igual que el motor)
-        home_sp = r["prob_home_spread"] or 0
-        away_sp = r["prob_away_spread"] or 0
-        home_ml = r["prob_home_ml"] or 0
-        away_ml = r["prob_away_ml"] or 0
-        best_spread = max(home_sp, away_sp)
-        best_ml = max(home_ml, away_ml)
-        
-        if r["spread_line"] is not None and best_spread >= best_ml:
-            # Spread pick
-            home_side = home_sp >= away_sp
-            sel = r["home_abbr"] if home_side else r["away_abbr"]
-            spread = float(r["spread_line"])
-            if home_side:
-                # Home covers if home_margin + spread > 0
-                adj = (hs - as_) + spread
-                res = "hit" if adj > 0 else ("push" if adj == 0 else "miss")
-            else:
-                # Away covers if away_margin - spread > 0
-                adj = (as_ - hs) - spread
-                res = "hit" if adj > 0 else ("push" if adj == 0 else "miss")
-            history.append({
-                "game_date": r["game_date"], "matchup": matchup,
-                "market": "spread", "selection": sel,
-                "line": spread if home_side else -spread, "actual": hs - as_, "result": res,
-            })
-        else:
-            # ML pick
-            home_side = home_ml >= away_ml
-            sel = r["home_abbr"] if home_side else r["away_abbr"]
-            if hs == as_:
-                res = "push"
-            elif (home_side and hs > as_) or (not home_side and as_ > hs):
-                res = "hit"
-            else:
-                res = "miss"
-            history.append({
-                "game_date": r["game_date"], "matchup": matchup,
-                "market": "ml", "selection": sel,
-                "line": None, "actual": hs - as_, "result": res,
-            })
-        hits += res == "hit"
-        misses += res == "miss"
+    conn.close()
     total_picks = hits + misses
+
+    # Métricas P2 desde predicciones liquidadas (solo lectura).
+    metrics: Dict[str, Any] = {}
+    try:
+        settled_rows: List[Dict[str, Any]] = []
+        if db is not None and hasattr(db, "get_settled_predictions"):
+            settled_rows = db.get_settled_predictions(limit=1000) or []
+
+        def _market_counts(key: str) -> Dict[str, Any]:
+            vals = []
+            for r in settled_rows:
+                v = r.get(key) if isinstance(r, dict) else None
+                if v is not None:
+                    try:
+                        vals.append(int(float(v)))
+                    except (TypeError, ValueError):
+                        pass
+            h = sum(1 for v in vals if v == 1)
+            m = sum(1 for v in vals if v == 0)
+            pu = sum(1 for v in vals if v < 0)
+            decided = h + m
+            return {
+                "hits": h,
+                "misses": m,
+                "pushes": pu,
+                "total": len(vals),
+                "accuracy": round(h / decided, 4) if decided else None,
+            }
+
+        _pairs: List[tuple[float, int]] = []
+        _err_m: List[float] = []
+        _err_t: List[float] = []
+        _clv_vals: List[float] = []
+        _clv_pct_vals: List[float] = []
+        for r in settled_rows:
+            if not isinstance(r, dict):
+                continue
+            try:
+                am = float(r.get("actual_margin")) if r.get("actual_margin") is not None else None
+            except (TypeError, ValueError):
+                am = None
+            try:
+                at = float(r.get("actual_total")) if r.get("actual_total") is not None else None
+            except (TypeError, ValueError):
+                at = None
+            if r.get("prob_home_ml") is not None and am is not None:
+                p_ml = min(0.999, max(0.001, float(r.get("prob_home_ml"))))
+                _pairs.append((p_ml, 1 if am > 0 else 0))
+            if am is not None and r.get("exp_margin") is not None:
+                _err_m.append(abs(am - float(r.get("exp_margin"))))
+            elif r.get("err_margin") is not None:
+                try:
+                    _err_m.append(abs(float(r.get("err_margin"))))
+                except (TypeError, ValueError):
+                    pass
+            if at is not None and r.get("exp_total") is not None:
+                _err_t.append(abs(at - float(r.get("exp_total"))))
+            elif r.get("err_total") is not None:
+                try:
+                    _err_t.append(abs(float(r.get("err_total"))))
+                except (TypeError, ValueError):
+                    pass
+            for _k in ("clv_ml", "clv_spread", "clv_total"):
+                if r.get(_k) is not None:
+                    try:
+                        _clv_vals.append(float(r.get(_k)))
+                    except (TypeError, ValueError):
+                        pass
+            for _k in ("clv_ml_pct", "clv_spread_pct", "clv_total_pct"):
+                if r.get(_k) is not None:
+                    try:
+                        _clv_pct_vals.append(float(r.get(_k)))
+                    except (TypeError, ValueError):
+                        pass
+
+        _log_loss = None
+        _brier = None
+        _reliability = None
+        _resolution = None
+        _uncertainty = None
+        _ada_ece = None
+        if _pairs:
+            _log_loss = round(sum(-(y * math.log(p) + (1 - y) * math.log(1.0 - p)) for p, y in _pairs) / len(_pairs), 6)
+            _brier = round(sum((p - y) ** 2 for p, y in _pairs) / len(_pairs), 6)
+            _sorted = sorted(_pairs, key=lambda x: x[0])
+            _n = len(_sorted)
+            _n_bins = 10 if _n >= 100 else 5 if _n >= 50 else 3
+            _bin_size = max(1, _n // _n_bins)
+            _y_bar = sum(y for _, y in _sorted) / _n if _n else 0.0
+            _rel = 0.0
+            _res = 0.0
+            _ece = 0.0
+            for _start in range(0, _n, _bin_size):
+                _chunk = _sorted[_start:_start + _bin_size]
+                if not _chunk:
+                    continue
+                _nk = len(_chunk)
+                _pk = sum(p for p, _ in _chunk) / _nk
+                _yk = sum(y for _, y in _chunk) / _nk
+                _rel += _nk * (_pk - _yk) ** 2
+                _res += _nk * (_yk - _y_bar) ** 2
+                _ece += (_nk / _n) * abs(_pk - _yk)
+            _reliability = round(_rel / _n, 6) if _n else None
+            _resolution = round(_res / _n, 6) if _n else None
+            _uncertainty = round(_y_bar * (1.0 - _y_bar), 6)
+            _ada_ece = round(_ece, 6)
+
+        def _mae_rmse(vals: List[float]) -> tuple[Optional[float], Optional[float]]:
+            if not vals:
+                return None, None
+            mae = sum(vals) / len(vals)
+            rmse = math.sqrt(sum(v * v for v in vals) / len(vals))
+            return round(mae, 2), round(rmse, 2)
+
+        _mae_m, _rmse_m = _mae_rmse(_err_m)
+        _mae_t, _rmse_t = _mae_rmse(_err_t)
+        _clv_mean_pct = None
+        if _clv_pct_vals:
+            _clv_mean_pct = round(sum(_clv_pct_vals) / len(_clv_pct_vals), 2)
+        elif _clv_vals:
+            _clv_mean_pct = round((sum(_clv_vals) / len(_clv_vals)) * 100.0, 2)
+
+        try:
+            _samples_count = int(db.count_training_samples()) if db is not None and hasattr(db, "count_training_samples") else len(settled_rows)
+        except Exception:
+            _samples_count = len(settled_rows)
+        try:
+            _weights_now = db.get_active_weights() if db is not None and hasattr(db, "get_active_weights") else {}
+        except Exception:
+            _weights_now = {}
+
+        metrics = {
+            "n_settled": len(settled_rows),
+            "by_market": {
+                "ml": _market_counts("res_ml"),
+                "spread": _market_counts("res_spread"),
+                "total": _market_counts("res_total"),
+                "tt_home": _market_counts("res_home_tt"),
+                "tt_away": _market_counts("res_away_tt"),
+            },
+            "brier_ml": _brier,
+            "log_loss_ml": _log_loss,
+            "brier_reliability": _reliability,
+            "brier_resolution": _resolution,
+            "brier_uncertainty": _uncertainty,
+            "ada_ece": _ada_ece,
+            "mae_margin": _mae_m,
+            "mae_total": _mae_t,
+            "rmse_margin": _rmse_m,
+            "rmse_total": _rmse_t,
+            "clv_mean_pct": _clv_mean_pct,
+            "clv_count": len(_clv_pct_vals) or len(_clv_vals),
+            "training_samples": _samples_count,
+            "minimum_samples": int(MIN_GAMES_FOR_TRAINING),
+            "sample_progress_pct": round(100.0 * _samples_count / float(MIN_GAMES_FOR_TRAINING), 1) if MIN_GAMES_FOR_TRAINING else None,
+            "weights_version": _weights_now.get("version") if isinstance(_weights_now, dict) else None,
+            "margin_sd": _weights_now.get("margin_sd") if isinstance(_weights_now, dict) else None,
+            "total_sd": _weights_now.get("total_sd") if isinstance(_weights_now, dict) else None,
+        }
+    except Exception:
+        metrics = {}
+
     return {
         "history": history,
         "hits": hits,
         "misses": misses,
         "total": total_picks,
         "accuracy": round(hits / total_picks, 3) if total_picks > 0 else 0,
+        "metrics": metrics,
     }
 
 

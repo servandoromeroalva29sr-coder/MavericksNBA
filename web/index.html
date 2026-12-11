@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1017">
+  <link rel="stylesheet" href="/style.css?v=1018">
 </head>
 <body>
   <div class="dashboard">
@@ -365,8 +365,33 @@
 
       <section id="performance-view" class="view-section" hidden>
         <h2 class="section-title">Rendimiento</h2>
+        {% set pm = perf_history.metrics or {} %}
+        {% set bym = pm.by_market or {} %}
+        <div class="perf-kpis" id="performance-content">
+          <div class="perf-kpi"><label>Liquidados</label><b>{{ pm.n_settled if pm.n_settled is defined else perf_history.total }}</b><span>partidos liquidados</span></div>
+          <div class="perf-kpi"><label>Acierto picks</label><b>{{ ((perf_history.accuracy or 0) * 100)|round(1) }}%</b><span>{{ perf_history.hits }} aciertos · {{ perf_history.misses }} fallos</span></div>
+          <div class="perf-kpi"><label>Brier ML</label><b>{{ pm.brier_ml if pm.brier_ml is not none else '—' }}</b><span>calibración ML</span></div>
+          <div class="perf-kpi"><label>Log-Loss ML</label><b>{{ pm.log_loss_ml if pm.log_loss_ml is not none else '—' }}</b><span>menor es mejor</span></div>
+          <div class="perf-kpi"><label>AdaECE</label><b>{{ pm.ada_ece if pm.ada_ece is not none else '—' }}</b><span>error calibración</span></div>
+          <div class="perf-kpi"><label>MAE margen</label><b>{{ pm.mae_margin if pm.mae_margin is not none else '—' }}</b><span>error medio</span></div>
+          <div class="perf-kpi"><label>MAE total</label><b>{{ pm.mae_total if pm.mae_total is not none else '—' }}</b><span>error medio</span></div>
+          <div class="perf-kpi"><label>Muestra gate</label><b>{{ pm.training_samples if pm.training_samples is defined else '—' }}/{{ pm.minimum_samples if pm.minimum_samples is defined else '—' }}</b><span>entrenamiento</span></div>
+        </div>
+        <div class="perf-detail-strip">
+          <span>Reliability <b>{{ pm.brier_reliability if pm.brier_reliability is not none else '—' }}</b></span>
+          <span>Resolution <b>{{ pm.brier_resolution if pm.brier_resolution is not none else '—' }}</b></span>
+          <span>Uncertainty <b>{{ pm.brier_uncertainty if pm.brier_uncertainty is not none else '—' }}</b></span>
+          <span>CLV medio <b>{{ pm.clv_mean_pct if pm.clv_mean_pct is not none else '—' }}{% if pm.clv_mean_pct is not none %}%{% endif %}</b></span>
+          <span>ML <b>{{ (((bym.ml or {}).accuracy or 0) * 100)|round(1) }}%</b></span>
+          <span>Spread <b>{{ (((bym.spread or {}).accuracy or 0) * 100)|round(1) }}%</b></span>
+          <span>Total <b>{{ (((bym.total or {}).accuracy or 0) * 100)|round(1) }}%</b></span>
+          <span>Pesos <b>v{{ pm.weights_version if pm.weights_version is not none else '—' }}</b></span>
+        </div>
+        <div class="perf-gate" aria-label="Progreso de muestra para calibración">
+          <div class="perf-gate-fill" style="width:{{ [pm.sample_progress_pct or 0, 100]|min }}%"></div>
+        </div>
         <div class="perf-summary">
-          Récord del Modelo: <b>{{ perf_history.hits }}</b> Aciertos - <b>{{ perf_history.misses }}</b> Fallos ({{ (perf_history.accuracy*100)|round(0) }}% de efectividad)
+          Récord del Modelo: <b>{{ perf_history.hits }}</b> Aciertos - <b>{{ perf_history.misses }}</b> Fallos ({{ (perf_history.accuracy*100)|round(1) }}% de efectividad)
         </div>
         <table class="data-table">
           <thead><tr><th>Fecha</th><th>Partido</th><th>Mercado</th><th>Selección</th><th>Línea</th><th>Real</th><th>Estado</th></tr></thead>
@@ -619,7 +644,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1017" defer></script>
+  <script src="/app.js?v=1018" defer></script>
 </body>
 </html>
 
