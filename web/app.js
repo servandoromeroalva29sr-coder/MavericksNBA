@@ -730,22 +730,30 @@
         gcPick.hidden = false;
         gcPick.classList.toggle("locked", !!g.pick_locked);
         const open = state.expanded.has(g.game_id);
-          const rows = twoPicks.map(p => {
-            const marketLabel = p.market === "total" ? "O/U" : (p.market === "spread" ? "SPREAD" : (p.market === "ml" ? "ML" : p.market.toUpperCase()));
+        const totalPick = twoPicks.find(p => p.market === "total");
+        const sidePick = twoPicks.find(p => p.market !== "total");
+        const orderedPicks = [totalPick, sidePick].filter(Boolean);
+        const pickSummary = totalPick && sidePick ? "Alta/Baja + Opcional" : totalPick ? "Alta/Baja" : "Opcional";
+          const rows = orderedPicks.map(p => {
+            const isTotal = p.market === "total";
+            const marketLabel = p.market === "total" ? "TOTAL" : (p.market === "spread" ? "SPREAD" : (p.market === "ml" ? "ML" : String(p.market || "").toUpperCase()));
             const labelText = String(p.label || "—");
             const lineNum = p.line != null ? n(p.line,1) : null;
             // Evita repetir la línea si la etiqueta ya la incluye
             const line = (lineNum != null && !labelText.includes(lineNum)) ? ` ${lineNum}` : "";
-            const prob = p.prob != null ? ` · ${pct(p.prob)}` : "";
-            const ev = p.ev_pct != null ? ` · EV ${sgn(p.ev_pct,1,"%")}` : "";
-          const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
+            const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob)}</span>` : "";
+            const evCls = p.ev_pct == null ? "ev-missing" : (p.ev_pct > 0 ? "ev-pos" : "ev-neg");
+            const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV: Sin línea</span>`;
+            const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
+            const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
           return `
-            <div class="gc-pick-row">
-              <span class="gc-pick-label">${marketLabel}</span>
-              <span class="gc-pick-main">
-                <span class="gc-pick-value">${esc(labelText)}${line}${prob}${ev}</span>
-                ${reason}
-              </span>
+            <div class="gc-pick-row ${isTotal ? "gc-pick-total" : "gc-pick-side"}">
+              <div class="gc-pick-left">
+                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : `OPCIONAL · ${marketLabel}`}</span>
+                <span class="gc-pick-selection">${esc(labelText)}${line}</span>
+              </div>
+              <div class="gc-pick-nums">${prob}${ev}${valueBadge}</div>
+              ${reason}
             </div>`;
         }).join("");
         // Tendencias equipo (L10 del partido)
@@ -754,7 +762,7 @@
         const aTrend = teamTrend(covers, g.away);
         gcPick.innerHTML = `
           <button class="gc-expand" data-id="${g.game_id}" aria-expanded="${open}" type="button">
-            <span class="exp-arrow">${open?"▲":"▼"}</span> 2 picks · ${twoPicks.length === 2 ? "Total + Lado" : twoPicks.length}
+            <span class="exp-arrow">${open?"▲":"▼"}</span> 2 picks · ${pickSummary}
           </button>
           <div class="gc-picks-panel" data-id="${g.game_id}" ${open?"":"hidden"}>
             <div class="gc-trends">
@@ -762,6 +770,7 @@
               <div class="gc-trend"><span class="t-team">${esc(g.home)}</span>${hTrend}</div>
             </div>
             <div class="gc-pick-list">${rows}</div>
+            ${sidePick ? "" : `<div class="gc-pick-optional-empty">Sin pick opcional de ML/Spread</div>`}
           </div>`;
       } else {
         gcPick.hidden = true;

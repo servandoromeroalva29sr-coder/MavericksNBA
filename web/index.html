@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1012">
+  <link rel="stylesheet" href="/style.css?v=1013">
 </head>
 <body>
   <div class="dashboard">
@@ -207,44 +207,88 @@
               </button>
             </div>
             <div class="picks-list">
-              {% for pick in game.two_picks %}
-              <div class="pick-card">
-                <div class="pick-card-header">
-                  <div class="pick-card-market">
-                    <span class="pick-market">{{ pick.market|upper }}</span>
-                    <span class="pick-selection">{{ pick.label }}</span>
-                  </div>
-                  <div class="pick-card-nums">
-                    <span class="pick-prob">Prob: {{ (pick.prob*100)|round(0) if pick.prob is not none else '—' }}%</span>
-                    {% if pick.ev_pct is not none %}
-                    <span class="pick-ev">EV: {{ pick.ev_pct|format_ev }}</span>
-                    {% else %}
-                    <span class="pick-ev pick-ev-missing">EV: Sin línea</span>
-                    {% endif %}
-                  </div>
-                  {% if pick.ev_pct and pick.ev_pct > 5.0 and pick.ev_pct < 15.0 %}
-                  <span class="value-badge">🔥 VALUE</span>
+              {% set picks_ns = namespace(total=none, side=none) %}
+              {% for pick in game.two_picks or [] %}
+                {% if pick.market == 'total' and picks_ns.total is none %}
+                  {% set picks_ns.total = pick %}
+                {% elif pick.market in ('ml', 'spread', 'tt_home', 'tt_away') and picks_ns.side is none %}
+                  {% set picks_ns.side = pick %}
+                {% endif %}
+              {% endfor %}
+              {% set total_pick = picks_ns.total %}
+              {% set side_pick = picks_ns.side %}
+              {% if total_pick %}
+              <div class="pick-card pick-total-card">
+                <div class="pick-left">
+                  <span class="pick-type-badge">ALTA / BAJA · TOTAL</span>
+                  <span class="pick-selection">{{ total_pick.label }}</span>
+                </div>
+                <div class="pick-nums">
+                  <span class="pick-prob">Prob {{ (total_pick.prob*100)|round(0) if total_pick.prob is not none else '—' }}%</span>
+                  {% if total_pick.ev_pct is not none %}
+                  <span class="pick-ev {% if total_pick.ev_pct > 0 %}ev-pos{% elif total_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ total_pick.ev_pct|format_ev }}</span>
+                  {% else %}
+                  <span class="pick-ev ev-missing">EV: Sin línea</span>
+                  {% endif %}
+                  {% if total_pick.ev_pct and total_pick.ev_pct > 5.0 and total_pick.ev_pct < 15.0 %}
+                  <span class="value-badge">VALUE</span>
                   {% endif %}
                 </div>
-                {% if pick.prob is not none %}
-                <div class="pick-confidence-bar">
-                  <div class="pick-confidence-fill" style="width:{{ (pick.prob*100)|round(0) }}%"></div>
+                {% if total_pick.prob is not none %}
+                <div class="pick-conf-bar">
+                  <div class="pick-conf-fill" style="width:{{ (total_pick.prob*100)|round(0) }}%"></div>
                 </div>
                 {% endif %}
               </div>
-              {% endfor %}
+              {% endif %}
+              {% if side_pick %}
+              <div class="pick-card pick-side-card">
+                <div class="pick-left">
+                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}OPCIONAL · ML{% elif side_pick.market == 'spread' %}OPCIONAL · SPREAD{% else %}OPCIONAL · {{ side_pick.market|replace('_', ' ')|upper }}{% endif %}</span>
+                  <span class="pick-selection">{{ side_pick.label }}</span>
+                </div>
+                <div class="pick-nums">
+                  <span class="pick-prob">Prob {{ (side_pick.prob*100)|round(0) if side_pick.prob is not none else '—' }}%</span>
+                  {% if side_pick.ev_pct is not none %}
+                  <span class="pick-ev {% if side_pick.ev_pct > 0 %}ev-pos{% elif side_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ side_pick.ev_pct|format_ev }}</span>
+                  {% else %}
+                  <span class="pick-ev ev-missing">EV: Sin línea</span>
+                  {% endif %}
+                  {% if side_pick.ev_pct and side_pick.ev_pct > 5.0 and side_pick.ev_pct < 15.0 %}
+                  <span class="value-badge">VALUE</span>
+                  {% endif %}
+                </div>
+                {% if side_pick.prob is not none %}
+                <div class="pick-conf-bar">
+                  <div class="pick-conf-fill" style="width:{{ (side_pick.prob*100)|round(0) }}%"></div>
+                </div>
+                {% endif %}
+              </div>
+              {% endif %}
+              {% if not side_pick and total_pick %}
+              <div class="pick-empty pick-optional-empty">
+                <span class="empty-text">Sin pick opcional de ML/Spread</span>
+              </div>
+              {% endif %}
+              {% if not total_pick and not side_pick %}
+              <div class="pick-empty">
+                <span class="empty-text">Sin picks disponibles para este partido</span>
+              </div>
+              {% endif %}
             </div>
             <div class="injury-info">
               <strong>⚠️ Bajas:</strong>
+              {% set all_inj = [] %}
               {% for inj in game.injuries %}
                 {% if inj.status in ['out','doubtful','injured reserve','suspended'] %}
-                <span class="injury-player">{{ inj.team_abbr }} - {{ inj.player_name }} ({{ inj.status|upper }})</span>
+                {% set _ = all_inj.append(inj.team_abbr ~ ': ' ~ inj.player_name ~ ' (' ~ inj.status|upper ~ ')') %}
                 {% endif %}
               {% endfor %}
-              {% set away_out = game.injuries|selectattr('team_abbr','equalto',game.away.abbr)|selectattr('status','in',['out','doubtful','injured reserve','suspended'])|list %}
-              {% set home_out = game.injuries|selectattr('team_abbr','equalto',game.home.abbr)|selectattr('status','in',['out','doubtful','injured reserve','suspended'])|list %}
-              {% if not away_out|length %}<span class="injury-none">{{ game.away.abbr }} - Sin bajas</span>{% endif %}
-              {% if not home_out|length %}<span class="injury-none">{{ game.home.abbr }} - Sin bajas</span>{% endif %}
+              {% if all_inj|length > 0 %}
+                <span class="injury-list">{{ all_inj|join(' · ') }}</span>
+              {% else %}
+                <span class="injury-none">Sin bajas reportadas</span>
+              {% endif %}
             </div>
           </div>
           </article>
@@ -574,7 +618,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1012" defer></script>
+  <script src="/app.js?v=1013" defer></script>
 </body>
 </html>
 

@@ -608,9 +608,13 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         else:
             side_reason = f"Moneyline {side_team}."
 
-        # Construir candidatos de picks (incluye Team Totals) y priorizar edge/EV > umbral
+        # Construir candidatos de picks (incluye Team Totals).
+        # El Total es obligatorio cuando hay línea/probabilidad/cuota: se conserva
+        # siempre la mejor opción OVER/UNDER, aunque quede bajo el umbral de valor.
+        # ML/Spread/TT solo entran al bloque opcional cuando superan el umbral.
         umbral_edge = 0.015
         candidatos = []
+        total_candidatos = []
 
         def _push_spread(linea):
             if linea is None:
@@ -642,8 +646,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     continue
                 ev = _est_ev(float(p), float(d), _push_total(total_line))
                 edge = float(p) - (1.0 / float(d))
-                if edge is not None and edge > umbral_edge and ev is not None:
-                    candidatos.append({
+                if ev is not None:
+                    total_candidatos.append({
                         "market": "total", "selection": sel, "line": total_line,
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
                     })
@@ -705,9 +709,29 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
                     })
 
-        # Ordenar por EV descendente y tomar máximo 2
-        candidatos.sort(key=lambda x: x["ev_pct"], reverse=True)
-        dos_picks = candidatos[:2]
+        # Estructura de la tarjeta: un Total obligatorio (mejor OVER/UNDER por EV)
+        # y un Lado opcional calificado (ML/Spread; TT solo como respaldo).
+        total_candidates = sorted(
+            total_candidatos,
+            key=lambda x: (x["ev_pct"], x["prob"]),
+            reverse=True,
+        )
+        side_candidates = sorted(
+            (c for c in candidatos if c["market"] in ("ml", "spread")),
+            key=lambda x: x["ev_pct"],
+            reverse=True,
+        )
+        if not side_candidates:
+            side_candidates = sorted(
+                (c for c in candidatos if c["market"] in ("tt_home", "tt_away")),
+                key=lambda x: x["ev_pct"],
+                reverse=True,
+            )
+        dos_picks = []
+        if total_candidates:
+            dos_picks.append(total_candidates[0])
+        if side_candidates:
+            dos_picks.append(side_candidates[0])
 
         # Construir two_picks con formato esperado por la UI
         two_picks = []
@@ -974,6 +998,7 @@ if _JINJA2_AVAILABLE:
     _JINJA_ENV = Environment(
         loader=FileSystemLoader(str(WEB_DIR)),
         autoescape=select_autoescape(["html", "xml"]),
+        auto_reload=True,
     )
     _JINJA_ENV.filters["format_spread"] = _format_spread
     _JINJA_ENV.filters["format_ev"] = _format_ev

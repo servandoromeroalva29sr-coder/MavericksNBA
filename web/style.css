@@ -1225,50 +1225,113 @@ img { max-width: 100%; display: block; }
   font-weight: 700;
 }
 .metrics-table td:nth-child(4).weak { color: var(--red); }
-.value-badge{display:inline-block;margin-left:8px;padding:2px 6px;background:var(--accent-green);color:#000;border-radius:4px;font-weight:800;font-size:10px}
-.data-table td.net{color:var(--accent-green);font-weight:800}
-
-/* ===== PANEL DE PICKS (SIMPLIFICADO RADICAL) ===== */
+/* ===== PANEL DE PICKS (ESTILO LIMPIO Y MODERNO) ===== */
 .picks-panel {
+  grid-column: 1 / -1;
   width: 100%;
+  max-width: 100%;
   box-sizing: border-box;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.picks-list {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-@media (max-width: 768px) {
-  .picks-list { grid-template-columns: 1fr; }
-}
-
-.pick-card {
-  background: rgba(255,255,255,0.03);
-  border: 1px solid rgba(255,255,255,0.06);
-  border-radius: 8px;
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  background: #131815;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
 }
 
-.pick-card-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pick-card-market {
+.picks-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 8px;
+}
+
+.picks-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 2px;
+}
+
+.picks-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: 0.4px;
+}
+
+.refresh-injuries-btn {
+  font-size: 14px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+  transition: background 0.2s;
+}
+
+.refresh-injuries-btn:hover {
+  background: rgba(255,255,255,0.08);
+}
+
+/* Tarjeta/fila horizontal de pick: izquierda selección, derecha métricas */
+.pick-card {
+  background: #19201c;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 8px;
+}
+
+.pick-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pick-card:hover {
+  border-color: rgba(0, 230, 118, 0.35);
+  background: rgba(0, 230, 118, 0.04);
+}
+
+/* Badge de tipo de pick: TOTAL o LADO */
+.pick-type-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  font-size: 9px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.pick-total-card .pick-type-badge {
+  background: rgba(0, 230, 118, 0.15);
+  color: var(--accent-green);
+  border: 1px solid rgba(0, 230, 118, 0.3);
+}
+
+.pick-side-card .pick-type-badge {
+  background: rgba(59, 130, 246, 0.15);
+  color: #3b82f6;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+
+/* Fila superior: mercado y selección */
+.pick-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .pick-market {
@@ -1280,144 +1343,304 @@ img { max-width: 100%; display: block; }
 }
 
 .pick-selection {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   color: #fff;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.pick-card-nums {
+/* Derecha de la fila: Prob, EV y badge VALUE como píldoras separadas */
+.pick-nums {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  text-align: right;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  flex-wrap: wrap;
 }
 
 .pick-prob {
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
   font-weight: 800;
   color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.10);
+  border: 1px solid rgba(0, 230, 118, 0.25);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
 }
 
 .pick-ev {
-  font-size: 11px;
-  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.10);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
 }
 
-.pick-ev-missing {
-  color: #f59e0b;
-}
-
-.pick-confidence-bar {
-  height: 4px;
-  background: rgba(255,255,255,0.06);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.pick-confidence-fill {
-  height: 100%;
+.pick-ev.ev-pos {
+  color: #052e16;
   background: var(--accent-green);
-  border-radius: 2px;
-  transition: width 0.3s;
+  border-color: var(--accent-green-strong);
+}
+.pick-ev.ev-neg {
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.10);
+  border-color: rgba(244, 63, 94, 0.35);
+}
+.pick-ev.ev-missing {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.35);
 }
 
 .value-badge {
+  display: inline-flex;
+  align-items: center;
   background: var(--accent-green);
   color: #000;
   font-size: 9px;
   font-weight: 900;
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: 4px;
   white-space: nowrap;
 }
 
-/* ===== INJURY BADGES & INFO ===== */
-.injury-badge {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 6px;
-  padding: 2px 6px;
-  font-size: 10px;
-  font-weight: 800;
-  color: #fff;
-  background: #b91c1c; /* rojo oscuro */
-  border-radius: 999px;
-  white-space: nowrap;
-  line-height: 1;
+/* Barra de confianza: ocupa el ancho completo bajo la fila horizontal */
+.pick-conf-bar {
+  grid-column: 1 / -1;
+  height: 5px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 2px;
+  overflow: hidden;
 }
 
+.pick-conf-fill {
+  height: 100%;
+  background: var(--accent-green);
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+/* Sección de bajas */
 .injury-info {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255,255,255,0.05);
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255,255,255,0.06);
   font-size: 11px;
-  color: var(--text-muted);
   line-height: 1.6;
 }
 
 .injury-info strong {
-  color: #fca5a5; /* rojo claro */
+  color: #fca5a5;
   margin-right: 8px;
+  font-weight: 800;
 }
 
-.injury-player {
-  display: inline-block;
-  margin-right: 12px;
-  padding: 2px 8px;
-  background: rgba(185, 28, 28, 0.15);
-  border-radius: 4px;
+.injury-list {
   color: #fca5a5;
+  font-size: 11px;
   white-space: nowrap;
 }
 
 .injury-none {
-  display: inline-block;
-  margin-right: 12px;
-  padding: 2px 8px;
-  background: rgba(0, 255, 136, 0.08);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: rgba(0, 230, 118, 0.1);
   border-radius: 4px;
   color: var(--accent-green);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Panel vacío cuando no hay picks */
+.pick-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  color: var(--text-muted);
+  font-size: 12px;
+  border-radius: 8px;
+  background: rgba(255,255,255,0.02);
+}
+
+.pick-optional-empty {
+  padding: 10px 12px;
+  border: 1px dashed rgba(255,255,255,0.12);
+  background: transparent;
+}
+
+/* Renderer dinámico (app.js): panel y filas con la misma especificación visual */
+.gc-picks-panel {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: #131815;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gc-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gc-pick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  row-gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #19201c;
+  border: 1px solid rgba(255,255,255,0.08);
+}
+
+.gc-pick-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.gc-pick-type {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
-/* ===== PICKS PANEL HEADER & REFRESH ===== */
-.picks-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid rgba(255,255,255,0.05);
+.gc-pick-total .gc-pick-type {
+  background: rgba(0, 230, 118, 0.15);
+  color: var(--accent-green);
+  border: 1px solid rgba(0, 230, 118, 0.3);
 }
 
-.picks-title {
-  font-size: 13px;
+.gc-pick-side .gc-pick-type {
+  background: rgba(59, 130, 246, 0.15);
+  color: #3b82f6;
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+
+.gc-pick-label {
+  font-size: 10px;
   font-weight: 800;
   color: var(--accent-green);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
-.refresh-injuries-btn {
-  background: transparent;
-  border: 1px solid rgba(255,255,255,0.15);
-  color: var(--text-muted);
-  font-size: 14px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all var(--t);
+.gc-pick-selection {
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.refresh-injuries-btn:hover {
-  background: var(--accent-green-dim);
-  border-color: var(--accent-green);
+.gc-pick-nums {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.gc-pick-prob {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 800;
   color: var(--accent-green);
+  background: rgba(0, 230, 118, 0.10);
+  border: 1px solid rgba(0, 230, 118, 0.25);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
 }
 
-.refresh-injuries-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.gc-pick-ev {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.10);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gc-pick-ev.ev-pos {
+  color: #052e16;
+  background: var(--accent-green);
+  border-color: var(--accent-green-strong);
+}
+.gc-pick-ev.ev-neg {
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.10);
+  border-color: rgba(244, 63, 94, 0.35);
+}
+.gc-pick-ev.ev-missing {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.gc-pick-optional-empty {
+  padding: 10px 12px;
+  border: 1px dashed rgba(255,255,255,0.12);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.gc-pick-reason {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px) {
+  .pick-card,
+  .gc-pick-row {
+    grid-template-columns: 1fr;
+  }
+  .pick-nums,
+  .gc-pick-nums {
+    justify-content: flex-start;
+  }
 }
 
 /* ===== B2B BADGE ===== */
