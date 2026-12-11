@@ -2,7 +2,10 @@
   "use strict";
 
   const state = {
-    date: dateKey(),
+    date: (() => {
+      const q = new URLSearchParams(location.search).get("date");
+      return /^\d{4}-\d{2}-\d{2}$/.test(q || "") ? q : dateKey();
+    })(),
     days: 1,
     gameId: null,
     data: null,
@@ -1609,6 +1612,32 @@
     } catch(e) { console.error("learning refresh:", e); }
   }
 
+  function shiftDateKey(iso, delta) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+    if (!m) return dateKey();
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    d.setDate(d.getDate() + Number(delta || 0));
+    return dateKey(d);
+  }
+
+  function syncDateLabel() {
+    const iso = state.date || dateKey();
+    const dp = $("#date-picker");
+    if (dp) dp.value = iso;
+    const lbl = $("#date-label");
+    if (!lbl) return;
+    const parts = iso.split("-").map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return;
+    const selected = new Date(parts[0], parts[1] - 1, parts[2]);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    if (selected.getTime() === today.getTime()) lbl.textContent = "Hoy";
+    else if (selected.getTime() === tomorrow.getTime()) lbl.textContent = "Mañana";
+    else lbl.textContent = selected.toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+  }
+
   $$(".date-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       $$(".date-btn").forEach(b => b.classList.remove("active"));
@@ -1623,22 +1652,25 @@
   });
 
   $("#date-picker")?.addEventListener("change", (e) => {
+    if (!e.target.value) return;
     state.date = e.target.value;
-    $$(".date-btn").forEach(b => b.classList.remove("active"));
-    const lbl = $("#date-label");
-    if (lbl) {
-      const d = new Date(e.target.value);
-      const today = new Date();
-      today.setHours(0,0,0,0);
-      const tomorrow = new Date(today);
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      if (d.getTime() === today.getTime()) lbl.textContent = "Hoy";
-      else if (d.getTime() === tomorrow.getTime()) lbl.textContent = "Mañana";
-      else lbl.textContent = d.toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
-    }
-    getState();
-    refreshSecondaryViews();
+    state.days = 1;
+    syncDateLabel();
+    window.location.href = `/?date=${encodeURIComponent(state.date)}`;
   });
+
+  $$(".date-nav").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const delta = btn.dataset.dir === "next" ? 1 : -1;
+      const current = new URLSearchParams(location.search).get("date") || state.date || dateKey();
+      state.date = shiftDateKey(current, delta);
+      state.days = 1;
+      syncDateLabel();
+      window.location.href = `/?date=${encodeURIComponent(state.date)}`;
+    });
+  });
+
+  syncDateLabel();
 
   $("#date-label")?.addEventListener("click", () => {
     const dp = $("#date-picker");

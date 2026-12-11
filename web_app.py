@@ -789,11 +789,21 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             key=lambda x: (x["ev_pct"], x["prob"]),
             reverse=True,
         )
-        side_candidates = sorted(
-            (c for c in candidatos if c["market"] in ("ml", "spread")),
+        # Lado opcional: se prioriza SPREAD calificado sobre ML, igual que la
+        # regla canónica de analytics_service. Comparar EV entre ML y Spread
+        # favorece sistemáticamente underdogs ML de cuota larga aunque el
+        # Spread sea la selección de lado más limpia del partido.
+        spread_candidates = sorted(
+            (c for c in candidatos if c["market"] == "spread"),
             key=lambda x: x["ev_pct"],
             reverse=True,
         )
+        ml_candidates = sorted(
+            (c for c in candidatos if c["market"] == "ml"),
+            key=lambda x: x["ev_pct"],
+            reverse=True,
+        )
+        side_candidates = spread_candidates or ml_candidates
         if not side_candidates:
             side_candidates = sorted(
                 (c for c in candidatos if c["market"] in ("tt_home", "tt_away")),
