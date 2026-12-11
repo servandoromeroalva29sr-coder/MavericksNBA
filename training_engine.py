@@ -599,10 +599,16 @@ def bootstrap_samples(db, connector=None, days: int = 45,
 # 3. CALIBRACION
 # ============================================================================
 def _recompute_metrics(samples: Sequence[Dict[str, Any]], weights: Dict[str, float]) -> Dict[str, float]:
+    empty = {"n": 0, "mae_margin": None, "mae_total": None, "brier_ml": None,
+             "log_loss_ml": None, "brier_reliability": None, "brier_resolution": None,
+             "brier_uncertainty": None, "ada_ece": None,
+             "rmse_margin": None, "rmse_total": None, "acc_ml": 0.0}
     if not samples:
-        return {"n": 0, "mae_margin": None, "mae_total": None, "brier_ml": None,
-                "rmse_margin": None, "rmse_total": None, "acc_ml": 0.0}
+        return dict(empty)
     err_m, err_t, briers, hits = [], [], [], []
+    probs_list: list[float] = []
+    outcomes: list[int] = []
+    log_losses: list[float] = []
     for s in samples:
         try:
             proj = project(s["features"], weights)
@@ -614,12 +620,38 @@ def _recompute_metrics(samples: Sequence[Dict[str, Any]], weights: Dict[str, flo
         err_m.append(abs(am - _safe_float(proj.get("exp_margin"))))
         err_t.append(abs(at - _safe_float(proj.get("exp_total"))))
         outcome = 1 if am > 0 else 0
-        briers.append(brier_score(probs["ml_home"], outcome))
-        hits.append(1 if (probs["ml_home"] >= 0.5) == (outcome == 1) else 0)
+        p_home = float(probs.get("ml_home") or 0.5)
+        p_home = min(0.999, max(0.001, p_home))
+        briers.append(brier_score(p_home, outcome))
+        hits.append(1 if (p_home >= 0.5) == (outcome == 1) else 0)
+        probs_list.append(p_home)
+        outcomes.append(outcome)
+        log_losses.append(-(outcome * math.log(p_home) + (1 - outcome) * math.log(1.0 - p_home)))
     n = len(err_m)
     if not n:
-        return {"n": 0, "mae_margin": None, "mae_total": None, "brier_ml": None,
-                "rmse_margin": None, "rmse_total": None, "acc_ml": 0.0}
+        return dict(empty)
+
+    # Murphy (1973) con cubetas de igual masa ordenadas por probabilidad.
+    paired = sorted(zip(probs_list, outcomes), key=lambda x: x[0])
+    n_bins = 10 if n >= 100 else 5 if n >= 50 else 3
+    bin_size = max(1, n // n_bins)
+    y_bar = sum(outcomes) / n if n else 0.0
+    reliability = 0.0
+    resolution = 0.0
+    ada_ece = 0.0
+    for start in range(0, n, bin_size):
+        chunk = paired[start:start + bin_size]
+        if not chunk:
+            continue
+        nk = len(chunk)
+        p_k = sum(p for p, _ in chunk) / nk
+        y_k = sum(o for _, o in chunk) / nk
+        reliability += nk * (p_k - y_k) ** 2
+        resolution += nk * (y_k - y_bar) ** 2
+        ada_ece += (nk / n) * abs(p_k - y_k)
+    reliability /= n
+    resolution /= n
+
     return {
         "n": n,
         "mae_margin": round(sum(err_m) / n, 4),
@@ -627,6 +659,11 @@ def _recompute_metrics(samples: Sequence[Dict[str, Any]], weights: Dict[str, flo
         "rmse_margin": round(math.sqrt(sum(e * e for e in err_m) / n), 4),
         "rmse_total": round(math.sqrt(sum(e * e for e in err_t) / n), 4),
         "brier_ml": round(sum(briers) / n, 6),
+        "log_loss_ml": round(sum(log_losses) / n, 6),
+        "brier_reliability": round(reliability, 6),
+        "brier_resolution": round(resolution, 6),
+        "brier_uncertainty": round(y_bar * (1.0 - y_bar), 6),
+        "ada_ece": round(ada_ece, 6),
         "acc_ml": round(sum(hits) / n, 4),
     }
 
@@ -637,12 +674,15 @@ def _objective(metrics: Dict[str, float]) -> float:
     mae_m = metrics.get("mae_margin")
     mae_t = metrics.get("mae_total")
     brier = metrics.get("brier_ml")
-    acc = metrics.get("acc_ml")
+    log_loss = metrics.get("log_loss_ml")
+    reliability = metrics.get("brier_reliability")
     mae_m = 20.0 if mae_m is None else mae_m
     mae_t = 30.0 if mae_t is None else mae_t
     brier = 0.25 if brier is None else brier
-    acc = 0.5 if acc is None else acc
-    return (mae_m / 12.0) + (mae_t / 18.0) + 0.55 * brier + 0.10 * (1.0 - acc)
+    log_loss = 0.693 if log_loss is None else log_loss
+    reliability = 0.01 if reliability is None else reliability
+    # Sin accuracy: manda la calibración probabilística (Log-Loss + Brier/Murphy).
+    return (mae_m / 12.0) + (mae_t / 18.0) + 0.45 * brier + 0.25 * log_loss + 0.20 * reliability
 
 
 def _chronological_split(
@@ -693,9 +733,9 @@ def _fit_sigmas(samples: Sequence[Dict[str, Any]], weights: Dict[str, float]) ->
         except Exception:
             return default
     return (
-        round(sd(em, DEFAULT_WEIGHTS["margin_sd"], 9.5, 16.0), 2),
-        round(sd(et, DEFAULT_WEIGHTS["total_sd"], 16.0, 23.0), 2),
-        round(sd(ett, DEFAULT_WEIGHTS["team_total_sd"], 11.5, 17.0), 2),
+        round(sd(em, DEFAULT_WEIGHTS["margin_sd"], 11.0, 14.0), 2),
+        round(sd(et, DEFAULT_WEIGHTS["total_sd"], 16.0, 20.0), 2),
+        round(sd(ett, DEFAULT_WEIGHTS["team_total_sd"], 10.5, 14.0), 2),
     )
 
 

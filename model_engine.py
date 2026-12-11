@@ -176,7 +176,7 @@ def fit_isotonic_calibration(probs: List[float], outcomes: List[int]) -> List[Tu
 
 # Nº mínimo de puntos del mapa isotónico para aplicarlo. Con historiales cortos
 # el mapa tiene pocos bins y sobreajusta; en ese caso se usa solo Platt (paramétrico).
-MIN_ISO_MAP_POINTS = 500
+MIN_ISO_MAP_POINTS = 1000
 
 
 def apply_calibration(p_raw: float, platt_a: float, platt_b: float, 
@@ -2160,6 +2160,27 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
         ln["away_tt"] if ln.get("away_tt") is not None else sug["away_tt"]
     )
 
+    # Heterocedasticidad condicional suave: el margen esperado absoluto y el nivel
+    # de línea/total modifican modestamente las SD. No sustituye la estimación por
+    # residuos fuera de muestra (training), solo evita una escala única para todo.
+    margin_sd = max(margin_sd * clamp(1.0 + 0.008 * abs(margin), 1.0, 1.08), 1.0)
+    total_line_scale = clamp(1.0 + 0.05 * ((float(total_line) - 225.0) / 25.0), 0.95, 1.08)
+    total_sd = max(total_sd * total_line_scale, 1.0)
+    sigma_team = math.sqrt((total_sd ** 2 + margin_sd ** 2) / 4.0)
+    tt_sd = max(sigma_team, 1.0)
+    home_tt_sd = tt_sd + float(proj.get("home_tt_sd_extra") or 0)
+    away_tt_sd = tt_sd + float(proj.get("away_tt_sd_extra") or 0)
+
+    def _over_push(mu: float, sd: float, line: float) -> tuple[float, float]:
+        """P(Over) y P(push) con corrección de continuidad ±0.5 en líneas enteras."""
+        sd = max(float(sd), 1e-6)
+        line_f = float(line)
+        if abs(line_f - round(line_f)) < 1e-9:
+            hi = normal_cdf((line_f + 0.5 - float(mu)) / sd)
+            lo = normal_cdf((line_f - 0.5 - float(mu)) / sd)
+            return clamp(1.0 - hi, 0.0, 1.0), clamp(hi - lo, 0.0, 1.0)
+        return clamp(1.0 - normal_cdf((line_f - float(mu)) / sd), 0.0, 1.0), 0.0
+
     # Moneyline
     p_home_ml = clamp(normal_cdf(margin / margin_sd), 0.001, 0.999)
     p_away_ml = clamp(1.0 - p_home_ml, 0.001, 0.999)
@@ -2186,10 +2207,21 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
             p_home_ml = shrink_to_market(p_home_ml, p_mkt_home, w_close)
             p_away_ml = shrink_to_market(p_away_ml, p_mkt_away, w_close)
 
-    # Total: initial calculation
-    p_over = 1.0 - normal_cdf((total_line - total) / total_sd)
-    push_total = 0.030 if abs(total_line - round(total_line)) < 1e-9 else 0.0
-    p_over = clamp(p_over * (1.0 - push_total), 0.001, 0.998)
+    # Total: mezcla bimodal reglamentario/OT. exp_total ya incluye el aporte OT
+    # esperado; para la mezcla se usa exp_total_regulation cuando project() lo entrega.
+    _p_ot = proj.get("p_ot")
+    _p_ot = float(_p_ot) if _p_ot is not None else OT_RATE_BASE * math.exp(-OT_RATE_SENSITIVITY * abs(margin))
+    _p_ot = clamp(_p_ot, 0.0, 0.25)
+    _total_reg = proj.get("exp_total_regulation")
+    _total_reg = float(_total_reg) if _total_reg is not None else float(total - _p_ot * OT_PTS_MEAN)
+    _over_reg, _push_reg = _over_push(_total_reg, total_sd, total_line)
+    _over_ot, _push_ot = _over_push(
+        _total_reg + OT_PTS_MEAN,
+        math.sqrt(total_sd ** 2 + OT_PTS_SD ** 2),
+        total_line,
+    )
+    p_over = clamp((1.0 - _p_ot) * _over_reg + _p_ot * _over_ot, 0.001, 0.998)
+    push_total = clamp((1.0 - _p_ot) * _push_reg + _p_ot * _push_ot, 0.0, 0.08)
     p_under = clamp(1.0 - p_over - push_total, 0.001, 0.998)
 
     # Total: market-aware shrinkage for large model-market discrepancies
@@ -2217,21 +2249,33 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
                 p_under = 1.0 - p_over - push_total
                 p_under = clamp(p_under, 0.001, 0.998)
 
-    # Spread: home_spread negativo = local da puntos
+    # Spread: push exacto por intervalo discreto (±0.5) alrededor del umbral.
     threshold = -spread_home  # margen que debe superar el local
-    p_home_spread = 1.0 - normal_cdf((threshold - margin) / margin_sd)
-    push_spread = 0.035 if abs(spread_home - round(spread_home)) < 1e-9 else 0.0
-    p_home_spread = clamp(p_home_spread * (1.0 - push_spread), 0.001, 0.998)
+    p_home_spread, push_spread = _over_push(margin, margin_sd, threshold)
+    p_home_spread = clamp(p_home_spread, 0.001, 0.998)
     p_away_spread = clamp(1.0 - p_home_spread - push_spread, 0.001, 0.998)
 
-    # Team totals
-    p_home_tt_over = 1.0 - normal_cdf((home_tt_line - home_pts) / home_tt_sd)
-    push_htt = 0.030 if abs(home_tt_line - round(home_tt_line)) < 1e-9 else 0.0
-    p_home_tt_over = clamp(p_home_tt_over * (1.0 - push_htt), 0.001, 0.998)
+    # Team totals: mezcla reglamentario/OT. La prórroga añade puntos a ambos
+    # equipos según su participación en el total reglamentario.
+    _share_home = (float(home_pts) / _total_reg) if _total_reg and _total_reg > 0 else 0.5
+    _share_away = (float(away_pts) / _total_reg) if _total_reg and _total_reg > 0 else 0.5
+    _h_over_reg, _h_push_reg = _over_push(float(home_pts), home_tt_sd, home_tt_line)
+    _h_over_ot, _h_push_ot = _over_push(
+        float(home_pts) + OT_PTS_MEAN * _share_home,
+        math.sqrt(home_tt_sd ** 2 + (OT_PTS_SD * _share_home) ** 2),
+        home_tt_line,
+    )
+    p_home_tt_over = clamp((1.0 - _p_ot) * _h_over_reg + _p_ot * _h_over_ot, 0.001, 0.998)
+    push_htt = clamp((1.0 - _p_ot) * _h_push_reg + _p_ot * _h_push_ot, 0.0, 0.08)
     p_home_tt_under = clamp(1.0 - p_home_tt_over - push_htt, 0.001, 0.998)
-    p_away_tt_over = 1.0 - normal_cdf((away_tt_line - away_pts) / away_tt_sd)
-    push_att = 0.030 if abs(away_tt_line - round(away_tt_line)) < 1e-9 else 0.0
-    p_away_tt_over = clamp(p_away_tt_over * (1.0 - push_att), 0.001, 0.998)
+    _a_over_reg, _a_push_reg = _over_push(float(away_pts), away_tt_sd, away_tt_line)
+    _a_over_ot, _a_push_ot = _over_push(
+        float(away_pts) + OT_PTS_MEAN * _share_away,
+        math.sqrt(away_tt_sd ** 2 + (OT_PTS_SD * _share_away) ** 2),
+        away_tt_line,
+    )
+    p_away_tt_over = clamp((1.0 - _p_ot) * _a_over_reg + _p_ot * _a_over_ot, 0.001, 0.998)
+    push_att = clamp((1.0 - _p_ot) * _a_push_reg + _p_ot * _a_push_ot, 0.0, 0.08)
     p_away_tt_under = clamp(1.0 - p_away_tt_over - push_att, 0.001, 0.998)
 
     # Aplicar calibración Platt/Isotónica
@@ -2269,6 +2313,9 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
         "uncertainty": {
             "margin_sd": round(margin_sd, 2),
             "total_sd": round(total_sd, 2),
+            "sigma_team": round(sigma_team, 2),
+            "pace_scale": round(float(pace_scale), 4),
+            "p_ot": round(float(_p_ot), 4),
             "home_tt_sd": round(home_tt_sd, 2),
             "away_tt_sd": round(away_tt_sd, 2),
         },

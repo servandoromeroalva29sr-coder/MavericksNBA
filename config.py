@@ -236,9 +236,9 @@ DEFAULT_WEIGHTS: Dict[str, float] = {
     "injury_factor": 0.75,     # multiplicador global de impacto por bajas (reducido)
     "pace_blend": 0.78,        # 1.0 = pace puro de ambos equipos
     "rating_shrink": 0.88,     # regresion a la media de ORtg/DRtg
-    "margin_sd": 11.8,         # desviacion tipica del margen
-    "total_sd": 18.4,          # desviacion tipica del total
-    "team_total_sd": 13.2,     # desviacion tipica del total de un equipo
+    "margin_sd": 12.5,         # desviacion tipica del margen
+    "total_sd": 17.5,          # desviacion tipica del total
+    "team_total_sd": 10.8,     # desviacion tipica del total de un equipo
     "ff_weight": 0.45,         # peso del ajuste por Four Factors
     "model_shrink_weight": 0.25,  # confianza del modelo vs mercado (shrinkage logit)
     "max_ev_cap": 0.15,        # tope duro del EV publicado (1.0 = 100%)
@@ -257,14 +257,14 @@ WEIGHT_BOUNDS: Dict[str, tuple] = {
     "injury_factor": (0.0, 1.60),
     "pace_blend": (0.50, 1.00),
     "rating_shrink": (0.70, 1.00),
-    "margin_sd": (8.5, 16.0),
-    "total_sd": (14.0, 23.0),
-    "team_total_sd": (10.0, 17.0),
+    "margin_sd": (11.0, 14.0),
+    "total_sd": (16.0, 20.0),
+    "team_total_sd": (10.0, 14.0),
     "ff_weight": (0.0, 1.0),
 }
 
-MIN_GAMES_FOR_TRAINING = 25
-MIN_GAMES_FOR_BOOTSTRAP = 25
+MIN_GAMES_FOR_TRAINING = 300
+MIN_GAMES_FOR_BOOTSTRAP = 300
 
 
 # ----------------------------------------------------------------------------
