@@ -191,6 +191,7 @@
     const safe = (fn) => { try { fn(); } catch (e) { console.error("render:", e); } };
     // Los partidos se pintan primero (lo más importante).
     safe(() => renderGames(d.games || []));
+    safe(() => updateLiveScoreDom(d.games || []));
     safe(() => renderTopPicks(d.games || [], d.daily_top3));
     safe(() => renderDreamParley(d.games || []));
     if (d.selected) safe(() => renderCenter(d.selected));
@@ -2250,27 +2251,45 @@
     }
   });
 
-  // ---- Auto-actualización de marcadores en vivo (cada 60 s) ----
+  // ---- Marcadores en vivo sobre las tarjetas renderizadas por servidor ----
+  function updateLiveScoreDom(games) {
+    if (!Array.isArray(games)) return;
+    for (const g of games) {
+      if (!g || !g.game_id) continue;
+      const card = document.querySelector(`.game-card[data-game-id="${CSS.escape(String(g.game_id))}"]`);
+      if (!card) continue;
+      const awayScoreEl = card.querySelector(".side-away .team-score");
+      const homeScoreEl = card.querySelector(".side-home .team-score");
+      if (awayScoreEl && g.away_score != null) awayScoreEl.textContent = String(g.away_score);
+      if (homeScoreEl && g.home_score != null) homeScoreEl.textContent = String(g.home_score);
+
+      const stateEl = card.querySelector(".center-cell .game-state");
+      const st = String(g.status || "").toLowerCase();
+      if (stateEl) {
+        if (st.includes("final")) {
+          stateEl.className = "game-state final";
+          stateEl.textContent = "FINAL";
+        } else if (["live", "in_progress", "in progress", "progress"].includes(st)) {
+          stateEl.className = "game-state live";
+          stateEl.innerHTML = `<span class="live-dot"></span>${esc(g.period || "")}º <span class="game-clock">${esc(g.clock || "")}</span>`;
+        } else if (g.start_time) {
+          stateEl.className = "game-state";
+          stateEl.textContent = String(g.start_time);
+        }
+      }
+      if (g.status) card.dataset.status = g.status;
+    }
+  }
+
+  // ---- Auto-actualización de marcadores en vivo (respaldo cada 15 s) ----
   async function refreshLiveScores() {
     const params = new URLSearchParams(location.search);
-    const date = params.get("date") || document.querySelector(".date-pill.is-active")?.dataset.date;
+    const date = params.get("date") || state.date;
     if (!date) return;
     try {
-      const resp = await fetch(`/api/state?date=${date}&days=1`);
+      const resp = await fetch(`/api/state?date=${encodeURIComponent(date)}&days=1`, { cache: "no-store" });
       const data = await resp.json();
-      const live = data.live_games || [];
-      for (const lg of live) {
-        const card = document.querySelector(`.game-card[data-game-id="${lg.game_id}"]`);
-        if (!card) continue;
-        const statusCol = card.querySelector(".status-col");
-        if (!statusCol) continue;
-        statusCol.innerHTML =
-          `<span class="status-badge live"><span class="live-dot"></span>LIVE</span>` +
-          `<span class="live-score-big">${lg.away_score ?? "—"} - ${lg.home_score ?? "—"}</span>` +
-          `<span class="time">${lg.period || ""} ${lg.clock || ""}</span>`;
-        card.dataset.status = "live";
-        card.querySelector(".card-status")?.remove();
-      }
+      updateLiveScoreDom(data.games || data.live_games || []);
     } catch (e) {}
   }
   // ---- Navegación unificada de vistas ----
@@ -2315,7 +2334,7 @@
     document.body.classList.toggle("menu-open");
   });
 
-  setInterval(refreshLiveScores, 60000);
+  setInterval(refreshLiveScores, 15000);
 
   // ---- Matchup Modal ----
   function openMatchupModal(gameId) {

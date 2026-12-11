@@ -1422,9 +1422,9 @@ class Dashboard:
     def _live_overlay(self, days: List[str]) -> Dict[str, Dict[str, Any]]:
         """Overlay de resultados EN VIVO/lectura (ESPN/NBA scoreboard) sin escribir
         la BD: respeta el modo solo lectura y la inmutabilidad de snapshots.
-        Cacheado ~45 s. Prueba varias fuentes públicas ante bloqueos (403)."""
+        Cacheado ~15 s. Prueba varias fuentes públicas ante bloqueos (403)."""
         now = time.time()
-        if self._live_cache and (now - self._live_cache_at) < 45:
+        if self._live_cache and (now - self._live_cache_at) < 15:
             return self._live_cache
         overlay: Dict[str, Dict[str, Any]] = {}
         headers = {
