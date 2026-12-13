@@ -39,6 +39,37 @@ def _db_is_valid(db_path: str) -> bool:
         return False
 
 
+SLIM_MEDIA_URL = (
+    "https://media.githubusercontent.com/media/"
+    "servandoromeroalva29sr-coder/MavericksNBA/main/nba_slim.db"
+)
+
+
+def _ensure_slim_present(db_path: str) -> None:
+    """En Render/Fly sin volumen: si la BD falta o es un puntero LFS (<1 MB),
+    descargarla por HTTP antes de validar. Solo en modo solo lectura para
+    no alterar el flujo local escribible."""
+    if os.environ.get("MAVERICKS_READ_ONLY") != "1":
+        return
+    try:
+        if os.path.exists(db_path) and os.path.getsize(db_path) >= 1_000_000:
+            return
+    except Exception:
+        pass
+    url = os.environ.get("MAVERICKS_SLIM_URL") or SLIM_MEDIA_URL
+    try:
+        import urllib.request
+
+        parent = os.path.dirname(os.path.abspath(db_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        logger.info("Descargando slim a %s ...", db_path)
+        urllib.request.urlretrieve(url, db_path)
+        logger.info("Slim descargada (%d bytes)", os.path.getsize(db_path))
+    except Exception as exc:
+        logger.error("No se pudo descargar la slim: %s", exc)
+
+
 def ensure_database_valid(db_path: str, backup_path: str) -> bool:
     """Ensure a valid database exists, restoring from backup only if needed."""
     # Check if we're in production with Turso - skip local DB validation
@@ -129,6 +160,8 @@ def main() -> int:
         logger.info("Backup path: %s", backup_path)
         logger.info("Backup exists: %s", os.path.exists(backup_path) if backup_path else "N/A (Turso)")
         
+        _ensure_slim_present(db_path)
+
         if not ensure_database_valid(db_path, backup_path):
             logger.error("Base de datos inválida y sin backup válido")
             return 1

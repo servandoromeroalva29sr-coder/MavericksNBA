@@ -5,6 +5,7 @@ services:
   - type: web
     name: mavericks-nba-prediccion
     runtime: docker
+    dockerCommand: python main.py
     plan: free
     healthCheckPath: /api/health
     envVars:
