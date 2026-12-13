@@ -1,0 +1,644 @@
+# -*- coding: utf-8 -*-
+"""Conectores $0 de futbol: ESPN (scoreboard + summary odds, sin clave) como
+fuente primaria y The Odds API como respaldo opcional solo si hay clave
+configurada, con cache/throttle persistido en SQLite (rag_meta) para no
+malgastar llamadas ni creditos.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
+
+ESPN_SLUG = {
+    "PL": "eng.1", "PD": "esp.1", "SA": "ita.1", "BL1": "ger.1", "FL1": "fra.1",
+    "CL": "uefa.champions", "EL": "uefa.europa", "ECL": "uefa.europa.conf",
+}
+ODDSAPI_SPORT = {
+    "PL": "soccer_epl", "PD": "soccer_spain_la_liga", "SA": "soccer_italy_serie_a",
+    "BL1": "soccer_germany_bundesliga", "FL1": "soccer_france_ligue_1",
+    "CL": "soccer_uefa_champions_league", "EL": "soccer_uefa_europa_league",
+    "ECL": "soccer_uefa_europa_conference_league",
+}
+SCOREBOARD_TTL_S = 45        # relectura de marcadores en vivo
+ODDS_TTL_S = 1800            # cuotas ESPN por partido (30 min)
+ODDSAPI_TTL_S = 4 * 3600     # proteccion de creditos gratuitos
+ODDSAPI_MIN_REMAINING = 40   # no llamar si quedan pocos creditos
+MAX_ODDS_PER_SYNC = 60
+
+_HEADERS = {"User-Agent": "Mozilla/5.0 (MAVERICKS football connector)"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _meta_get(conn: sqlite3.Connection, key: str) -> Optional[str]:
+    try:
+        row = conn.execute("SELECT value FROM rag_meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
+def _meta_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO rag_meta(key,value) VALUES (?,?)", (key, value))
+
+
+def _fresh(conn: sqlite3.Connection, key: str, ttl_s: int) -> bool:
+    raw = _meta_get(conn, key)
+    if not raw:
+        return False
+    try:
+        ts = datetime.fromisoformat(raw)
+    except Exception:
+        return False
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return (_now() - ts).total_seconds() < ttl_s
+
+
+def fetch_json(url: str, timeout: int = 25) -> Tuple[int, Any, Dict[str, str]]:
+    req = urllib.request.Request(url, headers=_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read().decode("utf-8", "replace")
+        return resp.status, json.loads(body), {k.lower(): v for k, v in resp.headers.items()}
+
+
+def _score_value(v: Any) -> Optional[int]:
+    if v is None or v == "":
+        return None
+    if isinstance(v, dict):
+        v = v.get("value")
+    try:
+        return int(float(v))
+    except Exception:
+        return None
+
+
+def parse_scoreboard(payload: Dict[str, Any], competition_code: str) -> List[Dict[str, Any]]:
+    """Eventos ESPN -> dicts de partido listos para upsert."""
+    out: List[Dict[str, Any]] = []
+    for ev in payload.get("events") or []:
+        comps = ((ev.get("competitions") or [{}])[0].get("competitors") or [])
+        home = next((c for c in comps if c.get("homeAway") == "home"), None)
+        away = next((c for c in comps if c.get("homeAway") == "away"), None)
+        if not home or not away:
+            continue
+        status = (ev.get("status") or {}).get("type") or {}
+        state = str(status.get("state") or "").lower()
+        mapped_status = {"pre": "scheduled", "in": "in_progress", "post": "final"}.get(state, "scheduled")
+        dt_raw = str(ev.get("date") or "")
+        try:
+            dt_utc = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
+        except Exception:
+            continue
+        local_dt = dt_utc.astimezone()
+        h_team = home.get("team") or {}
+        a_team = away.get("team") or {}
+        period = (ev.get("status") or {}).get("period")
+        out.append({
+            "provider_match_id": str(ev.get("id")),
+            "competition_code": competition_code,
+            "match_dt_local": local_dt.strftime("%Y-%m-%d %H:%M"),
+            "home_name": h_team.get("displayName") or h_team.get("name") or "Local",
+            "away_name": a_team.get("displayName") or a_team.get("name") or "Visitante",
+            "home_short": h_team.get("abbreviation") or "",
+            "away_short": a_team.get("abbreviation") or "",
+            "home_logo": h_team.get("logo") or "",
+            "away_logo": a_team.get("logo") or "",
+            "home_goals": _score_value(home.get("score")) if mapped_status != "scheduled" else None,
+            "away_goals": _score_value(away.get("score")) if mapped_status != "scheduled" else None,
+            "status": mapped_status,
+            "period": str(period) if period is not None else "",
+            "clock": str((ev.get("status") or {}).get("displayClock") or status.get("detail") or ""),
+            "status_detail": str(status.get("detail") or ""),
+        })
+    return out
+
+
+def _dec(node: Any) -> Optional[float]:
+    if isinstance(node, dict):
+        for k in ("decimal", "value"):
+            if node.get(k) is not None:
+                try:
+                    return float(node[k])
+                except Exception:
+                    return None
+    if isinstance(node, (int, float)):
+        return float(node)
+    return None
+
+
+def parse_summary_odds(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Cuotas ESPN summary -> ticks 1X2/AH/OU (decimal). Item[0] = formato
+    completo; items siguientes pueden traer solo moneyline decimal."""
+    ticks: List[Dict[str, Any]] = []
+    comp = ((payload.get("header") or {}).get("competitions") or [{}])[0]
+    items = comp.get("odds") or []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        book = "espn"
+        home_o = item.get("homeTeamOdds") or {}
+        away_o = item.get("awayTeamOdds") or {}
+        cur_h = (home_o.get("current") or {}) if isinstance(home_o, dict) else {}
+        cur_a = (away_o.get("current") or {}) if isinstance(away_o, dict) else {}
+        cur = item.get("current") or {}
+        ml_home = _dec(cur_h.get("moneyLine"))
+        ml_away = _dec(cur_a.get("moneyLine"))
+        draw_node = cur.get("draw") if isinstance(cur, dict) else None
+        ml_draw = _dec(draw_node)
+        if ml_home is None and isinstance(home_o.get("odds"), dict):
+            ml_home = _dec(home_o.get("odds"))
+        if ml_away is None and isinstance(away_o.get("odds"), dict):
+            ml_away = _dec(away_o.get("odds"))
+        for sel, dec in (("home", ml_home), ("draw", ml_draw), ("away", ml_away)):
+            if dec:
+                ticks.append({"market": "1X2", "selection": sel, "line": None,
+                              "odds_decimal": dec, "odds_input": "", "bookmaker": book})
+        # Handicap asiatico desde pointSpread + spread decimal.
+        ps_h = cur_h.get("pointSpread") or {}
+        line_txt = str(ps_h.get("alternateDisplayValue") or ps_h.get("american") or "")
+        try:
+            line_home = float(line_txt)
+        except Exception:
+            continue
+        sp_home = _dec(cur_h.get("spread"))
+        sp_away = _dec(cur_a.get("spread"))
+        if sp_home:
+            ticks.append({"market": "AH", "selection": "home", "line": line_home,
+                          "odds_decimal": sp_home, "odds_input": "", "bookmaker": book})
+        if sp_away:
+            ticks.append({"market": "AH", "selection": "away", "line": -line_home,
+                          "odds_decimal": sp_away, "odds_input": "", "bookmaker": book})
+        # Over/Under.
+        tot = cur.get("total") or {}
+        try:
+            total_line = float(str(tot.get("alternateDisplayValue") or tot.get("american")))
+        except Exception:
+            total_line = None
+        if total_line is not None:
+            for sel in ("over", "under"):
+                dec = _dec(cur.get(sel))
+                if dec:
+                    ticks.append({"market": "OU", "selection": sel, "line": total_line,
+                                  "odds_decimal": dec, "odds_input": "", "bookmaker": book})
+        if ticks:
+            break  # primer item util = libro principal
+    return ticks
+
+
+def _normalize_team_name(name: str) -> str:
+    """Nombre canonico para emparejar equipos entre proveedores: sin acentos,
+    minusculas y variantes conocidas (Muenchen -> Munich)."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(name or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = " ".join(s.lower().replace(".", " ").split())
+    s = s.replace("munchen", "munich")
+    return s
+
+
+def _find_team_id(conn: sqlite3.Connection, name: str) -> Optional[int]:
+    """Resuelve un equipo existente por nombre exacto, alias o nombre
+    normalizado/canonico (evita duplicados tipo Bayern Muenchen/Munich)."""
+    row = conn.execute("SELECT id FROM teams WHERE name=?", (name,)).fetchone()
+    if row:
+        return int(row[0])
+    row = conn.execute("SELECT team_id FROM team_aliases WHERE alias=?", (name,)).fetchone()
+    if row:
+        return int(row[0])
+    target = _normalize_team_name(name)
+    if not target:
+        return None
+    for tid, tname in conn.execute("SELECT id, name FROM teams ORDER BY id").fetchall():
+        if _normalize_team_name(tname) == target:
+            return int(tid)
+    for tid, alias in conn.execute("SELECT team_id, alias FROM team_aliases ORDER BY team_id").fetchall():
+        if _normalize_team_name(alias) == target:
+            return int(tid)
+    return None
+
+
+def _team_id(conn: sqlite3.Connection, name: str, short: str, logo_url: str = "") -> int:
+    tid = _find_team_id(conn, name)
+    if tid is not None:
+        if logo_url:
+            try:
+                conn.execute("UPDATE teams SET logo_url=? WHERE id=?", (logo_url, tid))
+            except Exception:
+                pass
+        # Registrar la variante del proveedor como alias (sin duplicar equipo).
+        conn.execute("INSERT OR IGNORE INTO team_aliases(team_id,alias,provider) VALUES (?,?,?)",
+                     (tid, name, "espn"))
+        if short:
+            conn.execute("INSERT OR IGNORE INTO team_aliases(team_id,alias,provider) VALUES (?,?,?)",
+                         (tid, short, "espn"))
+        return tid
+    cur = conn.execute("INSERT INTO teams(name,short_name,country,logo_url) VALUES (?,?,?,?)",
+                       (name, short or "", "", logo_url or ""))
+    tid = int(cur.lastrowid)
+    if short:
+        conn.execute("INSERT OR IGNORE INTO team_aliases(team_id,alias,provider) VALUES (?,?,?)",
+                     (tid, short, "espn"))
+    conn.execute("INSERT OR IGNORE INTO team_aliases(team_id,alias,provider) VALUES (?,?,?)",
+                 (tid, name, "espn"))
+    return tid
+
+
+def _upsert_events(conn: sqlite3.Connection, events: List[Dict[str, Any]], code: str, slug: str,
+                   pending_odds: Optional[List[Tuple[int, str, str]]] = None) -> int:
+    """Upsert de eventos parseados (equipos con alias/logo + partido)."""
+    n = 0
+    for ev in events:
+        home_id = _team_id(conn, ev["home_name"], ev["home_short"], ev.get("home_logo") or "")
+        away_id = _team_id(conn, ev["away_name"], ev["away_short"], ev.get("away_logo") or "")
+        row = conn.execute(
+            "SELECT id FROM matches WHERE provider='espn' AND provider_match_id=?",
+            (ev["provider_match_id"],)).fetchone()
+        values = (code, ev["match_dt_local"], home_id, away_id,
+                  ev["home_goals"], ev["away_goals"], ev["status"],
+                  ev["period"], ev["clock"], ev["status_detail"])
+        if row:
+            conn.execute(
+                "UPDATE matches SET competition_code=?, match_date=?, home_team_id=?, away_team_id=?,"
+                " home_goals=?, away_goals=?, status=?, period=?, clock=?, status_detail=? WHERE id=?",
+                values + (int(row[0]),))
+            mid = int(row[0])
+        else:
+            cur = conn.execute(
+                "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,home_team_id,"
+                "away_team_id,home_goals,away_goals,status,period,clock,status_detail)"
+                " VALUES (?, 'espn', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (code, ev["provider_match_id"], ev["match_dt_local"], home_id, away_id,
+                 ev["home_goals"], ev["away_goals"], ev["status"], ev["period"], ev["clock"], ev["status_detail"]))
+            mid = int(cur.lastrowid)
+        n += 1
+        if pending_odds is not None:
+            has_ticks = conn.execute("SELECT 1 FROM market_odds_ticks WHERE match_id=? LIMIT 1", (mid,)).fetchone()
+            if not has_ticks:
+                pending_odds.append((mid, slug, ev["provider_match_id"]))
+    return n
+
+
+def sync_football_date(conn: sqlite3.Connection, date_iso: str, force: bool = False) -> Dict[str, Any]:
+    """Sincroniza calendario/marcadores de `date_iso` (yyyy-mm-dd) en las 8
+    competiciones + cuotas ESPN de los partidos de ese dia (con throttle).
+    Solo escritura via conn (el caller decide readonly)."""
+    summary: Dict[str, Any] = {"date": date_iso, "fetched": {}, "errors": [],
+                               "matches_upserted": 0, "odds_inserted": 0, "oddsapi": "sin_clave"}
+    ymd = str(date_iso).replace("-", "")
+    pending_odds: List[Tuple[int, str, str]] = []  # (match_id, slug, provider_match_id)
+    for code, slug in ESPN_SLUG.items():
+        key = f"fb_score_{code}_{date_iso}"
+        if not force and _fresh(conn, key, SCOREBOARD_TTL_S):
+            summary["fetched"][code] = "cache"
+            continue
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={ymd}"
+        try:
+            _st, payload, _h = fetch_json(url)
+        except Exception as exc:
+            summary["errors"].append(f"{code}: {type(exc).__name__}: {exc}")
+            summary["fetched"][code] = "error"
+            continue
+        events = parse_scoreboard(payload, code)
+        summary["fetched"][code] = len(events)
+        summary["matches_upserted"] += _upsert_events(conn, events, code, slug, pending_odds)
+        _meta_set(conn, key, _now().isoformat())
+    conn.commit()
+
+    # Cuotas ESPN por evento (solo si no hay ticks recientes), con tope.
+    inserted = 0
+    for mid, slug, pid in pending_odds[:MAX_ODDS_PER_SYNC]:
+        okey = f"fb_odds_{mid}"
+        if not force and _fresh(conn, okey, ODDS_TTL_S):
+            continue
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={pid}"
+        try:
+            _st, payload, _h = fetch_json(url)
+        except Exception:
+            continue
+        for t in parse_summary_odds(payload):
+            conn.execute(
+                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (mid, t["market"], t["selection"], t["line"], t["bookmaker"],
+                 float(t["odds_decimal"]), t["odds_input"], _now().isoformat()))
+            inserted += 1
+        _meta_set(conn, okey, _now().isoformat())
+    conn.commit()
+    summary["odds_inserted"] = inserted
+
+    summary["oddsapi"] = _oddsapi_fallback(conn, date_iso, pending_odds, summary)
+    return summary
+
+
+def _season_year_for(today=None) -> int:
+    """Anio de inicio de la temporada europea vigente (2026 en dic-2026)."""
+    if today is None:
+        from config import local_today
+        today = local_today()
+    return int(today.year) if int(today.month) >= 7 else int(today.year) - 1
+
+
+SEASON_TTL_S = 6 * 3600
+UNDERSTAT_TTL_S = 24 * 3600
+UNDERSTAT_LEAGUE = {"PL": "EPL", "PD": "La_Liga", "SA": "Serie_A", "BL1": "Bundesliga", "FL1": "Ligue_1"}
+ELO_HOME_ADVANTAGE = 65.0
+ELO_K = 20.0
+ELO_START = 1500.0
+
+
+def sync_season_history(conn: sqlite3.Connection, season_year: Optional[int] = None,
+                        force: bool = False) -> Dict[str, Any]:
+    """Toda la temporada ESPN por liga en una llamada (?dates=<anio>):
+    fixtures + resultados. Sin cuotas (esas van por el sync diario)."""
+    season_year = int(season_year or _season_year_for())
+    summary: Dict[str, Any] = {"season": season_year, "fetched": {}, "errors": [], "matches_upserted": 0}
+    for code, slug in ESPN_SLUG.items():
+        key = f"fb_season_{code}_{season_year}"
+        if not force and _fresh(conn, key, SEASON_TTL_S):
+            summary["fetched"][code] = "cache"
+            continue
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={season_year}&limit=1000"
+        try:
+            _st, payload, _h = fetch_json(url)
+        except Exception as exc:
+            summary["errors"].append(f"{code}: {type(exc).__name__}: {exc}")
+            summary["fetched"][code] = "error"
+            continue
+        events = parse_scoreboard(payload, code)
+        summary["fetched"][code] = len(events)
+        summary["matches_upserted"] += _upsert_events(conn, events, code, slug, None)
+        _meta_set(conn, key, _now().isoformat())
+    conn.commit()
+    return summary
+
+
+def recompute_elo(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Elo dinamico desde resultados finales en BD (cronologico, con ventaja
+    de localia +65 y multiplicador por margen de gol). Idempotente: recalcula
+    elo_daily desde cero con el historial guardado."""
+    import math as _math
+    rows = conn.execute(
+        "SELECT id, match_date, home_team_id, away_team_id, home_goals, away_goals FROM matches "
+        "WHERE status='final' AND home_goals IS NOT NULL AND away_goals IS NOT NULL "
+        "ORDER BY substr(match_date,1,10), match_date, id").fetchall()
+    conn.execute("DELETE FROM elo_daily")
+    ratings: Dict[int, float] = {}
+    played = 0
+    for r in rows:
+        hid, aid = int(r["home_team_id"]), int(r["away_team_id"])
+        rh = ratings.get(hid, ELO_START)
+        ra = ratings.get(aid, ELO_START)
+        exp_h = 1.0 / (1.0 + 10.0 ** (-((rh + ELO_HOME_ADVANTAGE) - ra) / 400.0))
+        hg, ag = int(r["home_goals"]), int(r["away_goals"])
+        actual = 1.0 if hg > ag else 0.5 if hg == ag else 0.0
+        gd = abs(hg - ag)
+        mov = 1.0 if gd <= 1 else min(2.5, 1.0 + _math.log(gd))
+        delta = ELO_K * mov * (actual - exp_h)
+        rh_new, ra_new = rh + delta, ra - delta
+        ratings[hid], ratings[aid] = rh_new, ra_new
+        day = str(r["match_date"])[:10]
+        conn.execute("INSERT OR REPLACE INTO elo_daily(team_id,day,elo) VALUES (?,?,?)", (hid, day, round(rh_new, 1)))
+        conn.execute("INSERT OR REPLACE INTO elo_daily(team_id,day,elo) VALUES (?,?,?)", (aid, day, round(ra_new, 1)))
+        played += 1
+    conn.commit()
+    top = sorted(ratings.items(), key=lambda kv: kv[1], reverse=True)[:10]
+    names = {}
+    if top:
+        ids = ",".join(str(i) for i, _ in top)
+        for tid, nm in conn.execute(f"SELECT id,name FROM teams WHERE id IN ({ids})").fetchall():
+            names[int(tid)] = nm
+    return {"matches": played, "teams": len(ratings),
+            "top10": [{"team": names.get(tid, str(tid)), "elo": round(v, 1)} for tid, v in top]}
+
+
+def parse_understat_league(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Promedios por equipo desde el payload getLeagueData: xG por partido
+    desde `dates` (incl. penaltis) y npxG desde `teams[].history` si viene."""
+    agg: Dict[str, Dict[str, float]] = {}
+    for e in payload.get("dates") or []:
+        if not e.get("isResult"):
+            continue
+        xg = e.get("xG") or {}
+        h_title = str(((e.get("h") or {}).get("title") or "")).strip()
+        a_title = str(((e.get("a") or {}).get("title") or "")).strip()
+        try:
+            hx, ax = float(xg.get("h")), float(xg.get("a"))
+        except Exception:
+            continue
+        for title, gf, ga in ((h_title, hx, ax), (a_title, ax, hx)):
+            if not title:
+                continue
+            row = agg.setdefault(title, {"n": 0.0, "xgf": 0.0, "xga": 0.0})
+            row["n"] += 1
+            row["xgf"] += gf
+            row["xga"] += ga
+    npx: Dict[str, Tuple[float, float]] = {}
+    teams = payload.get("teams") or {}
+    values = teams.values() if isinstance(teams, dict) else teams
+    for t in values:
+        if not isinstance(t, dict):
+            continue
+        title = str(t.get("title") or "").strip()
+        hf: List[float] = []
+        ha: List[float] = []
+        for h in t.get("history") or []:
+            if not isinstance(h, dict):
+                continue
+            hv = h.get("h_npxg") if h.get("h_npxg") is not None else h.get("npxg_h")
+            av = h.get("a_npxg") if h.get("a_npxg") is not None else h.get("npxg_a")
+            try:
+                if hv is not None:
+                    hf.append(float(hv))
+                if av is not None:
+                    ha.append(float(av))
+            except Exception:
+                continue
+        if title and hf and len(hf) == len(ha):
+            npx[title] = (sum(hf) / len(hf), sum(ha) / len(ha))
+    out: List[Dict[str, Any]] = []
+    for title, row in agg.items():
+        n = int(row["n"])
+        if n <= 0:
+            continue
+        nf, na = npx.get(title, (None, None))
+        out.append({"team_title": title, "sample_matches": n,
+                    "xg_for_avg": round(row["xgf"] / n, 3), "xg_against_avg": round(row["xga"] / n, 3),
+                    "npxg_for_avg": (round(nf, 3) if nf is not None else None),
+                    "npxg_against_avg": (round(na, 3) if na is not None else None)})
+    return out
+
+
+def _fetch_understat_league(league_name: str, season_year: int) -> Dict[str, Any]:
+    """GET AJAX de Understat con sesion/cookies y cabeceras XHR. Si el sitio
+    responde su pagina anti-bot (HTML), lanza RuntimeError claro."""
+    import http.cookiejar as _cj
+    cj = _cj.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+               "Accept-Language": "en-US,en;q=0.9"}
+    try:
+        req = urllib.request.Request(f"https://understat.com/league/{league_name}/{season_year}", headers=headers)
+        opener.open(req, timeout=40).read()
+    except Exception:
+        pass
+    h2 = dict(headers)
+    h2.update({"Accept": "application/json, text/javascript, */*; q=0.01",
+               "X-Requested-With": "XMLHttpRequest",
+               "Referer": f"https://understat.com/league/{league_name}/{season_year}"})
+    req = urllib.request.Request(f"https://understat.com/getLeagueData/{league_name}/{season_year}", headers=h2)
+    with opener.open(req, timeout=40) as resp:
+        body = resp.read().decode("utf-8", "replace")
+    if body.lstrip().startswith("<"):
+        raise RuntimeError("understat_bloqueado_html_sin_json")
+    data = json.loads(body)
+    if not isinstance(data, dict) or "teams" not in data:
+        raise RuntimeError("understat_respuesta_inesperada")
+    return data
+
+
+def sync_understat_big5(conn: sqlite3.Connection, season_year: Optional[int] = None,
+                        force: bool = False) -> Dict[str, Any]:
+    """xG/npxG por equipo (Big-5) con source='understat', cache 24h en
+    rag_meta. Si Understat bloquea (anti-bot), queda registrado el error y
+    no se inventan datos."""
+    season_year = int(season_year or _season_year_for())
+    summary: Dict[str, Any] = {"season": season_year, "leagues": {}, "teams_upserted": 0, "errors": []}
+    for code, league_name in UNDERSTAT_LEAGUE.items():
+        key = f"fb_understat_{code}_{season_year}"
+        if not force and _fresh(conn, key, UNDERSTAT_TTL_S):
+            summary["leagues"][code] = "cache"
+            continue
+        try:
+            payload = _fetch_understat_league(league_name, season_year)
+            teams = parse_understat_league(payload)
+        except Exception as exc:
+            summary["leagues"][code] = f"error: {type(exc).__name__}: {exc}"
+            summary["errors"].append(f"{code}: {type(exc).__name__}: {exc}")
+            continue
+        for t in teams:
+            tid = _team_id(conn, t["team_title"], "")
+            conn.execute(
+                "INSERT OR REPLACE INTO team_season_metrics"
+                "(team_id,provider,season,sample_matches,xg_for_avg,xg_against_avg,npxg_for_avg,npxg_against_avg,updated_at)"
+                " VALUES (?, 'understat', ?, ?, ?, ?, ?, ?, ?)",
+                (tid, str(season_year), int(t["sample_matches"]), t["xg_for_avg"], t["xg_against_avg"],
+                 t["npxg_for_avg"], t["npxg_against_avg"], _now().isoformat()))
+            summary["teams_upserted"] += 1
+        _meta_set(conn, key, _now().isoformat())
+        summary["leagues"][code] = len(teams)
+    conn.commit()
+    return summary
+
+
+def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, force: bool = False) -> Dict[str, Any]:
+    """Historial de temporada (8) + Understat Big-5 + recalc Elo."""
+    season_year = int(season_year or _season_year_for())
+    return {
+        "season_history": sync_season_history(conn, season_year, force=force),
+        "understat": sync_understat_big5(conn, season_year, force=force),
+        "elo": recompute_elo(conn),
+    }
+
+
+def _oddsapi_key() -> Optional[str]:
+    return os.environ.get("THE_ODDS_API_KEY") or os.environ.get("ODDS_API_KEY") or None
+
+
+def _normalize_team(name: str) -> str:
+    return " ".join(str(name or "").lower().replace(".", "").split())
+
+
+def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
+                      pending_odds: List[Tuple[int, str, str]], summary: Dict[str, Any]) -> str:
+    """Respaldo con The Odds API solo si hay clave, throttle 4h por deporte
+    y creditos restantes suficientes. Sin clave: no gasta nada."""
+    key = _oddsapi_key()
+    if not key:
+        return "sin_clave"
+    inserted_total = 0
+    for code, sport in ODDSAPI_SPORT.items():
+        fkey = f"fb_oddsapi_{sport}"
+        if _fresh(conn, fkey, ODDSAPI_TTL_S):
+            continue
+        remaining = _meta_get(conn, "fb_oddsapi_remaining")
+        if remaining is not None:
+            try:
+                if int(float(remaining)) < ODDSAPI_MIN_REMAINING:
+                    return "creditos_bajos"
+            except Exception:
+                pass
+        params = {
+            "apiKey": key, "regions": "eu", "markets": "h2h,spreads,totals",
+            "oddsFormat": "decimal", "dateFormat": "iso",
+        }
+        url = f"https://api.the-odds-api.com/v4/sports/{sport}/odds/?{urlencode(params)}"
+        try:
+            _st, payload, headers = fetch_json(url)
+        except Exception as exc:
+            summary["errors"].append(f"oddsapi {sport}: {type(exc).__name__}: {exc}")
+            continue
+        if headers.get("x-requests-remaining"):
+            _meta_set(conn, "fb_oddsapi_remaining", str(headers["x-requests-remaining"]))
+        _meta_set(conn, fkey, _now().isoformat())
+        # Mapa (home,away) normalizados -> match_id de esa competicion/fecha.
+        rows = conn.execute(
+            "SELECT m.id, ht.name AS hn, at.name AS an FROM matches m "
+            "JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id "
+            "WHERE m.competition_code=? AND substr(m.match_date,1,10)=?", (code, date_iso)).fetchall()
+        by_pair = {(_normalize_team(r["hn"]), _normalize_team(r["an"])): int(r["id"]) for r in rows}
+        if isinstance(payload, dict) or not isinstance(payload, list):
+            continue
+        for event in payload:
+            pair = (_normalize_team(event.get("home_team")), _normalize_team(event.get("away_team")))
+            mid = by_pair.get(pair)
+            if not mid:
+                continue
+            for book in event.get("bookmakers") or []:
+                bname = str(book.get("title") or book.get("key") or "oddsapi")
+                n0 = inserted_total
+                for mk in book.get("markets") or []:
+                    mkey = str(mk.get("key") or "")
+                    for oc in mk.get("outcomes") or []:
+                        dec = oc.get("price")
+                        if dec is None:
+                            continue
+                        try:
+                            dec = float(dec)
+                        except Exception:
+                            continue
+                        if mkey == "h2h":
+                            nm = _normalize_team(oc.get("name"))
+                            sel = "home" if nm == pair[0] else "away" if nm == pair[1] else "draw"
+                            conn.execute(
+                                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                                " VALUES (?,?,?,?,?,?,?,?)",
+                                (mid, "1X2", sel, None, bname, dec, "", _now().isoformat()))
+                            inserted_total += 1
+                        elif mkey == "totals":
+                            sel = "over" if str(oc.get("name")).lower().startswith("over") else "under"
+                            conn.execute(
+                                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                                " VALUES (?,?,?,?,?,?,?,?)",
+                                (mid, "OU", sel, oc.get("point"), bname, dec, "", _now().isoformat()))
+                            inserted_total += 1
+                        elif mkey == "spreads":
+                            nm = _normalize_team(oc.get("name"))
+                            sel = "home" if nm == pair[0] else "away"
+                            conn.execute(
+                                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                                " VALUES (?,?,?,?,?,?,?,?)",
+                                (mid, "AH", sel, oc.get("point"), bname, dec, "", _now().isoformat()))
+                            inserted_total += 1
+                if inserted_total > n0:
+                    break  # un libro por partido es suficiente
+    conn.commit()
+    return f"ok_insertadas={inserted_total}" if inserted_total else "sin_datos"

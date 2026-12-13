@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/mavericks-icon.png?v=1">
-  <link rel="stylesheet" href="/style.css?v=1018">
+  <link rel="stylesheet" href="/style.css?v=1026">
 </head>
 <body>
   <div class="dashboard">
@@ -56,6 +56,9 @@
         </a>
         <a class="nav-item" href="#" data-side-view="matchups">
           <span class="nav-label">Matchups</span>
+        </a>
+        <a class="nav-item" href="#" data-side-view="football">
+          <span class="nav-label">Fútbol</span>
         </a>
       </nav>
 
@@ -236,7 +239,7 @@
                 </div>
                 {% if total_pick.prob is not none %}
                 <div class="pick-conf-bar">
-                  <div class="pick-conf-fill" style="width:{{ (total_pick.prob*100)|round(1) }}%"></div>
+                  <div class="pick-conf-fill" data-fill-width="{{ (total_pick.prob*100)|round(1) }}"></div>
                 </div>
                 {% endif %}
               </div>
@@ -261,7 +264,7 @@
                 </div>
                 {% if side_pick.prob is not none %}
                 <div class="pick-conf-bar">
-                  <div class="pick-conf-fill" style="width:{{ (side_pick.prob*100)|round(1) }}%"></div>
+                  <div class="pick-conf-fill" data-fill-width="{{ (side_pick.prob*100)|round(1) }}"></div>
                 </div>
                 {% endif %}
               </div>
@@ -298,6 +301,23 @@
         {% if not games %}
         <div class="empty-state">No hay partidos programados para esta fecha</div>
         {% endif %}
+      </section>
+
+      <section id="football-view" class="view-section" hidden>
+        <div class="football-filtersbar">
+          <div class="football-pillrow">
+            <span class="football-date-nav">
+              <button id="football-prev" class="football-date-btn" type="button" aria-label="Día anterior">&#8249;</button>
+              <button id="football-today" class="football-date-label" type="button">Hoy</button>
+              <button id="football-next" class="football-date-btn" type="button" aria-label="Día siguiente">&#8250;</button>
+            </span>
+            <button id="football-live-toggle" class="football-pill" type="button">En vivo</button>
+            <button id="football-time-toggle" class="football-pill active" type="button">Por horario</button>
+            <input id="football-filter-text" class="football-filter-input" type="search" placeholder="Filtrar equipo…" aria-label="Filtrar equipo">
+          </div>
+          <div class="football-filters" id="football-competitions"></div>
+        </div>
+        <div class="football-matches" id="football-matches"></div>
       </section>
 
       <section id="standings-view" class="view-section" hidden>
@@ -388,7 +408,7 @@
           <span>Pesos <b>v{{ pm.weights_version if pm.weights_version is not none else '—' }}</b></span>
         </div>
         <div class="perf-gate" aria-label="Progreso de muestra para calibración">
-          <div class="perf-gate-fill" style="width:{{ [pm.sample_progress_pct or 0, 100]|min }}%"></div>
+          <div class="perf-gate-fill" data-fill-width="{{ [pm.sample_progress_pct or 0, 100]|min }}"></div>
         </div>
         <div class="perf-summary">
           Récord del Modelo: <b>{{ perf_history.hits }}</b> Aciertos - <b>{{ perf_history.misses }}</b> Fallos ({{ (perf_history.accuracy*100)|round(1) }}% de efectividad)
@@ -644,7 +664,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1019" defer></script>
+  <script src="/app.js?v=1030" defer></script>
 </body>
 </html>
 

@@ -38,6 +38,7 @@ from model_engine import (
     project,
     settle_market_result,
 )
+from analytics_service import effective_prediction_lines
 from core.math_engine import (
     calculate_clv_from_market,
     fractional_kelly_stake,
@@ -102,6 +103,10 @@ def settle_predictions(db, game_date: Optional[str] = None,
         hs, as_ = int(hs), int(as_)
         margin = hs - as_
         total = hs + as_
+        
+        # Fill in missing spread/total lines from market_lines for accurate settlement
+        pred = effective_prediction_lines(db, pred) or pred
+        
         features = pred.get("features") or {}
         exp_margin = pred.get("exp_margin")
         exp_total = pred.get("exp_total")
@@ -1489,7 +1494,12 @@ def performance_report(db) -> Dict[str, Any]:
             pred_for_picks["actual_home_score"] = row.get("home_score")
         if pred_for_picks.get("actual_away_score") is None:
             pred_for_picks["actual_away_score"] = row.get("away_score")
-        picks = two_picks_from_prediction(pred_for_picks, home, away)
+        _active_w = None
+        try:
+            _active_w = db.get_active_weights() or None
+        except Exception:
+            _active_w = None
+        picks = two_picks_from_prediction(pred_for_picks, home, away, weights=_active_w)
         evaluated = [pick for pick in picks if pick.get("result") in ("hit", "miss", "push")]
         recent.append({
             "game_id": row.get("game_id"),

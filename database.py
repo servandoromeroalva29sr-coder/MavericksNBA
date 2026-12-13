@@ -1714,6 +1714,11 @@ class _ROAdapter:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA query_only = ON;")
         self._conn.execute("PRAGMA busy_timeout = 5000;")
+        # Huella de memoria baja para planes pequenos (Render Free 512 MB):
+        # cache de paginas ~2 MB, sin mmap, temporales en disco.
+        self._conn.execute("PRAGMA cache_size = -2000;")
+        self._conn.execute("PRAGMA mmap_size = 0;")
+        self._conn.execute("PRAGMA temp_store = FILE;")
         self._lock = threading.RLock()
 
     def query_one(self, sql: str, args=()) -> Optional[Dict[str, Any]]:

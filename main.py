@@ -18,14 +18,23 @@ logger = logging.getLogger("mavericks")
 
 
 def _db_is_valid(db_path: str) -> bool:
-    """Return True if the SQLite file exists and passes integrity_check."""
+    """Fast boot check: file exists, non-trivial size, schema readable.
+
+    Full integrity_check is verified offline before publishing the DB;
+    running it here on a 321 MB database delayed every Fly.io cold start
+    by ~40 s (plus another ~35 s in entrypoint.sh), enough for browsers
+    to time out. Note the old check also never fetched the integrity_check
+    result rows, so it only caught exceptions, like this schema probe.
+    """
     if not os.path.exists(db_path):
         return False
     try:
-        conn = sqlite3.connect(db_path)
-        conn.execute("PRAGMA integrity_check")
+        if os.path.getsize(db_path) < 1_000_000:
+            return False
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        row = conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
         conn.close()
-        return True
+        return row is not None
     except Exception:
         return False
 
@@ -99,8 +108,10 @@ def main() -> int:
         
         # Determinar backup_path según entorno
         if read_only and not use_turso:
-            # Fly.io con volumen persistente
-            backup_path = os.environ.get("MAVERICKS_DB_BACKUP") or "/data/nba_analytics.db.bak"
+            # Fly.io con volumen en /data; en otras plataformas (Render) junto a la BD
+            backup_path = os.environ.get("MAVERICKS_DB_BACKUP") or (
+                "/data/nba_analytics.db.bak" if os.path.isdir("/data") else str(DB_PATH) + ".bak"
+            )
         elif use_turso:
             # Turso no necesita backup local
             backup_path = ""
@@ -124,7 +135,9 @@ def main() -> int:
 
         logger.info("Database valid, starting server...")
         
-        host = os.environ.get("HOST", "127.0.0.1")
+        # Render inyecta PORT sin HOST: escuchar en 0.0.0.0 cuando hay PORT
+        # (plataforma), 127.0.0.1 en local sin PORT. Fly fija HOST=0.0.0.0.
+        host = os.environ.get("HOST") or ("0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
         port = int(os.environ.get("PORT", "8765"))
         open_browser = os.environ.get("MAVERICKS_NO_BROWSER") != "1" and host in ("127.0.0.1", "localhost")
         try:

@@ -49,6 +49,14 @@ def _activity(db, game: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         last_sync = db.get_meta("last_live_sync")
     except Exception:
         pass
+    if isinstance(last_sync, str) and last_sync.startswith('"'):
+        try:
+            import json as _json
+            _parsed = _json.loads(last_sync)
+            if isinstance(_parsed, str):
+                last_sync = _parsed
+        except Exception:
+            pass
     frozen = _one(db, "SELECT COUNT(*) c FROM market_lines WHERE frozen=1")
     closing = _one(db, "SELECT COUNT(*) c FROM predictions WHERE closing_spread IS NOT NULL OR closing_total IS NOT NULL")
     dup = _one(db, "SELECT COUNT(*) c FROM (SELECT game_date,home_abbr,away_abbr,COUNT(*) n FROM games GROUP BY game_date,home_abbr,away_abbr HAVING n>1)")
@@ -57,20 +65,71 @@ def _activity(db, game: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     two = []
     if game:
         live = 1 if "progress" in str(game.get("status") or "").lower() else 0
+        # Misma fuente unica de picks que la tarjeta (analytics_service):
+        # analyze_game tal cual lo usa /api/state. Antes se construian filas
+        # con prob/ev=None y select_two_picks elegia por desempate arbitrario.
         try:
-            from core.math_engine import select_two_picks
-            ml = db.get_market_lines(str(game.get("game_id"))) or {}
-            rows = []
-            for k, v in ml.items():
-                market, _, sel = k.partition(":")
-                rows.append({"market": market, "selection": sel,
-                             "line": v.get("line"), "odds": v.get("odds"),
-                             "prob": None, "ev_pct": None,
-                             "market_line": v.get("line") is not None,
-                             "label": f"{market}:{sel}"})
-            two = select_two_picks(rows)
+            from analytics_service import analyze_game
+            _ro = db if db.__class__.__name__ == "_ROAdapter" else None
+            _analysis = analyze_game(db, game, ro_adapter=_ro)
+            two = _analysis.get("two_picks") or []
         except Exception:
             two = []
+        if not two:
+          try:
+            from analytics_service import (
+                _market_inputs,
+                effective_prediction_lines,
+                two_picks_from_prediction,
+            )
+            pred = db.get_prediction(str(game.get("game_id"))) if game.get("game_id") else None
+            if pred:
+                pred = effective_prediction_lines(db, pred) or pred
+                # Sin odds guardadas no hay EV y el 2o pick caeria a ML,
+                # distinto de la tarjeta: rellenar desde market_lines.
+                _om = pred.get("odds") if isinstance(pred.get("odds"), dict) else {}
+                _vals = [_v.get("odds") if isinstance(_v, dict) else _v for _v in _om.values()]
+                if not any(v is not None for v in _vals):
+                    _lines, _odds = _market_inputs(db.get_market_lines(str(game.get("game_id"))) or {})
+                    if _odds:
+                        pred = dict(pred)
+                        pred["odds"] = _odds
+                _w = None
+                try:
+                    _w = db.get_active_weights() or None
+                except Exception:
+                    _w = None
+                two = two_picks_from_prediction(pred, game.get("home_abbr"), game.get("away_abbr"), weights=_w)
+          except Exception:
+            two = []
+        if not two:
+            try:
+                from core.math_engine import select_two_picks
+                ml = db.get_market_lines(str(game.get("game_id"))) or {}
+                rows = []
+                for k, v in ml.items():
+                    market, _, sel = k.partition(":")
+                    rows.append({"market": market, "selection": sel,
+                                 "line": v.get("line"), "odds": v.get("odds"),
+                                 "prob": None, "ev_pct": None,
+                                 "market_line": v.get("line") is not None,
+                                 "label": f"{market}:{sel}"})
+                two = select_two_picks(rows)
+            except Exception:
+                two = []
+    _adj_raw = None
+    _trace_raw = None
+    try:
+        _adj_raw = db.get_meta("learning_adjustments")
+    except Exception:
+        pass
+    try:
+        _trace_raw = db.get_meta("last_learning_trace")
+    except Exception:
+        pass
+    _aud_detail = ("consistencia + backup WAL + ajustes AUDITOR guardados"
+                   if _adj_raw else
+                   "consistencia + backup WAL · aprendizaje sin ajustes activos (no influye en picks)")
     return {
         "PULSE": {"last": last_sync, "live_selected": bool(live),
                    "detail": "scoreboard+jugadas (ESPN/NBA CDN)"},
@@ -79,7 +138,9 @@ def _activity(db, game: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         "ORACLE": {"two_picks": [{"market": p.get("market"), "label": p.get("label")} for p in two],
                    "detail": "Total + (ML|Spread) por EV/edge"},
         "AUDITOR": {"duplicados": dup, "final_sin_liquidar": unsettled,
-                    "detail": "consistencia + backup WAL + aprendizaje controlado"},
+                    "learning_adjustments_saved": bool(_adj_raw),
+                    "learning_trace_saved": bool(_trace_raw),
+                    "detail": _aud_detail},
         "STAGE": {"render": "DocumentFragment + replaceChildren", "detail": "tema oscuro/claro"},
     }
 
@@ -202,7 +263,10 @@ def ask(db, agent_id: str, game: Optional[Dict[str, Any]] = None) -> Dict[str, A
         
         ans = (f"AUDITOR verifica consistencia: duplicados={act.get('duplicados')}, "
                f"finales sin liquidar={act.get('final_sin_liquidar')}. Respaldo WAL validado (backup_live)."
-               f"{learning_info} Diagnóstico de errores contra box score + ajustes acotados anti-overfitting.")
+               f"{learning_info} "
+               + ("Los ajustes guardados son solo diagnóstico: no se aplican a las proyecciones."
+                  if adjustments else
+                  "Sin ajustes activos: el diagnóstico contra box score existe bajo demanda (_run_auditor_learning) pero no se ejecuta en el flujo normal ni influye en los picks."))
     else:  # STAGE
         ans = ("STAGE renderiza en el navegador con DocumentFragment + replaceChildren, "
                "tema oscuro/claro, luces de agentes (ocultas <1080px y con reduced-motion).")

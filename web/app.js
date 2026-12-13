@@ -35,6 +35,15 @@
     applyTheme(s === "light" ? "light" : "dark");
   })();
 
+  // ---- FILL WIDTHS ----
+  // Los anchos dinamicos llegan en data-fill-width (Jinja) y aqui se
+  // aplican como style.width. Asi la plantilla no mete {{ }} dentro
+  // de style="", que el validador CSS del editor marcaba como error.
+  $$("[data-fill-width]").forEach((el) => {
+    const v = Number(el.dataset.fillWidth);
+    if (Number.isFinite(v)) el.style.width = `${Math.max(0, Math.min(100, v))}%`;
+  });
+
   $("#theme-toggle")?.addEventListener("click", () => {
     const cur = document.documentElement.dataset.theme === "light" ? "light" : "dark";
     const next = cur === "light" ? "dark" : "light";
@@ -753,13 +762,14 @@
             const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV: Sin línea</span>`;
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
             const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
+            const alt = (!isTotal && p.alt_market_ev_pct != null) ? `<span class="gc-pick-alt">Alt: ${esc(String(p.alt_market || "").toUpperCase())} ${sgn(p.alt_market_ev_pct, 1, "%")}</span>` : "";
           return `
             <div class="gc-pick-row ${isTotal ? "gc-pick-total" : "gc-pick-side"}">
               <div class="gc-pick-left">
                 <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}</span>
                 ${selectionHtml}
               </div>
-              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}</div>
+              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${alt}</div>
               ${reason}
             </div>`;
         }).join("");
@@ -2147,6 +2157,9 @@
         if (key === "two_picks" && Array.isArray(val)) {
           const picks = val.map(p => `<span class="agent-pick">${esc(p.label)}</span>`).join("");
           if (picks) actHtml += `<div class="agent-activity-row"><span class="agent-activity-label">2 picks</span><span class="agent-activity-value">${picks}</span></div>`;
+        } else if (key === "learning_adjustments_saved" || key === "learning_trace_saved") {
+          const lbl = key === "learning_adjustments_saved" ? "Ajustes AUDITOR guardados" : "Trace AUDITOR guardado";
+          actHtml += `<div class="agent-activity-row"><span class="agent-activity-label">${lbl}</span><span class="agent-activity-value">${val ? "Sí" : "No"}</span></div>`;
         } else if (key === "detail") {
           actHtml += `<div class="agent-activity-row"><span class="agent-activity-label">${esc(key)}</span><span class="agent-activity-value">${esc(val)}</span></div>`;
         } else if (key === "last") {
@@ -2256,23 +2269,32 @@
     if (!Array.isArray(games)) return;
     for (const g of games) {
       if (!g || !g.game_id) continue;
-      const card = document.querySelector(`.game-card[data-game-id="${CSS.escape(String(g.game_id))}"]`);
+      const gid = CSS.escape(String(g.game_id));
+      const card = document.querySelector(
+        `.game-card[data-game-id="${gid}"], .game-card[data-id="${gid}"]`
+      );
       if (!card) continue;
-      const awayScoreEl = card.querySelector(".side-away .team-score");
-      const homeScoreEl = card.querySelector(".side-home .team-score");
+      const awayScoreEl = card.querySelector('.side-away .team-score, [data-side="away"] .team-score');
+      const homeScoreEl = card.querySelector('.side-home .team-score, [data-side="home"] .team-score');
       if (awayScoreEl && g.away_score != null) awayScoreEl.textContent = String(g.away_score);
       if (homeScoreEl && g.home_score != null) homeScoreEl.textContent = String(g.home_score);
 
-      const stateEl = card.querySelector(".center-cell .game-state");
+      const stateEl = card.querySelector(".center-cell .game-state, .gc-status");
       const st = String(g.status || "").toLowerCase();
       if (stateEl) {
+        const isGc = stateEl.classList.contains("gc-status");
         if (st.includes("final")) {
-          stateEl.className = "game-state final";
+          stateEl.className = isGc ? "gc-status final" : "game-state final";
           stateEl.textContent = "FINAL";
         } else if (["live", "in_progress", "in progress", "progress"].includes(st)) {
-          stateEl.className = "game-state live";
-          stateEl.innerHTML = `<span class="live-dot"></span>${esc(g.period || "")}º <span class="game-clock">${esc(g.clock || "")}</span>`;
-        } else if (g.start_time) {
+          if (isGc) {
+            stateEl.className = "gc-status live";
+            stateEl.textContent = `${g.period ? "Q" + g.period : "LIVE"}${g.clock ? " · " + g.clock : ""}`;
+          } else {
+            stateEl.className = "game-state live";
+            stateEl.innerHTML = `<span class="live-dot"></span>${esc(g.period || "")}º <span class="game-clock">${esc(g.clock || "")}</span>`;
+          }
+        } else if (g.start_time && !isGc) {
           stateEl.className = "game-state";
           stateEl.textContent = String(g.start_time);
         }
@@ -2303,6 +2325,7 @@
       learning: "#learning-view",
       h2h: "#h2h-view",
       matchups: "#matchups-view",
+      football: "#football-view",
     };
     Object.values(map).forEach((sel) => {
       const el = document.querySelector(sel);
@@ -2310,7 +2333,275 @@
     });
     const target = document.querySelector(map[view] || map.schedules);
     if (target) target.hidden = false;
+    if (view === "football") loadFootball();
   }
+
+  // ---- Fútbol (distribucion FotMob: jornada, tarjetas y acordeon) ----
+  const FOOTBALL_ORDER = ["PL", "PD", "SA", "BL1", "FL1", "CL", "EL", "ECL"];
+  const FOOTBALL_TITLES = {
+    PL: "Inglaterra - Premier League", PD: "España - LaLiga", SA: "Italia - Serie A",
+    BL1: "Alemania - Bundesliga", FL1: "Francia - Ligue 1",
+    CL: "UEFA - Champions League", EL: "UEFA - Europa League", ECL: "UEFA - Conference League",
+  };
+  const FOOTBALL_MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+  let footballChipsBuilt = false;
+  let footballMatches = [];
+  let footballComp = "";
+  let footballDate = dateKey();
+  let footballLiveOnly = false;
+  let footballByTime = true;
+  let footballQuery = "";
+  let footballOpenId = null;
+  const footballDetailCache = new Map();
+  const footballKnownDates = new Set();
+
+  function footballMonogram(name) {
+    const words = String(name || "?").trim().split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return String(name || "?").slice(0, 3).toUpperCase();
+  }
+
+  // Escudo real (ESPN) con fallback a monograma circular si falta/falla.
+  function footballLogoHtml(name, logoUrl) {
+    const mono = `<span class="football-mono">${esc(footballMonogram(name))}</span>`;
+    if (!logoUrl) return mono;
+    return `<span class="football-logo-wrap"><img class="football-logo" src="${esc(logoUrl)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">${mono}</span>`;
+  }
+
+  function footballShortDate(iso) {
+    const parts = String(iso || "").split("-");
+    if (parts.length !== 3) return String(iso || "");
+    return `${Number(parts[2])} ${FOOTBALL_MONTHS[Number(parts[1]) - 1] || ""}`;
+  }
+
+  function footballTimePart(iso) {
+    const m = String(iso || "").match(/(\d{1,2}):(\d{2})/);
+    if (!m) return null;
+    let h = Number(m[1]);
+    const suffix = h >= 12 ? "p.m." : "a.m.";
+    h = h % 12 || 12;
+    return `${h}:${m[2]} ${suffix}`;
+  }
+
+  // Centro de la fila: hora local del saque si viene informada; si no, fecha corta.
+  function footballKickoffLabel(iso) {
+    return footballTimePart(iso) || footballShortDate(String(iso || "").slice(0, 10));
+  }
+
+  function footballDateTimeLabel(iso) {
+    const d = footballShortDate(String(iso || "").slice(0, 10));
+    const t = footballTimePart(iso);
+    return t ? `${d} · ${t}` : d;
+  }
+
+  function footballDateLabel() {
+    if (!footballDate || footballDate === dateKey()) return "Hoy";
+    const p = footballDate.split("-");
+    return `${Number(p[2])} ${FOOTBALL_MONTHS[Number(p[1]) - 1] || ""} ${p[0]}`;
+  }
+
+  function footballIsLive(m) {
+    const s = String(m.status || "").toLowerCase();
+    return s.includes("progress") || s.includes("live") || s.includes("in play");
+  }
+
+  function footballIsFinal(m) {
+    return String(m.status || "").toLowerCase().includes("final");
+  }
+
+  async function loadFootball() {
+    const chipsEl = document.getElementById("football-competitions");
+    const matchesEl = document.getElementById("football-matches");
+    if (!chipsEl || !matchesEl) return;
+    bindFootballControls();
+    try {
+      if (!footballChipsBuilt) {
+        const resp = await fetch("/api/football/competitions", { cache: "no-store" });
+        const data = await resp.json();
+        const comps = (data.competitions || []).slice().sort((x, y) => FOOTBALL_ORDER.indexOf(x.code) - FOOTBALL_ORDER.indexOf(y.code));
+        const all = [{ code: "", name: "Todas" }].concat(comps);
+        chipsEl.innerHTML = "";
+        all.forEach((c) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "football-chip" + (c.code === footballComp ? " active" : "");
+          b.textContent = c.name;
+          b.addEventListener("click", () => {
+            chipsEl.querySelectorAll(".football-chip").forEach((x) => x.classList.remove("active"));
+            b.classList.add("active");
+            footballComp = c.code;
+            footballOpenId = null;
+            loadFootball();
+          });
+          chipsEl.appendChild(b);
+        });
+        footballChipsBuilt = true;
+      }
+      if (!footballKnownDates.size) {
+        // Primera carga: descubrir fechas futuras (>= hoy) para que la
+        // navegacion Hoy -> manana tenga paradas reales; la lista visible
+        // sigue filtrada al dia seleccionado en renderFootballList.
+        const fres = await fetch(`/api/football/matches?from=${encodeURIComponent(dateKey())}`, { cache: "no-store" });
+        const fdata = await fres.json();
+        footballMatches = fdata.matches || [];
+        footballMatches.forEach((m) => { const d = String(m.match_date || "").slice(0, 10); if (d) footballKnownDates.add(d); });
+        if (footballComp) footballMatches = footballMatches.filter((m) => m.competition_code === footballComp);
+      } else {
+        const params = new URLSearchParams();
+        if (footballComp) params.set("competition", footballComp);
+        if (footballDate) params.set("date", footballDate);
+        const qs = params.toString() ? `?${params.toString()}` : "";
+        const mresp = await fetch(`/api/football/matches${qs}`, { cache: "no-store" });
+        const mdata = await mresp.json();
+        footballMatches = mdata.matches || [];
+        footballMatches.forEach((m) => { const d = String(m.match_date || "").slice(0, 10); if (d) footballKnownDates.add(d); });
+      }
+      renderFootballList();
+    } catch (e) {
+      matchesEl.textContent = "Fútbol no disponible ahora.";
+    }
+  }
+
+  function bindFootballControls() {
+    const prev = document.getElementById("football-prev");
+    const next = document.getElementById("football-next");
+    const today = document.getElementById("football-today");
+    const liveBtn = document.getElementById("football-live-toggle");
+    const timeBtn = document.getElementById("football-time-toggle");
+    const input = document.getElementById("football-filter-text");
+    if (prev && !prev.dataset.bound) {
+      prev.dataset.bound = "1";
+      prev.addEventListener("click", () => stepFootballDate(-1));
+      next.addEventListener("click", () => stepFootballDate(1));
+      today.addEventListener("click", () => { footballDate = dateKey(); footballOpenId = null; loadFootball(); });
+      liveBtn.addEventListener("click", () => {
+        footballLiveOnly = !footballLiveOnly;
+        liveBtn.classList.toggle("active", footballLiveOnly);
+        footballOpenId = null;
+        renderFootballList();
+      });
+      timeBtn.addEventListener("click", () => {
+        footballByTime = !footballByTime;
+        timeBtn.classList.toggle("active", footballByTime);
+        renderFootballList();
+      });
+      input.addEventListener("input", () => {
+        footballQuery = String(input.value || "").trim().toLowerCase();
+        renderFootballList();
+      });
+    }
+    if (today) today.textContent = footballDateLabel();
+  }
+
+  function stepFootballDate(step) {
+    const dates = Array.from(footballKnownDates).filter((d) => d >= dateKey()).sort();
+    const stops = [dateKey()].concat(dates).filter((d, i, arr) => arr.indexOf(d) === i).sort();
+    let idx = stops.indexOf(footballDate);
+    if (idx < 0) idx = 0;
+    idx = Math.max(0, Math.min(stops.length - 1, idx + step));
+    footballDate = stops[idx];
+    footballOpenId = null;
+    loadFootball();
+  }
+
+  function renderFootballList() {
+    const matchesEl = document.getElementById("football-matches");
+    const labelEl = document.getElementById("football-today");
+    if (!matchesEl) return;
+    if (labelEl) labelEl.textContent = footballDateLabel();
+    let list = footballMatches.slice();
+    if (footballDate) list = list.filter((m) => String(m.match_date || "").slice(0, 10) === footballDate);
+    else list = list.filter((m) => String(m.match_date || "").slice(0, 10) >= dateKey());
+    if (footballLiveOnly) list = list.filter((m) => footballIsLive(m));
+    if (footballQuery) list = list.filter((m) => `${m.home} ${m.away}`.toLowerCase().includes(footballQuery));
+    const byComp = {};
+    list.forEach((m) => { (byComp[m.competition_code] = byComp[m.competition_code] || []).push(m); });
+    let codes = FOOTBALL_ORDER.filter((c) => byComp[c]);
+    if (footballByTime) {
+      codes = codes.slice().sort((a, b) => String((byComp[a][0] || {}).match_date || "").localeCompare(String((byComp[b][0] || {}).match_date || "")));
+    }
+    matchesEl.innerHTML = "";
+    codes.forEach((code) => {
+      const grp = document.createElement("div");
+      grp.className = "football-group";
+      const head = document.createElement("button");
+      head.type = "button";
+      head.className = "football-group-head";
+      head.innerHTML = `<span class="football-badge">${esc(code)}</span><span class="football-group-name">${esc(FOOTBALL_TITLES[code] || code)}</span><span class="football-group-arrow">▾</span>`;
+      const body = document.createElement("div");
+      body.className = "football-group-body";
+      head.addEventListener("click", () => grp.classList.toggle("collapsed"));
+      grp.appendChild(head);
+      const rows = byComp[code].slice().sort((x, y) => String(x.match_date).localeCompare(String(y.match_date)));
+      rows.forEach((m) => body.appendChild(buildFootballRow(m)));
+      grp.appendChild(body);
+      matchesEl.appendChild(grp);
+    });
+    if (!list.length) matchesEl.textContent = footballLiveOnly ? "Sin partidos en vivo ahora." : "Sin partidos para este filtro.";
+  }
+
+  function buildFootballRow(m) {
+    const wrap = document.createElement("div");
+    wrap.className = "football-matchwrap";
+    const isLive = footballIsLive(m);
+    const isFinal = footballIsFinal(m);
+    const pillTxt = isFinal ? "TC" : isLive ? esc(m.clock || m.status_detail || "En vivo") : "Programado";
+    const pillCls = isLive ? "football-status-pill live" : isFinal ? "football-status-pill final" : "football-status-pill";
+    const centerTxt = (isLive || isFinal) && (m.home_goals != null && m.away_goals != null)
+      ? `${esc(m.home_goals)} - ${esc(m.away_goals)}`
+      : esc(footballKickoffLabel(m.match_date));
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "football-row";
+    row.innerHTML = `<span class="${pillCls}">${pillTxt}</span><span class="football-center"><span class="football-team home">${esc(m.home)}</span>${footballLogoHtml(m.home, m.home_logo)}<span class="football-score ${isLive || isFinal ? "" : "scheduled"}">${centerTxt}</span>${footballLogoHtml(m.away, m.away_logo)}<span class="football-team away">${esc(m.away)}</span></span><span class="football-action"><span class="football-hint">Ver picks</span><span class="football-arrowbtn">▸</span></span>`;
+    const panel = document.createElement("div");
+    panel.className = "football-panel";
+    row.addEventListener("click", () => toggleFootballPanel(m, row, panel));
+    wrap.appendChild(row);
+    wrap.appendChild(panel);
+    return wrap;
+  }
+
+  async function toggleFootballPanel(m, row, panel) {
+    const opening = footballOpenId !== m.id;
+    document.querySelectorAll(".football-row.open").forEach((r) => r.classList.remove("open"));
+    document.querySelectorAll(".football-panel.open").forEach((p) => p.classList.remove("open"));
+    footballOpenId = opening ? m.id : null;
+    if (!opening) return;
+    row.classList.add("open");
+    panel.classList.add("open");
+    if (!panel.innerHTML) panel.innerHTML = `<div class="football-detail-lambda">Cargando análisis…</div>`;
+    try {
+      let a = footballDetailCache.get(m.id);
+      if (!a) {
+        const resp = await fetch(`/api/football/analysis?match_id=${encodeURIComponent(m.id)}`, { cache: "no-store" });
+        a = await resp.json();
+        footballDetailCache.set(m.id, a);
+      }
+      panel.innerHTML = a.error ? `<div class="football-detail-lambda">${esc(a.error)}</div>` : footballDetailHtml(a);
+    } catch (e) {
+      panel.innerHTML = `<div class="football-detail-lambda">Detalle no disponible.</div>`;
+    }
+  }
+
+  function footballDetailHtml(a) {
+    const picks = a.pick ? [a.pick] : (a.picks2 || []).slice(0, 1);
+    const cards = picks.length ? picks.map((p) => {
+      const ev = p.ev_pct == null ? "—" : `${p.ev_pct > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%`;
+      const cls = p.ev_pct != null && p.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";
+      const pool = p.pool === "goles" ? "GOLES" : "RESULTADO";
+      const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
+      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(p.label)}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${p.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(p.action || "")}${stake}</div></div>`;
+    }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.40 / −250 y EV).</div>`;
+    const p1x2 = (a.markets && a.markets["1X2"]) || {};
+    const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
+    const stTxt = a.match.status && String(a.match.status).toLowerCase().includes("final") ? "Final"
+      : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
+    const audit = a.audit || {};
+    const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
+    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
+  }
+
 
   document.querySelectorAll(".sub-tab").forEach((tab) => {
     tab.addEventListener("click", () => {

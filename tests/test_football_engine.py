@@ -1,0 +1,430 @@
+# -*- coding: utf-8 -*-
+"""Tests del Motor de Futbol: matriz Dixon-Coles, mercados (incl. AH de
+cuarto de gol), devigging Power, filtros operativos y BD desacoplada."""
+import sqlite3
+
+import pytest
+
+from football_engine import (
+    COMPETITION_CODES,
+    analyze_match,
+    asian_handicap_probs,
+    clamped_technical_adjustment,
+    devig_power,
+    dixon_coles_matrix,
+    kelly_fraction,
+    market_probabilities,
+    operational_filter,
+    over_under_probs,
+    temporal_weights,
+)
+from football_db import build_demo_scenario, connect, list_competitions, seal_snapshot
+
+
+def test_matrix_sums_to_one_and_dc_rho_effect():
+    m0 = dixon_coles_matrix(1.6, 1.2, rho=0.0, max_goals=8)
+    m_neg = dixon_coles_matrix(1.6, 1.2, rho=-0.12, max_goals=8)
+    assert abs(sum(sum(r) for r in m0) - 1.0) < 1e-9
+    assert abs(sum(sum(r) for r in m_neg) - 1.0) < 1e-9
+    # Dixon-Coles con rho<0 infla 0-0 y 1-1 frente a Poisson independiente.
+    assert m_neg[0][0] > m0[0][0]
+    assert m_neg[1][1] > m0[1][1]
+    assert m_neg[1][0] < m0[1][0]
+
+
+def test_market_probabilities_coherent():
+    m = [[0.0] * 9 for _ in range(9)]
+    m[2][1] = 0.5
+    m[1][1] = 0.3
+    m[0][2] = 0.2
+    p = market_probabilities(m)
+    assert p["1X2"] == {"home": 0.5, "draw": 0.3, "away": 0.2}
+    assert p["double_chance"]["1X"] == pytest.approx(0.8)
+    assert p["btts"]["yes"] == pytest.approx(0.8)
+    assert p["dnb"]["home"] + p["dnb"]["away"] == pytest.approx(1.0)
+
+
+def test_asian_quarter_lines_split():
+    m = dixon_coles_matrix(1.7, 1.2, rho=-0.08)
+    w_full, pu_full, l_full = asian_handicap_probs(m, 0.0)["home"]
+    assert pu_full == pytest.approx(m[0][0] + m[1][1] + m[2][2] + m[3][3] + m[4][4] + m[5][5] + m[6][6] + m[7][7] + m[8][8], abs=1e-6)
+    # -0.25 = mitad -0.5 + mitad DNB(0.0): push = mitad del push de DNB.
+    w_q, pu_q, l_q = asian_handicap_probs(m, -0.25)["home"]
+    assert pu_q == pytest.approx(pu_full / 2.0, abs=1e-9)
+    assert w_q + pu_q + l_q == pytest.approx(1.0)
+    # -0.5 sin push (todo diff entero - 0.5 nunca 0).
+    w_h, pu_h, l_h = asian_handicap_probs(m, -0.5)["home"]
+    assert pu_h == pytest.approx(0.0, abs=1e-9)
+    assert w_h + l_h == pytest.approx(1.0)
+    # OU 2.5 sin push; OU 2.0 con push > 0.
+    assert over_under_probs(m, 2.5)["over"][1] == pytest.approx(0.0, abs=1e-9)
+    assert over_under_probs(m, 2.0)["over"][1] > 0.05
+
+
+def test_devig_power_sums_to_one():
+    fair = devig_power([2.0, 3.5, 3.8])
+    assert fair is not None
+    assert sum(fair) == pytest.approx(1.0, abs=1e-6)
+    assert fair[0] > fair[1] > fair[2]
+    assert devig_power([2.0, None]) is None
+
+
+def test_temporal_weights_and_kelly_uncertainty():
+    w = temporal_weights([0, 10, 100], xi=0.01)
+    assert w[0] > w[1] > w[2]
+    base = kelly_fraction(0.60, 2.0)
+    shrunk = kelly_fraction(0.60, 2.0, sigma_p=0.10)
+    assert base > 0
+    assert 0 <= shrunk < base
+
+
+def test_operational_filters():
+    assert operational_filter("1X2", 10.0, frozen=False)["action"] == "veto"
+    assert operational_filter("1X2", 10.0, frozen=True)["action"] == "allow"
+    assert operational_filter("1X2", 3.0, frozen=True)["action"] == "reduce"
+    assert operational_filter("1X2", 10.0, adverse_move_pct=-12.0)["action"] == "veto"
+    assert operational_filter("1X2", 153.0)["action"] == "veto"
+    adj, clamped = clamped_technical_adjustment(0.35)
+    assert adj == pytest.approx(0.20) and clamped
+
+
+def test_analyze_match_quarter_ah_and_ou():
+    a = analyze_match(1.8, 1.1, odds_map={
+        "1X2": {"home": 1.9, "draw": 3.4, "away": 4.0},
+        "AH": {"line_home": -0.25, "home": 1.95, "away": 1.95},
+        "OU": {"line": 2.75, "over": 1.95, "under": 1.95},
+        "BTTS": {"yes": 1.8, "no": 2.0},
+    })
+    markets = {r["market"] for r in a["rows"]}
+    assert {"1X2", "AH", "OU", "BTTS"} <= markets
+    ah_home = [r for r in a["rows"] if r["market"] == "AH" and r["selection"] == "home"][0]
+    # Linea de cuarto: push = mitad del empate (DNB) -> mayor que 0.
+    assert ah_home["push"] > 0
+    # La matriz devuelta va redondeada a 6 decimales.
+    assert abs(sum(sum(r) for r in a["matrix"]) - 1.0) < 0.001
+
+
+def test_football_db_schema_frozen_trigger(tmp_path):
+    path = tmp_path / "football_test.db"
+    conn = connect(path=path, readonly=False)
+    try:
+        codes = [c["code"] for c in list_competitions(conn)]
+        assert set(codes) == set(COMPETITION_CODES) and len(codes) == 8
+        # WAL activo.
+        mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        assert str(mode).lower() == "wal"
+        # Escenario demo solo en esta BD temporal de test (nunca en la real).
+        build_demo_scenario(conn)
+        # Snapshot demo sellado FROZEN e inmutable.
+        snap = conn.execute("SELECT id, status FROM prediction_snapshots ORDER BY id LIMIT 1").fetchone()
+        assert snap["status"] == "frozen"
+        with pytest.raises(sqlite3.DatabaseError):
+            conn.execute("UPDATE prediction_snapshots SET lambda_home=9.9 WHERE id=?", (snap["id"],))
+            conn.commit()
+        conn.rollback()
+        # Sellar un draft nuevo funciona y consolida el WAL.
+        run = conn.execute("SELECT id, match_id FROM model_runs ORDER BY id LIMIT 1").fetchone()
+        assert run is not None
+        cur = conn.execute(
+            "INSERT INTO prediction_snapshots(model_run_id,match_id,status,lambda_home,lambda_away,markets_json,created_at)"
+            " VALUES (?,?,'draft',?,?,'{}','2026-12-12')",
+            (run["id"], run["match_id"], 1.2, 1.0))
+        new_id = int(cur.lastrowid)
+        conn.commit()
+        res = seal_snapshot(conn, new_id)
+        assert res["sealed"] is True
+        status = conn.execute("SELECT status FROM prediction_snapshots WHERE id=?", (new_id,)).fetchone()[0]
+        assert status == "frozen"
+    finally:
+        conn.close()
+
+
+def test_select_top_pick_max_one_and_odds_cap():
+    from football_engine import select_top_pick, select_two_picks
+    rows = [
+        {"market": "1X2", "selection": "home", "label": "1X2 home", "prob": 0.60, "odds": 1.80, "ev_pct": 8.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
+        {"market": "AH", "selection": "home", "label": "AH home -0.5", "line": -0.5, "prob": 0.58, "odds": 1.90, "ev_pct": 10.2, "kelly": 0.02, "stake_factor": 1.0, "action": "allow"},
+        {"market": "OU", "selection": "over", "label": "OVER 2.5", "line": 2.5, "prob": 0.55, "odds": 2.10, "ev_pct": 15.5, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
+        {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "line": None, "prob": 0.62, "odds": 1.85, "ev_pct": 14.7, "kelly": 0.02, "stake_factor": 0.5, "action": "reduce"},
+        {"market": "DNB", "selection": "away", "label": "DNB away", "line": 0.0, "prob": 0.40, "odds": 2.60, "ev_pct": 4.0, "kelly": 0.01, "stake_factor": 0.5, "action": "reduce"},
+    ]
+    # Maximo 1 pick: el de mayor EV valido (OU 15.5%).
+    pick = select_top_pick(rows)
+    assert pick is not None and pick["market"] == "OU" and pick["pool"] == "goles"
+    assert len(select_two_picks(rows)) == 1
+    # Cuota < 1.40 (-250) queda excluida aunque tenga el mejor EV.
+    rows_cap = [
+        {"market": "1X2", "selection": "home", "label": "1X2 home corto", "prob": 0.80, "odds": 1.30, "ev_pct": 25.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
+        {"market": "OU", "selection": "under", "label": "UNDER 3.5", "line": 3.5, "prob": 0.55, "odds": 2.00, "ev_pct": 10.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow"},
+    ]
+    assert select_top_pick(rows_cap)["market"] == "OU"
+    # Vetados fuera (EV negativo / implausible) y sin cuotas -> sin pick forzado.
+    rows_veto = [dict(r, action="veto") for r in rows]
+    assert select_top_pick(rows_veto) is None
+    assert select_top_pick([{"market": "1X2", "selection": "home", "prob": 0.5, "odds": None, "ev_pct": None}]) is None
+    assert operational_filter("1X2", 10.0, odds_decimal=1.35)["action"] == "veto"
+    assert operational_filter("1X2", 10.0, odds_decimal=1.40)["action"] == "allow"
+
+
+def test_espn_parsers():
+    from football_connectors import parse_scoreboard, parse_summary_odds
+    payload = {"events": [{
+        "id": "4011", "date": "2026-12-12T15:00Z",
+        "status": {"type": {"state": "in", "detail": "27'"}, "period": 1, "displayClock": "27'"},
+        "competitions": [{"competitors": [
+            {"homeAway": "home", "score": "1", "team": {"displayName": "Arsenal", "abbreviation": "ARS", "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/359.png"}},
+            {"homeAway": "away", "score": "0", "team": {"displayName": "Chelsea", "abbreviation": "CHE", "logo": "https://a.espncdn.com/i/teamlogos/soccer/500/363.png"}},
+        ]}],
+    }]}
+    evs = parse_scoreboard(payload, "PL")
+    assert len(evs) == 1
+    assert evs[0]["status"] == "in_progress" and evs[0]["home_goals"] == 1
+    assert evs[0]["clock"] == "27'" and evs[0]["match_dt_local"].startswith("2026-12-12")
+    assert evs[0]["home_logo"].endswith("/359.png") and evs[0]["away_logo"].endswith("/363.png")
+
+    odds_payload = {"header": {"competitions": [{"odds": [{
+        "homeTeamOdds": {"current": {"moneyLine": {"decimal": 1.62},
+                                     "pointSpread": {"alternateDisplayValue": "-0.5"},
+                                     "spread": {"decimal": 1.57}}},
+        "awayTeamOdds": {"current": {"moneyLine": {"decimal": 5.50},
+                                     "pointSpread": {"alternateDisplayValue": "+0.5"},
+                                     "spread": {"decimal": 2.25}}},
+        "current": {"draw": {"decimal": 3.40},
+                    "over": {"decimal": 1.76}, "under": {"decimal": 2.05},
+                    "total": {"alternateDisplayValue": "2.5"}},
+    }]}]}}
+    ticks = parse_summary_odds(odds_payload)
+    by = {(t["market"], t["selection"]): t for t in ticks}
+    assert by[("1X2", "home")]["odds_decimal"] == 1.62
+    assert by[("1X2", "draw")]["odds_decimal"] == 3.40
+    assert by[("AH", "home")]["line"] == -0.5
+    assert by[("AH", "away")]["line"] == 0.5
+    assert by[("OU", "over")]["line"] == 2.5
+
+
+def test_team_alias_resolution_no_duplicates(tmp_path):
+    from football_connectors import _team_id
+    from football_db import connect as football_connect
+    conn = football_connect(path=tmp_path / "fb_alias.db", readonly=False)
+    try:
+        build_demo_scenario(conn)
+        demo_bayern = conn.execute("SELECT id FROM teams WHERE name='Bayern München'").fetchone()[0]
+        # ESPN dice "Bayern Munich": debe resolver al mismo equipo (con logo).
+        tid = _team_id(conn, "Bayern Munich", "BAY", "https://a.espncdn.com/i/teamlogos/soccer/500/157.png")
+        assert tid == demo_bayern
+        logo = conn.execute("SELECT logo_url FROM teams WHERE id=?", (tid,)).fetchone()[0]
+        assert logo.endswith("/157.png")
+        count = conn.execute("SELECT COUNT(*) FROM teams WHERE name LIKE 'Bayern%'").fetchone()[0]
+        assert count == 1
+    finally:
+        conn.close()
+
+
+def test_list_matches_date_filters(tmp_path):
+    from football_db import connect as football_connect, list_matches
+    conn = football_connect(path=tmp_path / "fb_dates.db", readonly=False)
+    try:
+        for nm in ("Alpha", "Beta", "Gamma", "Delta"):
+            conn.execute("INSERT OR IGNORE INTO teams(name) VALUES (?)", (nm,))
+        ids = {r[1]: r[0] for r in conn.execute("SELECT id, name FROM teams").fetchall()}
+        rows = [
+            ("2026-01-01 15:00", "Alpha", "Beta"),   # pasado (no debe salir en Hoy)
+            ("2026-12-12 10:00", "Alpha", "Gamma"),  # hoy
+            ("2026-12-13 18:30", "Beta", "Delta"),   # manana
+        ]
+        for i, (d, h, a) in enumerate(rows):
+            conn.execute(
+                "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,home_team_id,away_team_id,status)"
+                " VALUES ('PL','test',?, ?, ?, ?, 'scheduled')", (f"m{i}", d, ids[h], ids[a]))
+        conn.commit()
+        assert len(list_matches(conn, date_exact="2026-12-12")) == 1
+        assert {m["home"] for m in list_matches(conn, date_from="2026-12-12")} == {"Alpha", "Beta"}
+        assert len(list_matches(conn, date_exact="2026-12-13")) == 1
+        assert len(list_matches(conn, "PL", date_exact="2026-12-13")) == 1
+        assert len(list_matches(conn, "PD", date_exact="2026-12-13")) == 0
+    finally:
+        conn.close()
+
+
+def test_devig_shin_and_control():
+    from football_engine import devig_multiplicative, devig_shin, fair_probs_with_control
+    # Simetrico: 1.91/1.91 -> 50/50 exacto.
+    fair = devig_shin([1.91, 1.91])
+    assert fair == pytest.approx([0.5, 0.5], abs=1e-6)
+    # Tres vias: suma 1 y el favorito Shin <= proporcional (margen cargado al fav).
+    odds = [1.62, 3.40, 5.50]
+    shin = devig_shin(odds)
+    mult = devig_multiplicative(odds)
+    assert abs(sum(shin) - 1.0) < 1e-9
+    assert shin[0] < mult[0]
+    assert devig_shin([2.0, None]) is None
+    ctrl = fair_probs_with_control(odds)
+    assert ctrl is not None
+    assert ctrl["conservative"][0] == pytest.approx(max(ctrl["shin"][0], ctrl["power"][0]))
+    assert abs(sum(ctrl["shin"]) - 1.0) < 1e-9 and abs(sum(ctrl["power"]) - 1.0) < 1e-9
+
+
+def test_select_top_pick_consistency_gate():
+    from football_engine import select_top_pick
+    rows = [
+        {"market": "OU", "selection": "over", "label": "OVER 2.5", "prob": 0.60, "odds": 2.0,
+         "ev_pct": 20.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": -1.2},
+        {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "prob": 0.55, "odds": 2.0,
+         "ev_pct": 10.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 2.0},
+    ]
+    # El de mayor EV es fragil (edge conservador negativo): gana el consistente.
+    pick = select_top_pick(rows)
+    assert pick is not None and pick["market"] == "BTTS"
+
+
+def test_congestion_adjustment_bounded():
+    from football_engine import apply_congestion
+    # Descanso similar: sin cambios.
+    lh, la, info = apply_congestion(1.80, 1.20, 7, 6)
+    assert (lh, la) == (1.80, 1.20) and not info["applied"]
+    # Local cansado (2d) vs visitante descansado (9d): penaliza local, bonifica visita topado.
+    lh, la, info = apply_congestion(1.80, 1.20, 2, 9)
+    assert lh == pytest.approx(1.80 * 0.93)
+    assert la == pytest.approx(1.20 * 1.06)
+    assert info["applied"] and info["tired_side"] == "home"
+    # Visitante cansado (3d) vs local descansado (10d).
+    lh, la, info = apply_congestion(1.50, 1.40, 10, 3)
+    assert la == pytest.approx(1.40 * 0.96)
+    assert lh == pytest.approx(1.50 * 1.04)
+    assert info["tired_side"] == "away"
+    # Sin historial: no inventa ajuste.
+    lh, la, info = apply_congestion(1.50, 1.40, None, 3)
+    assert (lh, la) == (1.50, 1.40) and not info["applied"]
+
+
+def test_clv_and_settle_selection():
+    from football_engine import clv_pct, settle_selection
+    assert clv_pct(2.0, 1.90) == pytest.approx(5.26, abs=0.01)
+    assert clv_pct(1.80, 1.80) == 0.0
+    assert clv_pct(None, 1.90) is None and clv_pct(2.0, None) is None
+    assert clv_pct(0.99, 1.90) is None
+    assert settle_selection("1X2", "home", None, 2, 1) == ("win", 1.0)
+    assert settle_selection("1X2", "draw", None, 1, 1) == ("win", 1.0)
+    assert settle_selection("DNB", "home", 0.0, 1, 1) == ("push", 0.0)
+    # AH -0.25: local gana por 1 -> gana la mitad -0.5 y gana la mitad 0.0 => factor +1.0.
+    res, fac = settle_selection("AH", "home", -0.25, 1, 0)
+    assert res == "win" and fac == pytest.approx(1.0)
+    # AH -0.25 empate -> mitad pierde (-0.5) y mitad push (0.0) => factor -0.5.
+    res, fac = settle_selection("AH", "home", -0.25, 1, 1)
+    assert res == "loss" and fac == pytest.approx(-0.5)
+    assert settle_selection("OU", "over", 2.5, 2, 1)[0] == "win"
+    assert settle_selection("OU", "under", 2.5, 2, 1)[0] == "loss"
+    assert settle_selection("BTTS", "yes", None, 1, 0)[0] == "loss"
+
+
+def test_calibration_metrics_and_no_leakage():
+    from football_engine import brier_score, expected_calibration_error, log_loss, summarize_evaluations
+    assert brier_score([1.0, 0.0], [1, 0]) == 0.0
+    assert brier_score([0.5, 0.5], [1, 0]) == pytest.approx(0.25)
+    assert log_loss([1.0, 0.0], [1, 0]) < 0.01
+    assert expected_calibration_error([1.0, 0.0], [1, 0]) == 0.0
+    rows = [
+        {"competition": "PL", "market": "1X2", "prob": 0.8, "result": "win", "clv_pct": 4.0, "profit_units": 1.0, "eval_date": "2026-12-01"},
+        {"competition": "PL", "market": "1X2", "prob": 0.6, "result": "loss", "clv_pct": -2.0, "profit_units": -1.0, "eval_date": "2026-12-05"},
+        {"competition": "PL", "market": "1X2", "prob": 0.9, "result": "win", "clv_pct": 50.0, "profit_units": 9.0, "eval_date": "2026-12-20"},
+    ]
+    # Walk-forward estricto: la fila futura (20 dic) no entra al evaluar al 13.
+    groups = summarize_evaluations(rows, as_of="2026-12-13")
+    assert len(groups) == 1 and groups[0]["n"] == 2
+    assert groups[0]["avg_clv_pct"] == pytest.approx(1.0)
+    assert groups[0]["hits"] if "hits" in groups[0] else groups[0]["wins"] == 1
+
+
+def test_circuit_breaker_states():
+    from football_engine import circuit_breaker
+    assert circuit_breaker(0.20, 5.0, 5)["status"] == "insufficient"
+    assert circuit_breaker(0.20, 5.0, 20)["status"] == "triggered"
+    assert circuit_breaker(0.20, 5.0, 20)["stake_factor"] == 0.25
+    assert circuit_breaker(0.02, -3.0, 20)["status"] == "triggered"
+    assert circuit_breaker(0.12, 1.0, 20)["status"] == "caution"
+    assert circuit_breaker(0.02, 2.0, 20)["status"] == "ok"
+
+
+def test_settle_finished_picks_and_audit(tmp_path):
+    from football_db import audit_summary, build_demo_scenario, connect as football_connect, settle_finished_picks
+    conn = football_connect(path=tmp_path / "fb_audit.db", readonly=False)
+    try:
+        build_demo_scenario(conn)
+        demo = conn.execute("SELECT id FROM matches WHERE provider='demo' ORDER BY id LIMIT 1").fetchone()
+        assert demo is not None
+        # Forzar final 2-1 del primer demo (CL Arsenal-Bayern o PD segun orden).
+        conn.execute("UPDATE matches SET status='final', home_goals=2, away_goals=1 WHERE id=?", (demo[0],))
+        conn.commit()
+        res = settle_finished_picks(conn)
+        assert res["settled"] >= 1
+        # Idempotente: segunda pasada no liquida de nuevo.
+        assert settle_finished_picks(conn)["settled"] == 0
+        pick = conn.execute(
+            "SELECT p.clv_pct, p.closing_odds, s.result FROM picks p JOIN pick_settlements s ON s.pick_id=p.id LIMIT 1").fetchone()
+        assert pick is not None and pick[0] is not None  # CLV calculado (ticks demo = cierre)
+        summary = audit_summary(conn)
+        assert summary["total_settled"] >= 1
+        assert summary["groups"] and summary["breakers"] is not None
+        # Sin leakage: evaluar antes del partido -> cero filas.
+        past = audit_summary(conn, as_of="2020-01-01")
+        assert past["total_settled"] == 0
+    finally:
+        conn.close()
+
+
+def test_parse_understat_league():
+    from football_connectors import parse_understat_league
+    payload = {
+        "dates": [
+            {"isResult": True, "h": {"title": "Arsenal"}, "a": {"title": "Chelsea"},
+             "goals": {"h": 2, "a": 1}, "xG": {"h": 1.8, "a": 0.9}},
+            {"isResult": True, "h": {"title": "Chelsea"}, "a": {"title": "Arsenal"},
+             "goals": {"h": 0, "a": 0}, "xG": {"h": 0.7, "a": 1.4}},
+            {"isResult": False, "h": {"title": "Arsenal"}, "a": {"title": "Liverpool"},
+             "goals": {"h": 0, "a": 0}, "xG": {"h": 9.9, "a": 9.9}},
+        ],
+        "teams": {
+            "1": {"title": "Arsenal", "history": [
+                {"h_npxg": 1.5, "a_npxg": 0.8}, {"h_npxg": 0.6, "a_npxg": 1.2}]},
+            "2": {"title": "Chelsea", "history": [
+                {"h_npxg": 0.9, "a_npxg": 1.5}, {"h_npxg": 1.2, "a_npxg": 0.6}]},
+        },
+    }
+    teams = {t["team_title"]: t for t in parse_understat_league(payload)}
+    assert teams["Arsenal"]["sample_matches"] == 2
+    assert teams["Arsenal"]["xg_for_avg"] == pytest.approx(1.6)
+    assert teams["Arsenal"]["xg_against_avg"] == pytest.approx(0.8)
+    assert teams["Arsenal"]["npxg_for_avg"] == pytest.approx(1.05)
+    assert teams["Chelsea"]["xg_for_avg"] == pytest.approx(0.8)
+
+
+def test_recompute_elo_and_metrics_preference(tmp_path):
+    import sqlite3 as _sq
+    from football_connectors import recompute_elo
+    from football_db import _metrics_for, build_demo_scenario, connect as football_connect
+
+    conn = football_connect(path=tmp_path / "fb_elo.db", readonly=False)
+    try:
+        build_demo_scenario(conn)
+        # Partido final inventado: Arsenal (demo) gana 3-0 a Girona (demo).
+        ars = conn.execute("SELECT id FROM teams WHERE name='Arsenal'").fetchone()[0]
+        gir = conn.execute("SELECT id FROM teams WHERE name='Girona'").fetchone()[0]
+        conn.execute(
+            "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,home_team_id,away_team_id,"
+            "home_goals,away_goals,status) VALUES ('PL','test','t1','2026-12-01',?,?,3,0,'final')", (ars, gir))
+        conn.commit()
+        res = recompute_elo(conn)
+        assert res["matches"] >= 1 and res["teams"] >= 2
+        elo_ars = conn.execute("SELECT elo FROM elo_daily WHERE team_id=? ORDER BY day DESC LIMIT 1", (ars,)).fetchone()[0]
+        elo_gir = conn.execute("SELECT elo FROM elo_daily WHERE team_id=? ORDER BY day DESC LIMIT 1", (gir,)).fetchone()[0]
+        assert elo_ars > 1500 > elo_gir
+        # Preferencia understat sobre demo_opta.
+        conn.execute(
+            "INSERT OR REPLACE INTO team_season_metrics"
+            "(team_id,provider,season,sample_matches,xg_for_avg,xg_against_avg,npxg_for_avg,npxg_against_avg,updated_at)"
+            " VALUES (?, 'understat', '2026', 14, 2.10, 0.90, 1.80, 0.75, '2026-12-12')", (ars,))
+        conn.commit()
+        m = _metrics_for(conn, "Arsenal")
+        assert m["source"] == "understat" and m["xg_for_avg"] == 2.10
+    finally:
+        conn.close()

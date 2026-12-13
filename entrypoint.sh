@@ -1,34 +1,52 @@
 #!/bin/bash
-# Entrypoint script for Fly.io deployment
-# Downloads database from GitHub if not present or invalid in volume
+# Entrypoint para Fly.io (volumen /data) y Render (sin volumen persistente).
+# Descarga la slim desde GitHub solo si la BD falta o es un puntero LFS (<1 MB).
 
 set -e
 
-DB_PATH="/data/nba_analytics.db"
-BACKUP_PATH="/data/nba_analytics.db.bak"
-GITHUB_DB_URL="https://github.com/servandoromeroalva29sr-coder/MavericksNBA/raw/main/nba_slim.db?raw=true"
+if [ -n "${MAVERICKS_DB:-}" ]; then
+    DB_PATH="$MAVERICKS_DB"
+elif [ -d /data ] && [ -w /data ]; then
+    DB_PATH="/data/nba_analytics.db"
+else
+    DB_PATH="/app/nba_slim.db"
+fi
+BACKUP_PATH="${DB_PATH}.bak"
+GITHUB_DB_URL="https://media.githubusercontent.com/media/servandoromeroalva29sr-coder/MavericksNBA/main/nba_slim.db"
+mkdir -p "$(dirname "$DB_PATH")"
 
 echo "=== MAVERICKS Entrypoint ==="
 
 db_valid() {
+    # Chequeo rapido de arranque: tamano razonable + esquema legible.
+    # El integrity_check completo (321 MB) se verifica offline al publicar
+    # la BD; hacerlo aqui anadia ~35 s al cold start tras el stop de trial.
     if [ ! -f "$1" ]; then
         return 1
     fi
-    sqlite3 "$1" "PRAGMA integrity_check;" 2>/dev/null | grep -q "^ok$"
+    size=$(stat -c%s "$1" 2>/dev/null || echo 0)
+    if [ "$size" -lt 1000000 ]; then
+        return 1
+    fi
+    sqlite3 "$1" "SELECT count(*) FROM sqlite_master;" >/dev/null 2>&1
 }
 
-# Siempre descargar y reemplazar la BD para asegurar la versión actualizada (con market_lines)
-rm -f "$DB_PATH" "$BACKUP_PATH" "$DB_PATH-wal" "$DB_PATH-shm"
-echo "Database missing or invalid. Downloading from GitHub..."
-wget -q -O "$BACKUP_PATH" "$GITHUB_DB_URL"
+# Solo descargar si la BD no existe o es inválida (preservar BD actualizada por SFTP/deploy)
+if ! db_valid "$DB_PATH"; then
+    echo "Database missing or invalid. Downloading from GitHub..."
+    wget -q -O "$BACKUP_PATH" "$GITHUB_DB_URL"
 
-if db_valid "$BACKUP_PATH"; then
-    cp "$BACKUP_PATH" "$DB_PATH"
-    SIZE_MB=$(du -m "$DB_PATH" | cut -f1)
-    echo "Database downloaded and ready at $DB_PATH (${SIZE_MB} MB)"
+    if db_valid "$BACKUP_PATH"; then
+        cp "$BACKUP_PATH" "$DB_PATH"
+        SIZE_MB=$(du -m "$DB_PATH" | cut -f1)
+        echo "Database downloaded and ready at $DB_PATH (${SIZE_MB} MB)"
+    else
+        echo "ERROR: Downloaded database is invalid"
+        exit 1
+    fi
 else
-    echo "ERROR: Downloaded database is invalid"
-    exit 1
+    SIZE_MB=$(du -m "$DB_PATH" | cut -f1)
+    echo "Using existing valid database at $DB_PATH (${SIZE_MB} MB)"
 fi
 
 # Start the application

@@ -1,33 +1,11 @@
-import sys
-sys.path.insert(0, 'C:/Users/Jose/Documents/NBA PREDICCION')
-from database import Database, _ROAdapter
-from model_engine import build_features, project, LEAGUE_DEFAULTS
-from config import DEFAULT_WEIGHTS, local_today
-from analytics_service import analyze_game
-
+from database import Database
+from analytics_service import analyze_game, two_picks_from_prediction
 db = Database()
-ro = _ROAdapter(db.path)
-today = local_today().isoformat()
-
-# Test analyze_game for MEM @ DET
-game = {
-    "game_id": "401910076",
-    "game_date": "2026-12-02",
-    "start_time": "19:00",
-    "home_abbr": "DET",
-    "away_abbr": "MEM",
-    "status": "Scheduled",
-    "home_rest": 1,
-    "away_rest": 1,
-    "home_b2b": 0,
-    "away_b2b": 0,
-}
-
-print("Testing analyze_game with ROAdapter...")
-result = analyze_game(ro, game)
-print("Result keys:", result.keys())
-print("Projection:", result.get("projection"))
-if "projection" in result:
-    proj = result["projection"]
-    print("  exp_margin:", proj.get("exp_margin"))
-    print("  exp_total:", proj.get("exp_total"))
+games = db.get_games('2026-12-10', days=1)
+print(f'Games on 2026-12-10: {len(games)}')
+for game in games[:3]:
+    analysis = analyze_game(db, game)
+    tp = analysis.get('two_picks', [])
+    print(f'{game["away_abbr"]} @ {game["home_abbr"]} - {game["status"]} - two_picks: {len(tp)}')
+    for p in tp:
+        print(f'  {p["market"]}: {p["label"]} (prob={p["prob"]:.2f}, line={p.get("line")}, ev={p.get("ev_pct")})')

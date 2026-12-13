@@ -1,15 +1,18 @@
+# Blueprint de Render (plan Free): Web Service Docker, Python 3.12,
+# SQLite en modo solo lectura. PORT lo inyecta Render; la BD slim de NBA
+# viene por Git LFS/descarga en build y football_analytics.db va en el repo.
 services:
   - type: web
-    name: mavericks-nba
-    env: python
-    buildCommand: pip install -r requirements.txt
-    startCommand: python main.py
+    name: mavericks-nba-prediccion
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.11.0
       - key: MAVERICKS_READ_ONLY
         value: "1"
-      - key: TURSO_DATABASE_URL
-        sync: false
-      - key: TURSO_AUTH_TOKEN
-        sync: false
+      - key: MAVERICKS_DB
+        value: /app/nba_slim.db
+      - key: HOST
+        value: 0.0.0.0
+      - key: MAVERICKS_NO_BROWSER
+        value: "1"

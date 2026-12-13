@@ -908,6 +908,19 @@ def aggregate_clv_metrics(
 # ============================================================================
 
 def _ev_value(m: Dict[str, Any]) -> float:
+    # EV crudo (prob x cuota, sin cap ni gate) para comparar lados ML/Spread
+    # en igualdad de condiciones; respaldo al ev_pct visible de la fila.
+    try:
+        p = m.get("prob")
+        odds = m.get("odds")
+        if p is not None and odds:
+            p = float(p)
+            odds = float(odds)
+            if odds > 1.0:
+                push = float(m.get("push") or 0.0)
+                return round((p * (odds - 1.0) - max(0.0, 1.0 - p - push)) * 100.0, 1)
+    except Exception:
+        pass
     v = m.get("ev_pct")
     return float(v) if v is not None else -9.0
 

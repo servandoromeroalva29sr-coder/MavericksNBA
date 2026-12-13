@@ -36,7 +36,7 @@ from analytics_service import (
     explain_parlay,
     two_picks_from_prediction,
 )
-from agents import agents_status, ask
+from agents import agents_status
 from config import APP_NAME, BASE_DIR, DB_PATH, MIN_GAMES_FOR_TRAINING, normalize_abbr, team_name, local_today
 from data_connectors import (
     DataConnector,
@@ -342,7 +342,37 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
                             pred_eff["prob_away_tt_under"] = computed.get("away_tt_under")
                     pred_eff["odds"] = odds_for_probs
 
-        picks = two_picks_from_prediction(pred_eff, r["home_abbr"], r["away_abbr"])
+        # EV para elegir ML vs Spread: muchas predicciones guardadas no
+        # traen odds (odds_json en nulo). Sin odds no hay EV y el 2o pick
+        # caeria siempre a ML, distinto de la tarjeta (que usa las cuotas
+        # de market_lines). Rellenar solo lectura desde market_lines.
+        try:
+            _odds_map = pred_eff.get("odds")
+            _odds_vals = []
+            if isinstance(_odds_map, dict):
+                for _v in _odds_map.values():
+                    _odds_vals.append(_v.get("odds") if isinstance(_v, dict) else _v)
+            if not any(v is not None for v in _odds_vals):
+                _ml_rows = conn.execute(
+                    "SELECT market,selection,odds FROM market_lines WHERE game_id=? AND odds IS NOT NULL",
+                    (pred.get("game_id"),),
+                ).fetchall()
+                _filled = {
+                    f"{x['market']}:{x['selection']}": {"odds": x["odds"]}
+                    for x in _ml_rows
+                    if x["selection"] in ("home", "away", "over", "under")
+                }
+                if _filled:
+                    pred_eff["odds"] = _filled
+        except Exception:
+            pass
+
+        _active_w = None
+        try:
+            _active_w = db.get_active_weights() or None
+        except Exception:
+            _active_w = None
+        picks = two_picks_from_prediction(pred_eff, r["home_abbr"], r["away_abbr"], weights=_active_w)
         for pick in picks:
             res = pick.get("result")
             if res not in ("hit", "miss", "push"):
@@ -1981,7 +2011,12 @@ class Dashboard:
             p_eff = effective_prediction_lines(self.db, p)
             has_spread = p_eff.get("spread_line") is not None
             has_total = p_eff.get("total_line") is not None
-            two_picks = two_picks_from_prediction(p_eff, home_abbr, away_abbr)
+            _active_w = None
+            try:
+                _active_w = self.db.get_active_weights() or None
+            except Exception:
+                _active_w = None
+            two_picks = two_picks_from_prediction(p_eff, home_abbr, away_abbr, weights=_active_w)
             evaluated_picks = [x for x in two_picks if x.get("result") in ("hit", "miss", "push")]
             game_hits = sum(1 for x in evaluated_picks if x.get("result") == "hit")
             picks_hits += game_hits
@@ -3218,6 +3253,105 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 # Usar adaptador de solo lectura para consistencia
                 ro = _get_ro_adapter()
                 self._json(200, agents_status(ro, game))
+                return
+            if parsed.path == "/api/football/sync":
+                if READ_ONLY:
+                    self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
+                    return
+                try:
+                    from config import local_today as _fb_today
+                    from football_connectors import sync_football_date
+                    from football_db import connect as football_connect
+                    _q = parse_qs(parsed.query)
+                    _date = _q.get("date", [None])[0] or _fb_today().isoformat()
+                    _conn = football_connect(readonly=False)
+                    try:
+                        _summary = sync_football_date(_conn, _date)
+                        if _q.get("metrics", [None])[0] == "1":
+                            from football_connectors import sync_metrics
+                            _summary["metrics"] = sync_metrics(_conn)
+                        try:
+                            from football_db import settle_finished_picks
+                            _summary["settled_picks"] = settle_finished_picks(_conn)
+                        except Exception:
+                            pass
+                    finally:
+                        _conn.close()
+                    self._json(200, _summary)
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path == "/api/football/audit":
+                try:
+                    from football_db import audit_summary, connect as football_connect, settle_finished_picks
+                    conn = football_connect(readonly=READ_ONLY)
+                    try:
+                        if not READ_ONLY:
+                            try:
+                                settle_finished_picks(conn)
+                            except Exception:
+                                pass
+                        _qq = parse_qs(parsed.query)
+                        _win = _qq.get("window", ["30"])[0]
+                        payload = audit_summary(conn, as_of=_qq.get("date", [None])[0],
+                                                  window_days=int(_win or 30))
+                    finally:
+                        conn.close()
+                    self._json(200, payload)
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path in ("/api/football/competitions", "/api/football/matches", "/api/football/analysis"):
+                try:
+                    from football_db import connect as football_connect, list_competitions, list_matches, match_analysis
+                    conn = football_connect(readonly=READ_ONLY)
+                    try:
+                        qq = parse_qs(parsed.query)
+                        if parsed.path.endswith("/competitions"):
+                            payload = {"competitions": list_competitions(conn)}
+                        elif parsed.path.endswith("/matches"):
+                            _sync_info = None
+                            _date_exact = qq.get("date", [None])[0]
+                            _date_from = qq.get("from", [None])[0]
+                            if not READ_ONLY:
+                                try:
+                                    from config import local_today as _fb_today2
+                                    from football_connectors import sync_football_date
+                                    _sdate = _date_exact or _date_from or _fb_today2().isoformat()
+                                    _sync_info = sync_football_date(conn, _sdate)
+                                    try:
+                                        from football_db import settle_finished_picks as _settle_fb
+                                        _settle_fb(conn)
+                                    except Exception:
+                                        pass
+                                except Exception as _sexc:
+                                    _sync_info = {"error": f"{type(_sexc).__name__}: {_sexc}"}
+                            if _date_exact:
+                                payload = {"matches": list_matches(conn, qq.get("competition", [None])[0], date_exact=_date_exact), "sync": _sync_info}
+                            elif _date_from:
+                                payload = {"matches": list_matches(conn, qq.get("competition", [None])[0], date_from=_date_from), "sync": _sync_info}
+                            else:
+                                from config import local_today as _fb_today3
+                                payload = {"matches": list_matches(conn, qq.get("competition", [None])[0], date_exact=_fb_today3().isoformat()), "sync": _sync_info}
+                        else:
+                            _mid = qq.get("match_id", [None])[0]
+                            if not _mid:
+                                _first = list_matches(conn)
+                                _mid = _first[0]["id"] if _first else None
+                            payload = match_analysis(conn, int(_mid)) if _mid else {"error": "sin partidos de futbol"}
+                            if _mid and not READ_ONLY:
+                                try:
+                                    from football_db import register_match_pick
+                                    payload["registered"] = register_match_pick(conn, int(_mid))
+                                except Exception:
+                                    pass
+                    finally:
+                        conn.close()
+                    self._json(200, payload)
+                except KeyError as exc:
+                    self._json(404, {"error": str(exc)})
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
             if parsed.path == "/api/daily_learning":
                 query = parse_qs(parsed.query)
