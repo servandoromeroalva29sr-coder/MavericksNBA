@@ -476,6 +476,106 @@ def test_select_top_pick_odds_cap_and_solidity():
     assert pick2 is not None and pick2["label"] == "Fav"
 
 
+def test_alpha_pooling_l2_walk_forward_gates():
+    import random
+    from football_engine import (
+        calibrate_pooling_weight,
+        dixon_coles_matrix,
+        estimate_alpha_walk_forward,
+        fit_l2_calibrator,
+    )
+    rng = random.Random(7)
+    # Alpha: base mala (1.2/1.2), proxy bueno (2.0/0.8) -> debe activarse alpha<1.
+    mat = dixon_coles_matrix(2.0, 0.8, rho=0.0)
+    flat = [mat[i][j] for i in range(9) for j in range(9)]
+    prepped = []
+    for _k in range(400):
+        r = rng.random()
+        acc = 0.0
+        hg = ag = 0
+        for idx, p in enumerate(flat):
+            acc += p
+            if r <= acc:
+                hg, ag = idx // 9, idx % 9
+                break
+        prepped.append({"lam_h": 1.2, "lam_a": 1.2, "lam_proxy_h": 2.0, "lam_proxy_a": 0.8, "hg": hg, "ag": ag})
+    est = estimate_alpha_walk_forward(prepped)
+    assert est["activated"] is True and est["alpha"] < 1.0
+    # Pooling: fair cercano a la verdad mejora el log-loss -> w en grid.
+    pool_rows = []
+    true = {"home": 0.55, "draw": 0.25, "away": 0.20}
+    for _k in range(300):
+        r = rng.random()
+        outcome = "home" if r < 0.55 else "draw" if r < 0.80 else "away"
+        pool_rows.append({"p_model": {"home": 0.34, "draw": 0.33, "away": 0.33},
+                          "p_fair": dict(true), "outcome": outcome})
+    pool_est = calibrate_pooling_weight(pool_rows)
+    assert pool_est["w"] in (0.15, 0.20, 0.25, 0.30)
+    # L2 separable por elo_diff -> se activa y recupera signo positivo.
+    def _rows(n, seed):
+        rr = random.Random(seed)
+        out = []
+        for _i in range(n):
+            elo = rr.choice([-0.5, 0.5])
+            p_home_true = 0.75 if elo > 0 else 0.25
+            outcome = "home" if rr.random() < p_home_true else "away"
+            out.append({"p_home": 0.5, "p_draw": 0.25, "p_away": 0.25, "outcome": outcome,
+                        "elo_diff": elo, "rest_diff": 0.0, "sot_diff": 0.0})
+        return out
+    l2 = fit_l2_calibrator(_rows(300, 11), _rows(150, 23))
+    assert l2["activated"] is True and l2["coef"][1] > 0
+
+
+def test_motivation_reasons_and_steam():
+    from football_engine import motivation_factor, pick_reasons, select_top_pick
+    assert motivation_factor(60, 10, 70, 55, 40) == 1.0   # fuera de ventana final
+    assert motivation_factor(68, 2, 70, 55, 40) == 1.05   # a 2 pts del lider
+    assert motivation_factor(60, 2, 75, 70, 40) == 0.95   # sin objetivo a <=3 y salvado
+    row = {"market": "1X2", "selection": "home", "label": "x", "prob": 0.65, "odds": 1.60,
+           "ev_pct": 9.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 6.0}
+    ctx = {"sot_diff": 0.8, "congestion": {"applied": True, "tired_side": "away"},
+           "motivation": {"home_factor": 1.05, "away_factor": 1.0}}
+    reasons = pick_reasons(row, ctx)
+    assert "Superioridad en tiros a puerta" in reasons
+    assert "Desgaste rival por calendario" in reasons
+    assert "Motivación de cierre de liga" in reasons
+    # Steam: caida >=8% desde apertura descarta; subida >5% recorta stake a la mitad.
+    rows = [
+        {"market": "OU", "selection": "over", "label": "OVER", "prob": 0.62, "odds": 1.90,
+         "ev_pct": 20.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 6.0},
+        {"market": "BTTS", "selection": "yes", "label": "BTTS", "prob": 0.60, "odds": 1.80,
+         "ev_pct": 8.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 6.0},
+    ]
+    pick = select_top_pick(rows, steam_map={"OU:over": 2.20, "BTTS:yes": 1.85})
+    assert pick is not None and pick["market"] == "BTTS"
+    solo = [dict(rows[1], odds=2.0)]
+    base = select_top_pick(solo)
+    steam = select_top_pick(solo, steam_map={"BTTS:yes": 1.85})
+    assert steam is not None and steam.get("steam_caution") is True
+    assert steam["stake_units"] == pytest.approx(base["stake_units"] * 0.5)
+
+
+def test_boxscore_sot_parser():
+    from football_connectors import parse_boxscore_sot
+    payload = {
+        "header": {"competitions": [{"competitors": [
+            {"homeAway": "home", "team": {"id": "359"}},
+            {"homeAway": "away", "team": {"id": "363"}},
+        ]}]},
+        "boxscore": {"teams": [
+            {"team": {"id": "359"}, "statistics": [
+                {"name": "shotsOnTarget", "displayValue": "6"},
+                {"name": "shots", "displayValue": "14"}]},
+            {"team": {"id": "363"}, "statistics": [
+                {"name": "shotsOnTarget", "displayValue": "3"},
+                {"name": "shots", "displayValue": "9"}]},
+        ]},
+    }
+    (sh, swh), (sa, swa) = parse_boxscore_sot(payload)
+    assert (sh, swh) == (6.0, 14.0)
+    assert (sa, swa) == (3.0, 9.0)
+
+
 def test_parse_understat_league():
     from football_connectors import parse_understat_league
     payload = {

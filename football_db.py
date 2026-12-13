@@ -9,6 +9,7 @@ npxG se guardan por proveedor en tablas separadas: nunca se mezclan escalas.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -18,11 +19,16 @@ from typing import Any, Dict, List, Optional
 from config import DB_PATH as NBA_DB_PATH
 from football_engine import (
     COMPETITIONS,
+    ENGINE_NAME,
+    ENGINE_VERSION,
     analyze_match,
     apply_congestion,
     circuit_breaker,
+    clamp,
     clv_pct,
     estimate_lambdas,
+    fuse_lambdas,
+    motivation_factor,
     select_top_pick,
     select_two_picks,
     settle_selection,
@@ -75,6 +81,8 @@ CREATE TABLE IF NOT EXISTS match_metrics (
     provider TEXT NOT NULL,
     xg REAL,
     npxg REAL,
+    shots_on_target REAL,
+    shots REAL,
     PRIMARY KEY (match_id, team_id, provider)
 );
 CREATE TABLE IF NOT EXISTS team_season_metrics (
@@ -217,6 +225,11 @@ def init_schema(conn: sqlite3.Connection) -> Dict[str, bool]:
             conn.execute("ALTER TABLE picks ADD COLUMN closing_odds REAL")
         if "clv_pct" not in _pcols:
             conn.execute("ALTER TABLE picks ADD COLUMN clv_pct REAL")
+        _mcols = {r[1] for r in conn.execute("PRAGMA table_info(match_metrics)").fetchall()}
+        if "shots_on_target" not in _mcols:
+            conn.execute("ALTER TABLE match_metrics ADD COLUMN shots_on_target REAL")
+        if "shots" not in _mcols:
+            conn.execute("ALTER TABLE match_metrics ADD COLUMN shots REAL")
         conn.commit()
     except Exception:
         pass
@@ -654,6 +667,7 @@ def audit_summary(conn: sqlite3.Connection, as_of: Optional[str] = None,
         "total_settled": len(in_window),
         "groups": groups, "recent_groups": recent_groups,
         "by_competition": by_competition, "breakers": breakers, "global": _global,
+        "engine": {"name": ENGINE_NAME, "version": ENGINE_VERSION},
         "sufficient_any": any(bool(b.get("sufficient")) for b in breakers.values()),
     }
 
@@ -688,6 +702,106 @@ def list_matches(conn: sqlite3.Connection, competition: Optional[str] = None,
         args = args + (str(date_from)[:10],)
     q += " ORDER BY m.match_date, m.id"
     return [dict(r) for r in conn.execute(q, args).fetchall()]
+
+
+def _sot_rate(conn: sqlite3.Connection, team_id: int, before_iso: str) -> Tuple[Optional[float], int]:
+    """Tasa SoT a favor ponderada (xi=0.002/dia) con shrinkage a la media de liga."""
+    try:
+        rows = conn.execute(
+            "SELECT m.match_date, mm.shots_on_target FROM match_metrics mm "
+            "JOIN matches m ON m.id=mm.match_id "
+            "WHERE mm.team_id=? AND mm.provider='espn' AND mm.shots_on_target IS NOT NULL "
+            "AND m.status='final' AND substr(m.match_date,1,10) < ? ORDER BY m.match_date",
+            (team_id, str(before_iso)[:10])).fetchall()
+    except Exception:
+        return None, 0
+    if not rows:
+        return None, 0
+    from datetime import date as _date
+    try:
+        ref = _date.fromisoformat(str(before_iso)[:10])
+    except Exception:
+        return None, 0
+    num = den = 0.0
+    used = 0
+    for r in rows:
+        try:
+            age = max(0, (ref - _date.fromisoformat(str(r[0])[:10])).days)
+            w = math.exp(-0.002 * age)
+            num += w * float(r[1])
+            den += w
+            used += 1
+        except Exception:
+            continue
+    if den <= 0 or used == 0:
+        return None, 0
+    rate = num / den
+    try:
+        lg = conn.execute(
+            "SELECT AVG(shots_on_target) FROM match_metrics WHERE provider='espn' AND shots_on_target IS NOT NULL").fetchone()[0]
+    except Exception:
+        lg = None
+    if lg:
+        rate = (used * rate + 10.0 * float(lg)) / (used + 10.0)
+    return rate, used
+
+
+def _motivation_for_match(conn: sqlite3.Connection, m: Any) -> Dict[str, Any]:
+    """Tabla de la competicion desde finales en BD + restantes programados.
+    Factor +-5% solo en ventana final (<=3 partidos restantes)."""
+    out: Dict[str, Any] = {"home_factor": 1.0, "away_factor": 1.0,
+                           "home_remaining": None, "away_remaining": None}
+    try:
+        code = str(m["competition_code"])
+        # Solo temporada en curso (desde el 1 de agosto): la BD contiene
+        # tambien ene-jun 2026 de la temporada anterior.
+        _md = str(m["match_date"])[:10]
+        _yr = int(_md[:4]) if len(_md) >= 4 and _md[:4].isdigit() else 2026
+        _mo = int(_md[5:7]) if len(_md) >= 7 and _md[5:7].isdigit() else 12
+        _season_start = f"{_yr if _mo >= 8 else _yr - 1}-08-01"
+        pts: Dict[int, int] = {}
+        for r in conn.execute(
+                "SELECT home_team_id, away_team_id, home_goals, away_goals FROM matches "
+                "WHERE competition_code=? AND status='final' AND home_goals IS NOT NULL "
+                "AND substr(match_date,1,10) >= ?", (code, _season_start)).fetchall():
+            h, a = int(r["home_team_id"]), int(r["away_team_id"])
+            pts.setdefault(h, 0)
+            pts.setdefault(a, 0)
+            if r["home_goals"] > r["away_goals"]:
+                pts[h] += 3
+            elif r["away_goals"] > r["home_goals"]:
+                pts[a] += 3
+            else:
+                pts[h] += 1
+                pts[a] += 1
+        if not pts:
+            return out
+        ranked = sorted(pts.values(), reverse=True)
+        leader = ranked[0]
+        europe = ranked[min(3, len(ranked) - 1)]
+        relegation = ranked[max(0, len(ranked) - 3)]
+
+        # ESPN solo publica ~1-2 semanas de fixtures: los programados en BD NO
+        # miden el resto de temporada. Estimar contra el total esperado por
+        # competicion menos los ya jugados (finales) del equipo.
+        _TOTAL = {"PL": 38, "PD": 38, "SA": 38, "FL1": 34, "BL1": 34, "CL": 8, "EL": 8, "ECL": 6}
+
+        def _rem(tid: int) -> int:
+            played = int(conn.execute(
+                "SELECT COUNT(*) FROM matches WHERE competition_code=? AND status='final' "
+                "AND substr(match_date,1,10) >= ? AND (home_team_id=? OR away_team_id=?)",
+                (code, _season_start, tid, tid)).fetchone()[0])
+            return max(0, _TOTAL.get(code, 38) - played)
+
+        hid, aid = int(m["home_team_id"]), int(m["away_team_id"])
+        rh, ra = _rem(hid), _rem(aid)
+        out["home_remaining"] = rh
+        out["away_remaining"] = ra
+        out["home_factor"] = motivation_factor(pts.get(hid, 0), rh, leader, europe, relegation)
+        out["away_factor"] = motivation_factor(pts.get(aid, 0), ra, leader, europe, relegation)
+    except Exception:
+        pass
+    return out
 
 
 def _days_since_last_played(conn: sqlite3.Connection, team_id: int, before_iso: str) -> Optional[int]:
@@ -741,25 +855,59 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _hd = _days_since_last_played(conn, int(m["home_team_id"]), m["match_date"])
     _ad = _days_since_last_played(conn, int(m["away_team_id"]), m["match_date"])
     _lam_h, _lam_a, _cong = apply_congestion(lam["lambda_home"], lam["lambda_away"], _hd, _ad)
-    # Rho por liga (MLE walk-forward guardado en sync) y correlaciones empiricas.
+    _mot = _motivation_for_match(conn, m)
+    _lam_h = clamp(_lam_h * float(_mot.get("home_factor") or 1.0), 0.05, 5.0)
+    _lam_a = clamp(_lam_a * float(_mot.get("away_factor") or 1.0), 0.05, 5.0)
+    # Metas por liga del sync walk-forward: rho, correlaciones, alpha/kappa
+    # (proxy SoT), peso de pooling y calibrador L2 (solo si activados).
     _rho_val = 0.0
     _corr_meta = None
+    _alpha_val = 1.0
+    _kappa_h = _kappa_a = 0.30
+    _pool_w = 0.20
+    _calib = None
     try:
         import json as _json2
-        _rr = conn.execute("SELECT value FROM rag_meta WHERE key=?",
-                           (f"fb_rho_{m['competition_code']}",)).fetchone()
-        if _rr:
-            _rm = _json2.loads(_rr[0])
-            if _rm.get("activated"):
-                _rho_val = float(_rm.get("rho") or 0.0)
-        _rc = conn.execute("SELECT value FROM rag_meta WHERE key=?",
-                           (f"fb_corr_{m['competition_code']}",)).fetchone()
-        if _rc:
-            _corr_meta = _json2.loads(_rc[0])
+
+        def _meta_json(key):
+            _r = conn.execute("SELECT value FROM rag_meta WHERE key=?", (key,)).fetchone()
+            return _json2.loads(_r[0]) if _r and _r[0] else None
+
+        _code_m = str(m["competition_code"])
+        _rm = _meta_json(f"fb_rho_{_code_m}")
+        if _rm and _rm.get("activated"):
+            _rho_val = float(_rm.get("rho") or 0.0)
+        _corr_meta = _meta_json(f"fb_corr_{_code_m}")
+        _am = _meta_json(f"fb_alpha_{_code_m}")
+        if _am and _am.get("activated"):
+            _alpha_val = float(_am.get("alpha") or 1.0)
+        _km = _meta_json(f"fb_kappa_{_code_m}")
+        if _km:
+            _kappa_h = float(_km.get("kappa_home") or 0.30)
+            _kappa_a = float(_km.get("kappa_away") or 0.30)
+        _pw = _meta_json(f"fb_pool_w_{_code_m}")
+        if _pw:
+            _pool_w = float(_pw.get("w") or 0.20)
+        _l2 = _meta_json(f"fb_l2_{_code_m}")
+        if _l2 and _l2.get("activated") and _l2.get("coef"):
+            _calib = _l2
     except Exception:
         pass
+    # Fusion proxy SoT (log-espacio) solo si alpha de liga activo y hay muestra.
+    _sot_h, _sot_hn = _sot_rate(conn, int(m["home_team_id"]), m["match_date"])
+    _sot_a, _sot_an = _sot_rate(conn, int(m["away_team_id"]), m["match_date"])
+    if _alpha_val < 1.0 and _sot_h is not None and _sot_a is not None and _sot_hn >= 5 and _sot_an >= 5:
+        _lam_h, _lam_a = fuse_lambdas(_lam_h, _lam_a, _kappa_h * _sot_h, _kappa_a * _sot_a, _alpha_val)
+    _elo_h = home_m.get("elo")
+    _elo_a = away_m.get("elo")
+    _calib_feat = {
+        "elo_diff": (((_elo_h or 1500.0) - (_elo_a or 1500.0)) / 400.0),
+        "rest_diff": max(-1.0, min(1.0, (((_ad if _ad is not None else 7) - (_hd if _hd is not None else 7)) / 7.0))),
+        "sot_diff": ((_sot_h - _sot_a) if (_sot_h is not None and _sot_a is not None) else 0.0),
+    }
     analysis = analyze_match(_lam_h, _lam_a, odds_map=odds_map, rho=_rho_val,
-                             home_name=m["home"], away_name=m["away"])
+                             home_name=m["home"], away_name=m["away"],
+                             pool_w=_pool_w, calibrator=_calib, calib_features=_calib_feat)
     snap = conn.execute(
         "SELECT id,status,sealed_at FROM prediction_snapshots WHERE match_id=? ORDER BY id DESC LIMIT 1",
         (match_id,)).fetchone()
@@ -770,7 +918,21 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                       if k.split("|", 1)[0] == _comp_code}
     if (_audit.get("breakers") or {}).get("*"):
         _comp_breakers["*"] = _audit["breakers"]["*"]
-    _pick = select_top_pick(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta)
+    _steam_map: Dict[str, float] = {}
+    try:
+        for _tr in conn.execute(
+                "SELECT market, selection, odds_decimal FROM market_odds_ticks WHERE match_id=? "
+                "ORDER BY ts ASC, id ASC", (int(m["id"]),)).fetchall():
+            _k = f"{_tr['market']}:{_tr['selection']}"
+            if _k not in _steam_map and _tr["odds_decimal"]:
+                _steam_map[_k] = float(_tr["odds_decimal"])
+    except Exception:
+        pass
+    _ctx = {"sot_diff": ((_sot_h - _sot_a) if (_sot_h is not None and _sot_a is not None) else None),
+            "congestion": _cong,
+            "motivation": {"home_factor": _mot.get("home_factor"), "away_factor": _mot.get("away_factor")}}
+    _pick = select_top_pick(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta,
+                            steam_map=_steam_map or None, ctx=_ctx)
     _comp_group = next((g for g in _audit.get("by_competition", []) if g.get("competition") == _comp_code), None)
     return {
         "match": {"id": m["id"], "competition": m["competition_code"], "date": m["match_date"],
@@ -787,8 +949,12 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
         "markets": analysis["markets"], "rows": analysis["rows"],
         "best_picks": analysis["best_picks"],
         "pick": _pick,
-        "picks2": select_two_picks(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta),
+        "picks2": select_two_picks(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta,
+                                  steam_map=_steam_map or None, ctx=_ctx),
         "rho": _rho_val,
+        "alpha": _alpha_val,
+        "motivation": _mot,
+        "engine": {"name": ENGINE_NAME, "version": ENGINE_VERSION},
         "audit": {"competition": _comp_code, "settled_total": _audit.get("total_settled"),
                   "sufficient": _audit.get("sufficient_any"),
                   "ece": (_comp_group or {}).get("ece"), "avg_clv_pct": (_comp_group or {}).get("avg_clv_pct"),

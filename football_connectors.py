@@ -670,15 +670,168 @@ def _compute_correlations(conn: sqlite3.Connection) -> Dict[str, Any]:
     return out
 
 
+def parse_boxscore_sot(payload: Dict[str, Any]) -> Tuple[Tuple[Optional[float], Optional[float]], Tuple[Optional[float], Optional[float]]]:
+    """((sot_home, shots_home), (sot_away, shots_away)) desde boxscore ESPN."""
+    comp = ((payload.get("header") or {}).get("competitions") or [{}])[0]
+    id2ha: Dict[str, str] = {}
+    for c in comp.get("competitors") or []:
+        tid = str(((c.get("team") or {}).get("id")) or "")
+        if tid and c.get("homeAway"):
+            id2ha[tid] = str(c["homeAway"])
+    out: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+    for t in (payload.get("boxscore") or {}).get("teams") or []:
+        ha = t.get("homeAway") or id2ha.get(str(((t.get("team") or {}).get("id")) or ""))
+        if ha not in ("home", "away"):
+            continue
+        stats = {s.get("name"): s.get("displayValue") for s in (t.get("statistics") or []) if isinstance(s, dict)}
+
+        def _f(v):
+            try:
+                return float(v)
+            except Exception:
+                return None
+
+        out[ha] = (_f(stats.get("shotsOnTarget")), _f(stats.get("shots")))
+    return out.get("home", (None, None)), out.get("away", (None, None))
+
+
+def sync_shot_metrics(conn: sqlite3.Connection, per_league_limit: int = 40) -> Dict[str, Any]:
+    """Tiros a puerta reales (boxscore ESPN) para finales sin metricas espn.
+    Solo lectura de las API publicas; sin datos -> sin filas (nada inventado)."""
+    summary: Dict[str, Any] = {"leagues": {}, "inserted": 0, "errors": []}
+    for code, slug in ESPN_SLUG.items():
+        rows = conn.execute(
+            "SELECT m.id, m.provider_match_id, m.home_team_id, m.away_team_id FROM matches m "
+            "WHERE m.competition_code=? AND m.provider='espn' AND m.status='final' "
+            "AND NOT EXISTS (SELECT 1 FROM match_metrics mm WHERE mm.match_id=m.id AND mm.provider='espn') "
+            "ORDER BY m.match_date DESC LIMIT ?", (code, int(per_league_limit))).fetchall()
+        n_ins = 0
+        for r in rows:
+            url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={r['provider_match_id']}"
+            try:
+                _st, payload, _h = fetch_json(url)
+            except Exception as exc:
+                summary["errors"].append(f"{code} {r['provider_match_id']}: {type(exc).__name__}: {exc}")
+                continue
+            (sot_h, shots_h), (sot_a, shots_a) = parse_boxscore_sot(payload)
+            if sot_h is None and sot_a is None:
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO match_metrics(match_id,team_id,provider,xg,npxg,shots_on_target,shots)"
+                " VALUES (?,?,'espn',NULL,NULL,?,?)", (int(r["id"]), int(r["home_team_id"]), sot_h, shots_h))
+            conn.execute(
+                "INSERT OR REPLACE INTO match_metrics(match_id,team_id,provider,xg,npxg,shots_on_target,shots)"
+                " VALUES (?,?,'espn',NULL,NULL,?,?)", (int(r["id"]), int(r["away_team_id"]), sot_a, shots_a))
+            n_ins += 1
+        _meta_set(conn, f"fb_shots_{code}", _now().isoformat())
+        summary["leagues"][code] = n_ins
+        summary["inserted"] += n_ins
+        conn.commit()
+    return summary
+
+
+def _fit_league_models(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """alpha (fusion SoT), w (pooling) y calibrador L2 por liga, walk-forward."""
+    from football_engine import (
+        calibrate_pooling_weight,
+        devig_shin,
+        dixon_coles_matrix,
+        estimate_alpha_walk_forward,
+        fit_l2_calibrator,
+        market_probabilities,
+        walk_forward_lambdas,
+    )
+
+    out: Dict[str, Any] = {}
+    for code in ESPN_SLUG:
+        rows = conn.execute(
+            "SELECT m.id AS mid, substr(m.match_date,1,10) AS date, ht.name AS home, at.name AS away, "
+            "m.home_goals AS hg, m.away_goals AS ag, "
+            "(SELECT mm.shots_on_target FROM match_metrics mm WHERE mm.match_id=m.id AND mm.team_id=m.home_team_id AND mm.provider='espn') AS sot_h, "
+            "(SELECT mm.shots_on_target FROM match_metrics mm WHERE mm.match_id=m.id AND mm.team_id=m.away_team_id AND mm.provider='espn') AS sot_a "
+            "FROM matches m JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id "
+            "WHERE m.competition_code=? AND m.status='final' AND m.home_goals IS NOT NULL ORDER BY m.match_date, m.id",
+            (code,)).fetchall()
+        if len(rows) < 60:
+            out[code] = {"reason": "muestra insuficiente", "n": len(rows)}
+            continue
+        matches = [{"date": r["date"], "home": r["home"], "away": r["away"], "hg": r["hg"], "ag": r["ag"],
+                    "sot_h": r["sot_h"], "sot_a": r["sot_a"]} for r in rows]
+        match_id_by_key = {(m["date"], m["home"], m["away"]): int(r["mid"]) for m, r in zip(matches, rows)}
+        prepped = walk_forward_lambdas(matches)
+        alpha_est = estimate_alpha_walk_forward(prepped)
+        _meta_set(conn, f"fb_alpha_{code}", json.dumps(alpha_est))
+        last = prepped[-1] if prepped else {}
+        kappa_meta = {"kappa_home": last.get("kappa_h", 0.30), "kappa_away": last.get("kappa_a", 0.30),
+                      "n_sot_matches": sum(1 for m in matches if m.get("sot_h") is not None)}
+        _meta_set(conn, f"fb_kappa_{code}", json.dumps(kappa_meta))
+        # Rho vigente de la liga para probabilidades de referencia.
+        rho_val = 0.0
+        try:
+            _rr = conn.execute("SELECT value FROM rag_meta WHERE key=?", (f"fb_rho_{code}",)).fetchone()
+            if _rr:
+                _rm = json.loads(_rr[0])
+                if _rm.get("activated"):
+                    rho_val = float(_rm.get("rho") or 0.0)
+        except Exception:
+            pass
+        # Ultima cuota 1X2 por partido (tick mas reciente) para fair Shin.
+        ticks: Dict[int, Dict[str, float]] = {}
+        for tr in conn.execute(
+                "SELECT match_id, selection, odds_decimal FROM market_odds_ticks WHERE market='1X2' "
+                "ORDER BY ts DESC, id DESC").fetchall():
+            slot = ticks.setdefault(int(tr[0]), {})
+            if tr[1] not in slot and tr[2]:
+                slot[str(tr[1])] = float(tr[2])
+        pool_rows: List[Dict[str, Any]] = []
+        l2_rows: List[Dict[str, Any]] = []
+        for p in prepped:
+            mat = dixon_coles_matrix(p["lam_h"], p["lam_a"], rho=rho_val, max_goals=8)
+            pm = market_probabilities(mat)["1X2"]
+            outcome = "home" if p["hg"] > p["ag"] else "draw" if p["hg"] == p["ag"] else "away"
+            l2_rows.append({
+                "p_home": pm["home"], "p_draw": pm["draw"], "p_away": pm["away"], "outcome": outcome,
+                "elo_diff": ((p.get("elo_h") or 1500.0) - (p.get("elo_a") or 1500.0)) / 400.0,
+                "rest_diff": max(-1.0, min(1.0, (((p.get("rest_a") if p.get("rest_a") is not None else 7)
+                                                    - (p.get("rest_h") if p.get("rest_h") is not None else 7))) / 7.0)),
+                "sot_diff": ((p.get("sot_rate_h") or 0.0) - (p.get("sot_rate_a") or 0.0))
+                if (p.get("sot_rate_h") is not None and p.get("sot_rate_a") is not None) else 0.0,
+            })
+            mid = match_id_by_key.get((p["date"], p["home"], p["away"]))
+            od = ticks.get(mid) if mid else None
+            if od and all(od.get(k) for k in ("home", "draw", "away")):
+                fair = devig_shin([od["home"], od["draw"], od["away"]])
+                if fair:
+                    pool_rows.append({
+                        "p_model": {"home": pm["home"], "draw": pm["draw"], "away": pm["away"]},
+                        "p_fair": {"home": fair[0], "draw": fair[1], "away": fair[2]},
+                        "outcome": outcome,
+                    })
+        pool_est = calibrate_pooling_weight(pool_rows)
+        _meta_set(conn, f"fb_pool_w_{code}", json.dumps(pool_est))
+        split = int(len(l2_rows) * 0.7)
+        l2_est = fit_l2_calibrator(l2_rows[:split], l2_rows[split:]) if split >= 60 and len(l2_rows) - split >= 20 else \
+            {"activated": False, "coef": None, "intercept": None, "reason": "muestra insuficiente",
+             "n_train": split, "n_test": len(l2_rows) - split}
+        _meta_set(conn, f"fb_l2_{code}", json.dumps(l2_est))
+        out[code] = {"alpha": alpha_est.get("alpha"), "alpha_activated": alpha_est.get("activated"),
+                     "pool_w": pool_est.get("w"), "pool_activated": pool_est.get("activated"),
+                     "l2_activated": l2_est.get("activated"), "kappa": kappa_meta}
+    conn.commit()
+    return out
+
+
 def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, force: bool = False) -> Dict[str, Any]:
     """Historial de temporada (8) + Understat Big-5 + recalc Elo + rho/corr."""
     season_year = int(season_year or _season_year_for())
     return {
         "season_history": sync_season_history(conn, season_year, force=force),
         "understat": sync_understat_big5(conn, season_year, force=force),
+        "shots": sync_shot_metrics(conn),
         "elo": recompute_elo(conn),
         "rho": _compute_rhos(conn),
         "correlations": _compute_correlations(conn),
+        "league_models": _fit_league_models(conn),
     }
 
 

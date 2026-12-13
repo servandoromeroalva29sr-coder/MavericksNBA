@@ -29,6 +29,8 @@ COMPETITION_CODES = [c["code"] for c in COMPETITIONS]
 DEFAULT_RHO = -0.08       # Dixon-Coles tipico: infla 0-0/1-1, deflacta 1-0/0-1
 DEFAULT_XI = 0.004        # decaimiento temporal por dia (rango de trabajo 0.003-0.006)
 DEFAULT_MAX_GOALS = 8     # matriz 0..8 (soporta 12 renominalizando a suma 1)
+ENGINE_NAME = "Football Intelligence Engine"
+ENGINE_VERSION = "1.0"
 LEAGUE_AVG_HOME_GOALS = 1.55
 LEAGUE_AVG_AWAY_GOALS = 1.25
 KELLY_CAP = 0.03          # fraccion maxima de banca
@@ -792,7 +794,9 @@ PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2")
 def select_top_pick(rows: List[Dict[str, Any]],
                     breakers: Optional[Dict[str, Dict[str, Any]]] = None,
                     corr_matrix: Optional[Dict[str, float]] = None,
-                    max_odds: float = MAX_PICK_ODDS) -> Optional[Dict[str, Any]]:
+                    max_odds: float = MAX_PICK_ODDS,
+                    steam_map: Optional[Dict[str, float]] = None,
+                    ctx: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """Maximo 1 solo pick por partido, anti-correlacion y solidez de cuota.
 
     Candidatos validos: EV neto (Shin, control Power via edge_cons_pp>=0.5),
@@ -823,6 +827,15 @@ def select_top_pick(rows: List[Dict[str, Any]],
             continue
         if r.get("edge_cons_pp") is not None and float(r["edge_cons_pp"]) < 0.5:
             continue
+        # Anti-steam: caida >=8% desde la apertura -> descartar; subida >5% -> cautela.
+        _open = (steam_map or {}).get(f"{r.get('market')}:{r.get('selection')}")
+        if _open:
+            try:
+                _delta = (float(r["odds"]) - float(_open)) / float(_open)
+            except Exception:
+                _delta = 0.0
+            if _delta < -0.08:
+                continue
         _b = _breaker_for(str(r.get("market") or ""))
         try:
             _bf = float(_b.get("stake_factor", 1.0))
@@ -869,26 +882,754 @@ def select_top_pick(rows: List[Dict[str, Any]],
         _bf = 1.0
     out["breaker_factor"] = round(_bf, 3)
     out["breaker_status"] = _b.get("status")
-    out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * 100.0, 2)
+    _steam_factor = 1.0
+    _open_best = (steam_map or {}).get(f"{best.get('market')}:{best.get('selection')}")
+    if _open_best:
+        try:
+            _delta = (float(best["odds"]) - float(_open_best)) / float(_open_best)
+        except Exception:
+            _delta = 0.0
+        out["steam_delta_pct"] = round(_delta * 100.0, 1)
+        out["open_odds"] = float(_open_best)
+        if _delta > 0.05:
+            _steam_factor = 0.5
+            out["steam_caution"] = True
+    out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * _steam_factor * 100.0, 2)
+    out["reasons"] = pick_reasons(best, ctx)
     return out
 
 
 def select_two_picks(rows: List[Dict[str, Any]],
                      breakers: Optional[Dict[str, Dict[str, Any]]] = None,
-                     corr_matrix: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
+                     corr_matrix: Optional[Dict[str, float]] = None,
+                     steam_map: Optional[Dict[str, float]] = None,
+                     ctx: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Compatibilidad: antes devolvia hasta 2 picks; ahora maximo 1."""
-    pick = select_top_pick(rows, breakers=breakers, corr_matrix=corr_matrix)
+    pick = select_top_pick(rows, breakers=breakers, corr_matrix=corr_matrix, steam_map=steam_map, ctx=ctx)
     return [pick] if pick else []
 
 
 # --------------------------------------------------------------------------
+def _pool_pair(pa: float, pb: float, fa: float, fb: float, w: float) -> Tuple[float, float]:
+    """Pooling logaritmico de un par que suma masa constante (preserva pa+pb)."""
+    mass = float(pa) + float(pb)
+    if mass <= 0 or w <= 0:
+        return float(pa), float(pb)
+    sa = (max(float(pa), 1e-9) ** (1.0 - w)) * (max(float(fa), 1e-9) ** w)
+    sb = (max(float(pb), 1e-9) ** (1.0 - w)) * (max(float(fb), 1e-9) ** w)
+    tot = sa + sb
+    if tot <= 0:
+        return float(pa), float(pb)
+    return mass * sa / tot, mass * sb / tot
+
+
+def apply_market_pooling(probs: Dict[str, Any], odds_map: Dict[str, Any], w: float) -> Dict[str, Any]:
+    """Mezcla logaritmica modelo-mercado: p' ∝ p_modelo^(1-w) · p_shin^w por
+    grupo de mercado con cuotas completas y booksum sano. Sin cuota real en
+    un grupo, ese grupo queda intacto (nunca se inventa cuota)."""
+    if not w or float(w) <= 0:
+        return probs
+    out = dict(probs)
+    # 1X2 (3 vias)
+    o = odds_map.get("1X2") or {}
+    if o.get("home") and o.get("draw") and o.get("away"):
+        fair = devig_shin([o["home"], o["draw"], o["away"]])
+        if fair:
+            cur = out["1X2"]
+            keys = ["home", "draw", "away"]
+            vals = [max(float(cur[k]), 1e-9) ** (1.0 - w) * max(float(fv), 1e-9) ** w for k, fv in zip(keys, fair)]
+            tot = sum(vals)
+            new = {k: v / tot for k, v in zip(keys, vals)}
+            out["1X2"] = new
+            out["double_chance"] = {"1X": new["home"] + new["draw"], "12": new["home"] + new["away"],
+                                    "X2": new["draw"] + new["away"]}
+            denom = new["home"] + new["away"]
+            out["dnb"] = {"home": new["home"] / denom if denom > 0 else 0.5,
+                          "away": new["away"] / denom if denom > 0 else 0.5}
+    # BTTS (2 vias)
+    ob = odds_map.get("BTTS") or {}
+    if ob.get("yes") and ob.get("no"):
+        fair = devig_shin([ob["yes"], ob["no"]])
+        if fair:
+            y, n = _pool_pair(out["btts"]["yes"], out["btts"]["no"], fair[0], fair[1], float(w))
+            out["btts"] = {"yes": y, "no": n}
+    # DNB (2 vias, sobre probs ya ajustadas si 1X2 se mezclo)
+    od = odds_map.get("DNB") or {}
+    if od.get("home") and od.get("away"):
+        fair = devig_shin([od["home"], od["away"]])
+        if fair:
+            h, a = _pool_pair(out["dnb"]["home"], out["dnb"]["away"], fair[0], fair[1], float(w))
+            out["dnb"] = {"home": h, "away": a}
+    return out
+
+
+def walk_forward_lambdas(matches: List[Dict[str, Any]], xi: float = DEFAULT_XI,
+                         xi_sot: float = 0.002) -> List[Dict[str, Any]]:
+    """Lambdas y features pre-partido por ventana expansiva (sin leakage).
+
+    Entrada cronologica [{date,home,away,hg,ag,sot_h?,sot_a?}]. Devuelve por
+    partido: lam_base (goles, xi), lam_proxy (kappa*SoT), kappa_h/a vigentes,
+    elo_pre, sot rates y descanso de cada equipo antes del partido.
+    """
+    from datetime import date as _date
+
+    parsed = []
+    for m in matches or []:
+        try:
+            d = _date.fromisoformat(str(m.get("date") or "")[:10])
+            parsed.append((d, str(m.get("home")), str(m.get("away")), int(m["hg"]), int(m["ag"]),
+                           m.get("sot_h"), m.get("sot_a")))
+        except Exception:
+            continue
+    parsed.sort(key=lambda x: x[0])
+    state: Dict[str, list] = {}  # team -> [w, gf_w, ga_w, n, last_date, sot_w, sot_n_w]
+    tot_hg = tot_ag = 0.0
+    league_n = 0
+    # Kappa global ponderado (prior: 0.30 goles/tiro, pseudo 90 tiros)
+    g_goals_h = g_goals_a = 0.0
+    g_sot_h = g_sot_a = 0.0
+    elo: Dict[str, float] = {}
+    out: List[Dict[str, Any]] = []
+    for (d, home, away, hg, ag, sot_h, sot_a) in parsed:
+        avg_h = (tot_hg / league_n) if league_n >= 10 else LEAGUE_AVG_HOME_GOALS
+        avg_a = (tot_ag / league_n) if league_n >= 10 else LEAGUE_AVG_AWAY_GOALS
+
+        def _team_lams(team: str, is_home: bool):
+            st = state.get(team)
+            lg_scored = avg_h if is_home else avg_a
+            lg_conc = avg_a if is_home else avg_h
+            if not st or st[0] <= 0:
+                return lg_scored, 1.0, None, 0
+            gf = st[1] / st[0]
+            ga = st[2] / st[0]
+            att = (st[3] * (gf / lg_scored) + 6.0) / (st[3] + 6.0)
+            dfn = (st[3] * (ga / lg_conc) + 6.0) / (st[3] + 6.0)
+            sot_rate = (st[5] / st[6]) if st[6] > 0 else None
+            return lg_scored * att, dfn, sot_rate, st[3]
+
+        lam_h_att, _dfh, sot_h_rate, _nh = _team_lams(home, True)
+        lam_a_att, _dfa, sot_a_rate, _na = _team_lams(away, False)
+        # Defensa del rival: factor defensivo del oponente sobre su lambda.
+        _lh_def = state.get(away)
+        _la_def = state.get(home)
+        def _dfactor(st, lg_conc):
+            if not st or st[0] <= 0:
+                return 1.0
+            return (st[3] * ((st[2] / st[0]) / lg_conc) + 6.0) / (st[3] + 6.0)
+        lam_h = clamp(avg_h * (lam_h_att / avg_h) * _dfactor(_la_def, avg_h), 0.05, 5.0)
+        lam_a = clamp(avg_a * (lam_a_att / avg_a) * _dfactor(_lh_def, avg_a), 0.05, 5.0)
+        kappa_h = (g_goals_h + 0.30 * 90.0) / (g_sot_h + 90.0)
+        kappa_a = (g_goals_a + 0.30 * 90.0) / (g_sot_a + 90.0)
+        lam_proxy_h = clamp(kappa_h * sot_h_rate, 0.05, 5.0) if sot_h_rate is not None else None
+        lam_proxy_a = clamp(kappa_a * sot_a_rate, 0.05, 5.0) if sot_a_rate is not None else None
+        def _rest(team):
+            st = state.get(team)
+            if not st or st[4] is None:
+                return None
+            return (d - st[4]).days
+        out.append({
+            "date": d.isoformat(), "home": home, "away": away, "hg": hg, "ag": ag,
+            "lam_h": lam_h, "lam_a": lam_a,
+            "lam_proxy_h": lam_proxy_h, "lam_proxy_a": lam_proxy_a,
+            "kappa_h": round(kappa_h, 4), "kappa_a": round(kappa_a, 4),
+            "sot_rate_h": sot_h_rate, "sot_rate_a": sot_a_rate,
+            "elo_h": elo.get(home, ELO_START_LAMBDA), "elo_a": elo.get(away, ELO_START_LAMBDA),
+            "rest_h": _rest(home), "rest_a": _rest(away),
+        })
+        # Actualizar estados con decaimiento temporal.
+        if league_n > 0:
+            pass
+        for team, gf, ga, sot in ((home, hg, ag, sot_h), (away, ag, hg, sot_a)):
+            st = state.setdefault(team, [0.0, 0.0, 0.0, 0, None, 0.0, 0.0])
+            if st[4] is not None:
+                days = max(0, (d - st[4]).days)
+                dec = math.exp(-float(xi) * days)
+                st[0] *= dec
+                st[1] *= dec
+                st[2] *= dec
+                st[5] *= math.exp(-0.002 * days)
+                st[6] *= math.exp(-0.002 * days)
+            st[0] += 1.0
+            st[1] += float(gf)
+            st[2] += float(ga)
+            st[3] += 1
+            st[4] = d
+            if sot is not None:
+                try:
+                    st[5] += float(sot)
+                    st[6] += 1.0
+                except Exception:
+                    pass
+        if sot_h is not None and sot_a is not None:
+            try:
+                g_goals_h += float(hg)
+                g_goals_a += float(ag)
+                g_sot_h += float(sot_h)
+                g_sot_a += float(sot_a)
+            except Exception:
+                pass
+        # Elo expanding (misma formula que recompute_elo).
+        rh = elo.get(home, ELO_START_LAMBDA)
+        ra = elo.get(away, ELO_START_LAMBDA)
+        exp_h = 1.0 / (1.0 + 10.0 ** (-((rh + 65.0) - ra) / 400.0))
+        actual = 1.0 if hg > ag else 0.5 if hg == ag else 0.0
+        gd = abs(hg - ag)
+        mov = 1.0 if gd <= 1 else min(2.5, 1.0 + math.log(gd))
+        delta = 20.0 * mov * (actual - exp_h)
+        elo[home] = rh + delta
+        elo[away] = ra - delta
+        tot_hg += hg
+        tot_ag += ag
+        league_n += 1
+    return out
+
+
+ELO_START_LAMBDA = 1500.0
+
+
+def fuse_lambdas(lam_base_h: float, lam_base_a: float,
+                 lam_proxy_h: Optional[float], lam_proxy_a: Optional[float],
+                 alpha: float) -> Tuple[float, float]:
+    """Fusion geometrica (log-espacio): lam = lam_base^alpha * lam_proxy^(1-alpha).
+    Sin proxy disponible -> base pura (alpha efectivo 1.0)."""
+    if alpha >= 1.0 or lam_proxy_h is None or lam_proxy_a is None:
+        return float(lam_base_h), float(lam_base_a)
+    a = clamp(float(alpha), 0.0, 1.0)
+    lh = math.exp(a * math.log(max(float(lam_base_h), 1e-9)) + (1.0 - a) * math.log(max(float(lam_proxy_h), 1e-9)))
+    la = math.exp(a * math.log(max(float(lam_base_a), 1e-9)) + (1.0 - a) * math.log(max(float(lam_proxy_a), 1e-9)))
+    return clamp(lh, 0.05, 5.0), clamp(la, 0.05, 5.0)
+
+
+def _rps_1x2(probs: Dict[str, float], outcome: str) -> float:
+    order = ["home", "draw", "away"]
+    y = {"home": (1.0, 0.0, 0.0), "draw": (0.0, 1.0, 0.0), "away": (0.0, 0.0, 1.0)}[outcome]
+    cp = cy = 0.0
+    s = 0.0
+    for k in range(2):
+        cp += float(probs[order[k]])
+        cy += y[k]
+        s += (cp - cy) ** 2
+    return s / 2.0
+
+
+def estimate_alpha_walk_forward(prepped: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Elige alpha de fusion proxy en el ultimo 30% walk-forward (logloss 1X2)."""
+    usable = [p for p in prepped if p.get("lam_proxy_h") is not None and p.get("lam_proxy_a") is not None]
+    if len(usable) < 60:
+        return {"alpha": 1.0, "activated": False, "n": len(usable), "reason": "muestra insuficiente con SoT"}
+    split = int(len(usable) * 0.7)
+    test = usable[split:]
+    if len(test) < 20:
+        return {"alpha": 1.0, "activated": False, "n": len(usable), "reason": "test insuficiente"}
+
+    def _ll(alpha: float) -> float:
+        total = 0.0
+        for p in test:
+            lh, la = fuse_lambdas(p["lam_h"], p["lam_a"], p["lam_proxy_h"], p["lam_proxy_a"], alpha)
+            m = dixon_coles_matrix(lh, la, rho=0.0, max_goals=8)
+            pr = market_probabilities(m)["1X2"]
+            outc = "home" if p["hg"] > p["ag"] else "draw" if p["hg"] == p["ag"] else "away"
+            total += math.log(max(float(pr[outc]), 1e-12))
+        return total
+
+    grid = [1.0, 0.7, 0.5, 0.3]
+    scored = {a: _ll(a) for a in grid}
+    best = max(grid, key=lambda a: scored[a])
+    gain = scored[best] - scored[1.0]
+    activated = bool(best != 1.0 and gain > 0)
+    return {"alpha": float(best if activated else 1.0), "activated": activated,
+            "best_alpha_test": float(best), "ll_gain_test": round(gain, 2), "n": len(usable)}
+
+
+def calibrate_pooling_weight(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """w de pooling logaritmico por log-loss en las filas dadas (cronologicas).
+
+    rows: [{p_model:{home,draw,away}, p_fair:{home,draw,away}, outcome}] ya
+    en orden temporal; se evalua en el ultimo 30% y se activa el mejor w del
+    grid solo si mejora frente a w=0."""
+    usable = [r for r in rows if r.get("p_model") and r.get("p_fair") and r.get("outcome")]
+    if len(usable) < 50:
+        return {"w": 0.20, "activated": False, "n": len(usable), "reason": "muestra insuficiente (default 0.20)"}
+    split = int(len(usable) * 0.7)
+    test = usable[split:]
+
+    def _ll(w: float) -> float:
+        total = 0.0
+        for r in test:
+            pm, pf = r["p_model"], r["p_fair"]
+            vals = []
+            for k in ("home", "draw", "away"):
+                vals.append((max(float(pm.get(k, 1e-9)), 1e-9) ** (1.0 - w)) * (max(float(pf.get(k, 1e-9)), 1e-9) ** w))
+            tot = sum(vals)
+            probs = {k: v / tot for k, v in zip(("home", "draw", "away"), vals)}
+            total += math.log(max(float(probs[r["outcome"]]), 1e-12))
+        return total
+
+    grid = [0.0, 0.10, 0.15, 0.20, 0.25, 0.30]
+    scored = {w: _ll(w) for w in grid}
+    best = max(grid, key=lambda w: scored[w])
+    gain = scored[best] - scored[0.0]
+    activated = bool(best > 0 and gain > 0)
+    return {"w": float(best if activated else 0.20), "activated": activated,
+            "best_w_test": float(best), "ll_gain_test": round(gain, 2), "n": len(usable)}
+
+
+def fit_l2_calibrator(train_rows: List[Dict[str, Any]], test_rows: List[Dict[str, Any]],
+                      l2: float = 1.0, iters: int = 300, lr: float = 0.1) -> Dict[str, Any]:
+    """Logistica binaria (local win) con L2 sobre features ya escaladas:
+    [logit(p_home_matriz), elo_diff/400, rest_diff_dias/7, sot_diff].
+    Se activa solo si mejora el RPS 1X2 fuera de muestra frente a la matriz cruda.
+    """
+    def _sig(z):
+        return 1.0 / (1.0 + math.exp(-clamp(z, -30.0, 30.0)))
+
+    def _rps_with(coef, intercept, rows):
+        total = 0.0
+        for r in rows:
+            p_home_raw = clamp(float(r["p_home"]), 1e-6, 1 - 1e-6)
+            if coef is None:
+                p_home = p_home_raw
+            else:
+                logit = math.log(p_home_raw / (1.0 - p_home_raw))
+                z = intercept + coef[0] * logit + coef[1] * float(r.get("elo_diff") or 0.0) \
+                    + coef[2] * float(r.get("rest_diff") or 0.0) + coef[3] * float(r.get("sot_diff") or 0.0)
+                p_home = _sig(z)
+            rest = max(1e-9, 1.0 - p_home_raw)
+            scale = (1.0 - p_home) / rest if rest > 0 else 0.0
+            probs = {"home": p_home, "draw": float(r["p_draw"]) * scale, "away": float(r["p_away"]) * scale}
+            total += _rps_1x2(probs, r["outcome"])
+        return total / len(rows) if rows else None
+
+    n_train = len(train_rows)
+    if n_train < 60 or len(test_rows) < 20:
+        return {"activated": False, "coef": None, "intercept": None,
+                "reason": "muestra insuficiente", "n_train": n_train, "n_test": len(test_rows)}
+    # Normalizar solo la primera columna (logit) no: viene escalada por diseño.
+    w = [0.0, 0.0, 0.0, 0.0]
+    b = 0.0
+    X = []
+    y = []
+    for r in train_rows:
+        p = clamp(float(r["p_home"]), 1e-6, 1 - 1e-6)
+        logit = math.log(p / (1.0 - p))
+        X.append([logit, float(r.get("elo_diff") or 0.0), float(r.get("rest_diff") or 0.0), float(r.get("sot_diff") or 0.0)])
+        y.append(1 if r["outcome"] == "home" else 0)
+    for _ in range(iters):
+        gw = [0.0, 0.0, 0.0, 0.0]
+        gb = 0.0
+        for xi, yi in zip(X, y):
+            z = b + sum(w[k] * xi[k] for k in range(4))
+            err = _sig(z) - yi
+            for k in range(4):
+                gw[k] += err * xi[k]
+            gb += err
+        for k in range(4):
+            grad = gw[k] / n_train + l2 * w[k] / n_train * 10.0
+            w[k] -= lr * grad
+        b -= lr * (gb / n_train)
+    rps_raw = _rps_with(None, 0.0, test_rows)
+    rps_cal = _rps_with(w, b, test_rows)
+    gain = (rps_raw - rps_cal) if (rps_raw is not None and rps_cal is not None) else 0.0
+    activated = bool(gain > 0)
+    return {"activated": activated, "coef": [round(v, 4) for v in w] if activated else None,
+            "intercept": round(b, 4) if activated else None,
+            "rps_gain_test": round(gain, 4) if gain is not None else None,
+            "n_train": n_train, "n_test": len(test_rows)}
+
+
+def motivation_factor(team_pts: int, remaining_matches: int, leader_pts: int,
+                      europe_pts: int, relegation_pts: int) -> float:
+    """Factor +-5% solo en ventana final (<=3 partidos restantes) con objetivo
+    real a <=3 puntos (titulo/Europa) o riesgo de descenso a <=3 puntos."""
+    if int(remaining_matches) > 3:
+        return 1.0
+    gaps = []
+    if team_pts < leader_pts:
+        gaps.append(leader_pts - team_pts)
+    if team_pts < europe_pts:
+        gaps.append(europe_pts - team_pts)
+    danger = team_pts - relegation_pts  # margen sobre la zona de descenso
+    if gaps and min(gaps) <= 3:
+        return 1.05
+    if 0 <= danger <= 3:
+        return 1.05
+    if (not gaps or min(gaps) > 6) and danger > 6:
+        return 0.95
+    return 1.0
+
+
+def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> List[str]:
+    """2-3 razones legibles por pick (sin claims si no hay datos del contexto)."""
+    ctx = ctx or {}
+    reasons: List[str] = []
+    sel = str(row.get("selection") or "")
+    market = str(row.get("market") or "")
+    p = float(row.get("prob") or 0.0)
+    ev = float(row.get("ev_pct") or 0.0)
+    odds = row.get("odds")
+    sot_diff = ctx.get("sot_diff")
+    home_side = sel == "home"
+    if sot_diff is not None:
+        sd = float(sot_diff)
+        if (home_side and sd >= 0.3) or (sel == "away" and sd <= -0.3):
+            reasons.append("Superioridad en tiros a puerta")
+    cong = ctx.get("congestion") or {}
+    if cong.get("applied"):
+        tired = cong.get("tired_side")
+        if (tired == "away" and sel == "home") or (tired == "home" and sel == "away") or market == "OU":
+            reasons.append("Desgaste rival por calendario")
+    mot = ctx.get("motivation") or {}
+    _mf = mot.get("home_factor") if sel == "home" else mot.get("away_factor") if sel == "away" else None
+    if _mf is not None and float(_mf) > 1.0:
+        reasons.append("Motivación de cierre de liga")
+    if ev >= 8.0:
+        reasons.append(f"EV sólido (+{ev:.1f}%)")
+    elif ev >= 2.0:
+        reasons.append(f"Valor moderado (+{ev:.1f}%)")
+    if p >= 0.60:
+        reasons.append(f"Alta probabilidad estimada ({p:.0%})")
+    if odds is not None and float(odds) <= PREFERRED_MAX_ODDS:
+        reasons.append("Cuota contenida: riesgo controlado")
+    if market in GOALS_MARKETS and p >= 0.55:
+        reasons.append("Perfil de goles favorable en la matriz")
+    if len(reasons) < 2:
+        reasons.append("Ventaja consistente frente al mercado (Shin/Power)" if row.get("edge_cons_pp") is not None and float(row.get("edge_cons_pp") or 0) >= 0.5 else "Selección más sólida tras filtros")
+    return reasons[:3]
+
+
+ENGINE_NAME = "Football Intelligence Engine"
+ENGINE_VERSION = "1.0"
+XI_SOT = 0.002  # decaimiento temporal para tasas de tiros a puerta (por dia)
+
+
+def walk_forward_lambdas(matches: List[Dict[str, Any]], xi: float = DEFAULT_XI) -> List[Dict[str, Any]]:
+    """Lambdas pre-partido por ventana expansiva (sin leakage) + proxy SoT.
+
+    Entrada cronologica [{date,home,away,hg,ag,sot_h?,sot_a?}]. Por partido:
+    lam_h/lam_a (goles, xi), lam_proxy_h/a (kappa x tasa SoT encogida, prior
+    10 partidos), kappa vigentes, elo previo y dias de descanso de cada equipo.
+    """
+    from datetime import date as _date
+
+    parsed = []
+    for m in matches or []:
+        try:
+            d = _date.fromisoformat(str(m.get("date") or "")[:10])
+            parsed.append((d, str(m.get("home")), str(m.get("away")), int(m["hg"]), int(m["ag"]),
+                           m.get("sot_h"), m.get("sot_a")))
+        except Exception:
+            continue
+    parsed.sort(key=lambda x: x[0])
+    state: Dict[str, list] = {}  # team -> [w, gf_w, ga_w, n, last_date, sot_w, sot_wt]
+    tot_hg = tot_ag = 0.0
+    league_n = 0
+    g_goals_h = g_goals_a = g_sot_h = g_sot_a = 0.0
+    last_league_date = None
+    elo: Dict[str, float] = {}
+    out: List[Dict[str, Any]] = []
+
+    def _att(team: str, is_home: bool, avg_h: float, avg_a: float) -> float:
+        st = state.get(team)
+        lg = avg_h if is_home else avg_a
+        if not st or st[0] <= 0 or lg <= 0:
+            return 1.0
+        return (st[3] * ((st[1] / st[0]) / lg) + 6.0) / (st[3] + 6.0)
+
+    def _dfn(team: str, is_home: bool, avg_h: float, avg_a: float) -> float:
+        st = state.get(team)
+        lgc = avg_a if is_home else avg_h
+        if not st or st[0] <= 0 or lgc <= 0:
+            return 1.0
+        return (st[3] * ((st[2] / st[0]) / lgc) + 6.0) / (st[3] + 6.0)
+
+    def _sot_rate(team: str, league_rate: float) -> Optional[float]:
+        st = state.get(team)
+        if not st or st[6] <= 0:
+            return None
+        raw = st[5] / st[6]
+        return (st[6] * raw + 10.0 * league_rate) / (st[6] + 10.0)
+
+    for (d, home, away, hg, ag, sot_h, sot_a) in parsed:
+        avg_h = (tot_hg / league_n) if league_n >= 10 else LEAGUE_AVG_HOME_GOALS
+        avg_a = (tot_ag / league_n) if league_n >= 10 else LEAGUE_AVG_AWAY_GOALS
+        league_sot_rate = ((g_sot_h + g_sot_a) / (2.0 * league_n)) if league_n >= 10 and (g_sot_h + g_sot_a) > 0 else 4.5
+        lam_h = clamp(avg_h * _att(home, True, avg_h, avg_a) * _dfn(away, False, avg_h, avg_a), 0.05, 5.0)
+        lam_a = clamp(avg_a * _att(away, False, avg_h, avg_a) * _dfn(home, True, avg_h, avg_a), 0.05, 5.0)
+        kappa_h = (g_goals_h + 0.30 * 90.0) / (g_sot_h + 90.0)
+        kappa_a = (g_goals_a + 0.30 * 90.0) / (g_sot_a + 90.0)
+        srate_h = _sot_rate(home, league_sot_rate)
+        srate_a = _sot_rate(away, league_sot_rate)
+        def _rest(team):
+            st = state.get(team)
+            return (d - st[4]).days if st and st[4] is not None else None
+        out.append({
+            "date": d.isoformat(), "home": home, "away": away, "hg": hg, "ag": ag,
+            "lam_h": lam_h, "lam_a": lam_a,
+            "lam_proxy_h": clamp(kappa_h * srate_h, 0.05, 5.0) if srate_h is not None else None,
+            "lam_proxy_a": clamp(kappa_a * srate_a, 0.05, 5.0) if srate_a is not None else None,
+            "kappa_h": round(kappa_h, 4), "kappa_a": round(kappa_a, 4),
+            "sot_rate_h": srate_h, "sot_rate_a": srate_a,
+            "elo_h": elo.get(home, 1500.0), "elo_a": elo.get(away, 1500.0),
+            "rest_h": _rest(home), "rest_a": _rest(away),
+        })
+        # Actualizar estados (goles con xi, SoT con xi_sot, kappa global con xi_sot).
+        if last_league_date is not None:
+            dec_g = math.exp(-float(xi) * max(0, (d - last_league_date).days))
+            # El decaimiento por equipo se aplica abajo por equipo; kappa global aqui.
+            dec_k = math.exp(-XI_SOT * max(0, (d - last_league_date).days))
+            g_goals_h *= dec_k
+            g_goals_a *= dec_k
+            g_sot_h *= dec_k
+            g_sot_a *= dec_k
+        for team, gf, ga, sot in ((home, hg, ag, sot_h), (away, ag, hg, sot_a)):
+            st = state.setdefault(team, [0.0, 0.0, 0.0, 0, None, 0.0, 0.0])
+            if st[4] is not None:
+                days = max(0, (d - st[4]).days)
+                dec = math.exp(-float(xi) * days)
+                st[0] *= dec
+                st[1] *= dec
+                st[2] *= dec
+                dec_s = math.exp(-XI_SOT * days)
+                st[5] *= dec_s
+                st[6] *= dec_s
+            st[0] += 1.0
+            st[1] += float(gf)
+            st[2] += float(ga)
+            st[3] += 1
+            st[4] = d
+            if sot is not None:
+                try:
+                    st[5] += float(sot)
+                    st[6] += 1.0
+                except Exception:
+                    pass
+        if sot_h is not None and sot_a is not None:
+            try:
+                g_goals_h += float(hg)
+                g_goals_a += float(ag)
+                g_sot_h += float(sot_h)
+                g_sot_a += float(sot_a)
+            except Exception:
+                pass
+        rh = elo.get(home, 1500.0)
+        ra = elo.get(away, 1500.0)
+        exp_h = 1.0 / (1.0 + 10.0 ** (-((rh + 65.0) - ra) / 400.0))
+        actual = 1.0 if hg > ag else 0.5 if hg == ag else 0.0
+        gd = abs(hg - ag)
+        mov = 1.0 if gd <= 1 else min(2.5, 1.0 + math.log(gd))
+        delta = 20.0 * mov * (actual - exp_h)
+        elo[home] = rh + delta
+        elo[away] = ra - delta
+        tot_hg += hg
+        tot_ag += ag
+        league_n += 1
+        last_league_date = d
+    return out
+
+
+def _rps_1x2(probs: Dict[str, float], outcome: str) -> float:
+    order = ["home", "draw", "away"]
+    y = {"home": (1.0, 0.0, 0.0), "draw": (0.0, 1.0, 0.0), "away": (0.0, 0.0, 1.0)}[outcome]
+    cp = cy = 0.0
+    s = 0.0
+    for k in range(2):
+        cp += float(probs[order[k]])
+        cy += y[k]
+        s += (cp - cy) ** 2
+    return s / 2.0
+
+
+def estimate_alpha_walk_forward(prepped: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Elige alpha de fusion proxy por log-loss 1X2 en el ultimo 30%.
+    alpha=1.0 es solo goles; se activa otro solo si mejora fuera de muestra."""
+    usable = [p for p in prepped if p.get("lam_proxy_h") is not None and p.get("lam_proxy_a") is not None]
+    if len(usable) < 60:
+        return {"alpha": 1.0, "activated": False, "n": len(usable), "reason": "muestra insuficiente con SoT"}
+    split = int(len(usable) * 0.7)
+    test = usable[split:]
+    if len(test) < 20:
+        return {"alpha": 1.0, "activated": False, "n": len(usable), "reason": "test insuficiente"}
+
+    def _ll(alpha: float) -> float:
+        total = 0.0
+        for p in test:
+            lh, la = fuse_lambdas(p["lam_h"], p["lam_a"], p["lam_proxy_h"], p["lam_proxy_a"], alpha)
+            pr = market_probabilities(dixon_coles_matrix(lh, la, rho=0.0, max_goals=8))["1X2"]
+            outc = "home" if p["hg"] > p["ag"] else "draw" if p["hg"] == p["ag"] else "away"
+            total += math.log(max(float(pr[outc]), 1e-12))
+        return total
+
+    grid = [1.0, 0.7, 0.5, 0.3]
+    scored = {a: _ll(a) for a in grid}
+    best = max(grid, key=lambda a: scored[a])
+    gain = scored[best] - scored[1.0]
+    activated = bool(best != 1.0 and gain > 0)
+    return {"alpha": float(best if activated else 1.0), "activated": activated,
+            "best_alpha_test": float(best), "ll_gain_test": round(gain, 2), "n": len(usable)}
+
+
+def calibrate_pooling_weight(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """w de pooling logaritmico por log-loss en el ultimo 30% cronologico.
+
+    rows: [{p_model:{home,draw,away}, p_fair:{home,draw,away}, outcome}].
+    Sin muestra suficiente devuelve el default de trabajo w=0.20 sin activar."""
+    usable = [r for r in rows if r.get("p_model") and r.get("p_fair") and r.get("outcome")]
+    if len(usable) < 50:
+        return {"w": 0.20, "activated": False, "n": len(usable), "reason": "muestra insuficiente (default 0.20)"}
+    split = int(len(usable) * 0.7)
+    test = usable[split:]
+
+    def _ll(w: float) -> float:
+        total = 0.0
+        for r in test:
+            pm, pf = r["p_model"], r["p_fair"]
+            vals = []
+            for k in ("home", "draw", "away"):
+                vals.append((max(float(pm.get(k, 1e-9)), 1e-9) ** (1.0 - w)) * (max(float(pf.get(k, 1e-9)), 1e-9) ** w))
+            tot = sum(vals)
+            probs = {k: v / tot for k, v in zip(("home", "draw", "away"), vals)}
+            total += math.log(max(float(probs[r["outcome"]]), 1e-12))
+        return total
+
+    grid = [0.0, 0.10, 0.15, 0.20, 0.25, 0.30]
+    scored = {w: _ll(w) for w in grid}
+    best = max(grid, key=lambda w: scored[w])
+    gain = scored[best] - scored[0.0]
+    activated = bool(best > 0 and gain > 0)
+    return {"w": float(best if activated else 0.20), "activated": activated,
+            "best_w_test": float(best), "ll_gain_test": round(gain, 2), "n": len(usable)}
+
+
+def fit_l2_calibrator(train_rows: List[Dict[str, Any]], test_rows: List[Dict[str, Any]],
+                      l2: float = 1.0, iters: int = 300, lr: float = 0.1) -> Dict[str, Any]:
+    """Logistica binaria L2 ligera (local win) sobre features ya escaladas:
+    [logit(p_home_matriz), elo_diff/400, rest_diff/7, sot_diff].
+    Se activa por liga solo si mejora el RPS fuera de muestra (test)."""
+    def _sig(z: float) -> float:
+        return 1.0 / (1.0 + math.exp(-clamp(z, -30.0, 30.0)))
+
+    def _rps(coef, intercept, rows):
+        if not rows:
+            return None
+        total = 0.0
+        for r in rows:
+            p_raw = clamp(float(r["p_home"]), 1e-6, 1 - 1e-6)
+            if coef is None:
+                p_home = p_raw
+            else:
+                logit = math.log(p_raw / (1.0 - p_raw))
+                z = intercept + coef[0] * logit + coef[1] * float(r.get("elo_diff") or 0.0) \
+                    + coef[2] * float(r.get("rest_diff") or 0.0) + coef[3] * float(r.get("sot_diff") or 0.0)
+                p_home = _sig(z)
+            rest = max(1e-9, 1.0 - p_raw)
+            scale = (1.0 - p_home) / rest if rest > 0 else 0.0
+            probs = {"home": p_home, "draw": float(r["p_draw"]) * scale, "away": float(r["p_away"]) * scale}
+            total += _rps_1x2(probs, r["outcome"])
+        return total / len(rows)
+
+    n_train = len(train_rows)
+    if n_train < 60 or len(test_rows) < 20:
+        return {"activated": False, "coef": None, "intercept": None,
+                "reason": "muestra insuficiente", "n_train": n_train, "n_test": len(test_rows)}
+    X = []
+    y = []
+    for r in train_rows:
+        p = clamp(float(r["p_home"]), 1e-6, 1 - 1e-6)
+        X.append([math.log(p / (1.0 - p)), float(r.get("elo_diff") or 0.0),
+                  float(r.get("rest_diff") or 0.0), float(r.get("sot_diff") or 0.0)])
+        y.append(1 if r["outcome"] == "home" else 0)
+    w = [0.0, 0.0, 0.0, 0.0]
+    b = 0.0
+    for _ in range(iters):
+        gw = [0.0, 0.0, 0.0, 0.0]
+        gb = 0.0
+        for xi, yi in zip(X, y):
+            err = _sig(b + sum(w[k] * xi[k] for k in range(4))) - yi
+            for k in range(4):
+                gw[k] += err * xi[k]
+            gb += err
+        for k in range(4):
+            w[k] -= lr * (gw[k] / n_train + l2 * w[k] / n_train * 10.0)
+        b -= lr * (gb / n_train)
+    rps_raw = _rps(None, 0.0, test_rows)
+    rps_cal = _rps(w, b, test_rows)
+    gain = (rps_raw - rps_cal) if (rps_raw is not None and rps_cal is not None) else 0.0
+    activated = bool(gain > 0)
+    return {"activated": activated, "coef": [round(v, 4) for v in w] if activated else None,
+            "intercept": round(b, 4) if activated else None,
+            "rps_gain_test": round(gain, 4), "n_train": n_train, "n_test": len(test_rows)}
+
+
+def motivation_factor(team_pts: int, remaining_matches: int, leader_pts: int,
+                      europe_pts: int, relegation_pts: int) -> float:
+    """Factor +-5% solo en ventana final (<=3 partidos restantes) con objetivo
+    real a <=3 puntos (titulo/Europa) o riesgo de descenso a <=3 puntos."""
+    if int(remaining_matches) > 3:
+        return 1.0
+    gaps = []
+    if team_pts < leader_pts:
+        gaps.append(leader_pts - team_pts)
+    if team_pts < europe_pts:
+        gaps.append(europe_pts - team_pts)
+    danger = team_pts - relegation_pts
+    if gaps and min(gaps) <= 3:
+        return 1.05
+    if 0 <= danger <= 3:
+        return 1.05
+    if (not gaps or min(gaps) > 6) and danger > 6:
+        return 0.95
+    return 1.0
+
+
+def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> List[str]:
+    """2-3 razones legibles por pick segun datos del contexto (sin inventar)."""
+    ctx = ctx or {}
+    reasons: List[str] = []
+    sel = str(row.get("selection") or "")
+    market = str(row.get("market") or "")
+    p = float(row.get("prob") or 0.0)
+    ev = float(row.get("ev_pct") or 0.0)
+    odds = row.get("odds")
+    sot_diff = ctx.get("sot_diff")
+    if sot_diff is not None:
+        sd = float(sot_diff)
+        if (sel == "home" and sd >= 0.3) or (sel == "away" and sd <= -0.3):
+            reasons.append("Superioridad en tiros a puerta")
+    cong = ctx.get("congestion") or {}
+    if cong.get("applied"):
+        tired = cong.get("tired_side")
+        if (tired == "away" and sel == "home") or (tired == "home" and sel == "away") or market == "OU":
+            reasons.append("Desgaste rival por calendario")
+    mot = ctx.get("motivation") or {}
+    _mf = mot.get("home_factor") if sel == "home" else mot.get("away_factor") if sel == "away" else None
+    if _mf is not None and float(_mf) > 1.0:
+        reasons.append("Motivación de cierre de liga")
+    if market in GOALS_MARKETS and p >= 0.55:
+        reasons.append("Perfil de goles favorable en la matriz")
+    if ev >= 8.0:
+        reasons.append(f"EV sólido (+{ev:.1f}%)")
+    elif ev >= 2.0:
+        reasons.append(f"Valor moderado (+{ev:.1f}%)")
+    if p >= 0.60:
+        reasons.append(f"Alta probabilidad estimada ({p:.0%})")
+    if odds is not None and float(odds) <= PREFERRED_MAX_ODDS:
+        reasons.append("Cuota contenida: riesgo controlado")
+    if row.get("edge_cons_pp") is not None and float(row.get("edge_cons_pp") or 0) >= 0.5 and len(reasons) < 2:
+        reasons.append("Ventaja consistente frente al mercado (Shin/Power)")
+    if len(reasons) < 2:
+        reasons.append("Perfil alineado con la matriz de goles" if market in GOALS_MARKETS else "Ventaja de mercado en el lado elegido")
+    return reasons[:3]
+
+
 # Analisis completo de un partido
 # --------------------------------------------------------------------------
 def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dict[str, Any]] = None,
                   rho: float = DEFAULT_RHO, max_goals: int = DEFAULT_MAX_GOALS,
                   sigma_p: float = 0.03, frozen: bool = True,
                   adverse_moves: Optional[Dict[str, float]] = None,
-                  home_name: Optional[str] = None, away_name: Optional[str] = None) -> Dict[str, Any]:
+                  home_name: Optional[str] = None, away_name: Optional[str] = None,
+                  pool_w: float = 0.0, calibrator: Optional[Dict[str, Any]] = None,
+                  calib_features: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """Matriz + probabilidades de todos los mercados de equipo + EV por seleccion.
 
     odds_map (opcional): {"1X2": {"home":..,"draw":..,"away":..},
@@ -900,6 +1641,26 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
     adverse_moves = adverse_moves or {}
     matrix = dixon_coles_matrix(lambda_home, lambda_away, rho=rho, max_goals=max_goals)
     probs = market_probabilities(matrix)
+    if pool_w and float(pool_w) > 0:
+        probs = apply_market_pooling(probs, odds_map, float(pool_w))
+    if calibrator and calibrator.get("coef") and calib_features:
+        _coef = calibrator.get("coef") or []
+        if len(_coef) == 4:
+            _p = clamp(float(probs["1X2"]["home"]), 1e-6, 1 - 1e-6)
+            _logit = math.log(_p / (1.0 - _p))
+            _z = float(calibrator.get("intercept") or 0.0) + float(_coef[0]) * _logit \
+                + float(_coef[1]) * float(calib_features.get("elo_diff") or 0.0) \
+                + float(_coef[2]) * float(calib_features.get("rest_diff") or 0.0) \
+                + float(_coef[3]) * float(calib_features.get("sot_diff") or 0.0)
+            _pnew = 1.0 / (1.0 + math.exp(-clamp(_z, -30.0, 30.0)))
+            _rest = max(1e-9, 1.0 - _p)
+            _scale = (1.0 - _pnew) / _rest
+            probs["1X2"] = {"home": _pnew, "draw": probs["1X2"]["draw"] * _scale,
+                            "away": probs["1X2"]["away"] * _scale}
+            _ph, _pd, _pa = probs["1X2"]["home"], probs["1X2"]["draw"], probs["1X2"]["away"]
+            probs["double_chance"] = {"1X": _ph + _pd, "12": _ph + _pa, "X2": _pd + _pa}
+            _den = _ph + _pa
+            probs["dnb"] = {"home": _ph / _den if _den > 0 else 0.5, "away": _pa / _den if _den > 0 else 0.5}
     rows: List[Dict[str, Any]] = []
 
     def add(market: str, selection: str, label: str, line: Optional[float],
@@ -947,6 +1708,14 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
     ah = odds_map.get("AH") or {}
     if ah.get("line_home") is not None:
         ah_probs = asian_handicap_probs(matrix, float(ah["line_home"]))
+        if pool_w and float(pool_w) > 0 and ah.get("home") and ah.get("away"):
+            _fair_ah = devig_shin([ah["home"], ah["away"]])
+            if _fair_ah:
+                _wh, _wa = _pool_pair(ah_probs["home"][0], ah_probs["away"][0], _fair_ah[0], _fair_ah[1], float(pool_w))
+                ah_probs = {
+                    "home": (_wh, ah_probs["home"][1], max(0.0, 1.0 - _wh - ah_probs["home"][1])),
+                    "away": (_wa, ah_probs["away"][1], max(0.0, 1.0 - _wa - ah_probs["away"][1])),
+                }
         for sel in ("home", "away"):
             w, pu, lo = ah_probs[sel]
             add("AH", sel, f"{_team(sel)} ({float(ah['line_home']) if sel=='home' else -float(ah['line_home']):+.2f} AH)",

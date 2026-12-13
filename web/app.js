@@ -2606,7 +2606,8 @@
       const cls = p.ev_pct != null && p.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";
       const pool = p.pool === "goles" ? "GOLES" : "RESULTADO";
       const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
-      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${p.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(p.action || "")}${stake}</div></div>`;
+      const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
+      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${p.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
     }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.40 / −250 y EV).</div>`;
     const p1x2 = (a.markets && a.markets["1X2"]) || {};
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
