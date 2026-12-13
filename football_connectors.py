@@ -263,13 +263,39 @@ def parse_summary_odds(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _normalize_team_name(name: str) -> str:
     """Nombre canonico para emparejar equipos entre proveedores: sin acentos,
-    minusculas y variantes conocidas (Muenchen -> Munich)."""
+    minusculas, sin sufijos de club (FC/CF/SC/AFC, AC final ni digito inicial)
+    y variantes cortas conocidas (Man City, Ath Madrid, M'gladbach, Paris SG,
+    Dortmund, Alaves, Inter, Brighton, Milan, Muenchen -> Munich...)."""
     import unicodedata
     s = unicodedata.normalize("NFKD", str(name or ""))
     s = "".join(c for c in s if not unicodedata.combining(c))
-    s = " ".join(s.lower().replace(".", " ").split())
+    s = s.lower().replace(".", " ").replace("&", " ").replace("'", "").replace("-", " ")
+    toks = [t for t in s.split() if t and t not in ("fc", "cf", "sc", "afc")]
+    while toks and toks[-1] == "ac":
+        toks.pop()
+    while toks and toks[0].isdigit():
+        toks.pop(0)
+    s = " ".join("atletico" if t == "athletico" else t for t in toks)
     s = s.replace("munchen", "munich")
-    return s
+    _full = {
+        "inter": "internazionale", "brighton": "brighton hove albion", "milan": "ac milan",
+        "man city": "manchester city", "man united": "manchester united",
+        "tottenham": "tottenham hotspur", "leeds": "leeds united", "newcastle": "newcastle united",
+        "betis": "real betis", "celta": "celta vigo", "espanol": "espanyol",
+        "sociedad": "real sociedad", "ath bilbao": "athletic club", "ath madrid": "atletico madrid",
+        "dortmund": "borussia dortmund", "leverkusen": "bayer leverkusen",
+        "hamburg": "hamburg sv", "hoffenheim": "tsg hoffenheim", "monaco": "as monaco",
+        "koln": "cologne", "nottm forest": "nottingham forest",
+        "la coruna": "deportivo", "deportivo la coruna": "deportivo",
+        "paris sg": "paris saint germain", "rennes": "stade rennais",
+        "coventry": "coventry city", "hull": "hull city", "ipswich": "ipswich town",
+        "santander": "racing santander",
+        "vallecano": "rayo vallecano", "ein frankfurt": "eintracht frankfurt",
+        "mgladbach": "borussia monchengladbach", "auxerre": "aj auxerre",
+        "paderborn": "paderborn 07", "elversberg": "sv elversberg", "stuttgart": "vfb stuttgart",
+        "alaves": "deportivo alaves",
+    }
+    return _full.get(s, s)
 
 
 def _find_team_id(conn: sqlite3.Connection, name: str) -> Optional[int]:
@@ -966,12 +992,180 @@ def _compute_script_gate(conn: sqlite3.Connection) -> Dict[str, Any]:
     return est
 
 
+FDATA_DIV = {"PL": "E0", "PD": "SP1", "SA": "I1", "BL1": "D1", "FL1": "F1"}
+FDATA_TTL_S = 3 * 24 * 3600
+
+
+def _fetch_text(url: str, timeout: int = 40) -> str:
+    req = urllib.request.Request(url, headers=_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8-sig", "replace")
+
+
+def parse_footballdata_csv(text: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """CSV de football-data.co.uk -> (agregados por equipo, partidos con xG).
+
+    Solo filas con HxG/AxG numericos; sin xG en el CSV no se inventa nada.
+    """
+    import csv as _csv
+    import io as _io
+
+    teams: Dict[str, Dict[str, float]] = {}
+    matches: List[Dict[str, Any]] = []
+    reader = _csv.DictReader(_io.StringIO(text.lstrip("\ufeff")))
+    for row in reader:
+        try:
+            hx = float(row.get("HxG") or "")
+            ax = float(row.get("AxG") or "")
+        except Exception:
+            continue
+        h = str(row.get("HomeTeam") or "").strip()
+        a = str(row.get("AwayTeam") or "").strip()
+        if not h or not a:
+            continue
+        raw_date = str(row.get("Date") or "").strip()
+        iso = raw_date[:10]
+        try:
+            _p = raw_date.split("/")
+            if len(_p) == 3:
+                _yr = int(_p[2])
+                _yr = _yr if _yr >= 100 else 2000 + _yr
+                iso = f"{_yr:04d}-{int(_p[1]):02d}-{int(_p[0]):02d}"
+        except Exception:
+            pass
+        matches.append({"date": iso, "home_title": h, "away_title": a, "xg_h": hx, "xg_a": ax})
+        for title, gf, ga in ((h, hx, ax), (a, ax, hx)):
+            agg = teams.setdefault(title, {"n": 0.0, "gf": 0.0, "ga": 0.0})
+            agg["n"] += 1
+            agg["gf"] += gf
+            agg["ga"] += ga
+    team_rows = [{"team_title": t, "sample_matches": int(v["n"]),
+                  "xg_for_avg": round(v["gf"] / v["n"], 3), "xg_against_avg": round(v["ga"] / v["n"], 3),
+                  "npxg_for_avg": None, "npxg_against_avg": None}
+                 for t, v in teams.items() if v["n"] > 0]
+    return team_rows, matches
+
+
+def sync_footballdata(conn: sqlite3.Connection, season_year: Optional[int] = None,
+                      force: bool = False) -> Dict[str, Any]:
+    """xG real Big-5 desde football-data.co.uk (gratis, sin clave), cache 3d.
+    Fuente etiquetada 'footballdata' (nunca mezclada con understat/espn)."""
+    season_year = int(season_year or _season_year_for())
+    season_code = f"{season_year % 100:02d}{(season_year + 1) % 100:02d}"
+    summary: Dict[str, Any] = {"season": season_year, "leagues": {}, "teams_upserted": 0,
+                               "matches_inserted": 0, "errors": []}
+    for code, div in FDATA_DIV.items():
+        key = f"fb_fdata_{code}_{season_year}"
+        if not force and _fresh(conn, key, FDATA_TTL_S):
+            summary["leagues"][code] = "cache"
+            continue
+        url = f"https://www.football-data.co.uk/mmz4281/{season_code}/{div}.csv"
+        try:
+            text = _fetch_text(url)
+            team_rows, match_rows = parse_footballdata_csv(text)
+        except Exception as exc:
+            summary["leagues"][code] = f"error: {type(exc).__name__}: {exc}"
+            summary["errors"].append(f"{code}: {type(exc).__name__}: {exc}")
+            continue
+        for t in team_rows:
+            tid = _team_id(conn, t["team_title"], "")
+            conn.execute(
+                "INSERT OR REPLACE INTO team_season_metrics"
+                "(team_id,provider,season,sample_matches,xg_for_avg,xg_against_avg,npxg_for_avg,npxg_against_avg,updated_at)"
+                " VALUES (?, 'footballdata', ?, ?, ?, ?, NULL, NULL, ?)",
+                (tid, str(season_year), int(t["sample_matches"]), t["xg_for_avg"], t["xg_against_avg"], _now().isoformat()))
+            summary["teams_upserted"] += 1
+        for mm in match_rows:
+            try:
+                hid = _team_id(conn, mm["home_title"], "")
+                aid = _team_id(conn, mm["away_title"], "")
+                mrow = conn.execute(
+                    "SELECT m.id FROM matches m WHERE m.competition_code=? AND m.home_team_id=? AND m.away_team_id=? "
+                    "AND abs(julianday(substr(m.match_date,1,10)) - julianday(?)) <= 1.5 LIMIT 1",
+                    (code, hid, aid, mm["date"])).fetchone()
+                if not mrow:
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO match_metrics(match_id,team_id,provider,xg,npxg,shots_on_target,shots)"
+                    " VALUES (?,?,'footballdata',?,NULL,NULL,NULL)", (int(mrow[0]), hid, mm["xg_h"]))
+                conn.execute(
+                    "INSERT OR IGNORE INTO match_metrics(match_id,team_id,provider,xg,npxg,shots_on_target,shots)"
+                    " VALUES (?,?,'footballdata',?,NULL,NULL,NULL)", (int(mrow[0]), aid, mm["xg_a"]))
+                summary["matches_inserted"] += 1
+            except Exception:
+                continue
+        _meta_set(conn, key, _now().isoformat())
+        summary["leagues"][code] = len(team_rows)
+    conn.commit()
+    return summary
+
+
+def _parse_oddsapi_btts(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Ticks BTTS/DNB/DC desde el endpoint por-evento de The Odds API.
+
+    Solo emite grupos completos con booksum sano (1.00-1.20); sin formato
+    reconocido no devuelve nada (nunca interpola)."""
+    ticks: List[Dict[str, Any]] = []
+    if not isinstance(payload, dict):
+        return ticks
+    home = str(payload.get("home_team") or "")
+    away = str(payload.get("away_team") or "")
+    for book in payload.get("bookmakers") or []:
+        bname = str(book.get("title") or book.get("key") or "oddsapi")
+        got: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for mk in book.get("markets") or []:
+            mkkey = str(mk.get("key") or "")
+            if mkkey not in ("btts", "draw_no_bet", "double_chance"):
+                continue
+            decs: Dict[str, float] = {}
+            meta: Dict[str, Any] = {}
+            for oc in mk.get("outcomes") or []:
+                try:
+                    dec = float(oc.get("price"))
+                except Exception:
+                    continue
+                if dec <= 1.0:
+                    continue
+                nm = str(oc.get("name") or "")
+                low = nm.lower()
+                if mkkey == "btts":
+                    sel = "yes" if low == "yes" else "no" if low == "no" else None
+                    market = "BTTS"
+                elif mkkey == "draw_no_bet":
+                    sel = "home" if nm == home else "away" if nm == away else None
+                    market = "DNB"
+                else:
+                    market = "DC"
+                    if home and home.lower() in low and "draw" in low:
+                        sel = "1X"
+                    elif away and away.lower() in low and "draw" in low:
+                        sel = "X2"
+                    elif home and away and home.lower() in low and away.lower() in low:
+                        sel = "12"
+                    else:
+                        sel = None
+                if sel:
+                    decs[sel] = dec
+                    meta[sel] = {"market": market, "selection": sel, "line": None,
+                                 "odds_decimal": dec, "odds_input": "", "bookmaker": bname}
+            need = {"btts": ("yes", "no"), "draw_no_bet": ("home", "away"),
+                    "double_chance": ("1X", "12", "X2")}[mkkey]
+            if all(s in decs for s in need) and _booksum_ok([decs[s] for s in need]):
+                for s in need:
+                    got[(meta[s]["market"], s)] = meta[s]
+        if got:
+            ticks.extend(got.values())
+            break
+    return ticks
+
+
 def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, force: bool = False) -> Dict[str, Any]:
     """Historial de temporada (8) + Understat Big-5 + recalc Elo + rho/corr."""
     season_year = int(season_year or _season_year_for())
     return {
         "season_history": sync_season_history(conn, season_year, force=force),
         "understat": sync_understat_big5(conn, season_year, force=force),
+        "footballdata": sync_footballdata(conn, season_year, force=force),
         "shots": sync_shot_metrics(conn),
         "elo": recompute_elo(conn),
         "fatigue_gate": _compute_fatigue_gate(conn),
@@ -998,6 +1192,7 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
     if not key:
         return "sin_clave"
     inserted_total = 0
+    ev_matches: List[Tuple[str, str, str, int]] = []
     for code, sport in ODDSAPI_SPORT.items():
         fkey = f"fb_oddsapi_{sport}"
         if _fresh(conn, fkey, ODDSAPI_TTL_S):
@@ -1035,6 +1230,8 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
             mid = by_pair.get(pair)
             if not mid:
                 continue
+            if event.get("id"):
+                ev_matches.append((code, sport, str(event["id"]), int(mid)))
             for book in event.get("bookmakers") or []:
                 bname = str(book.get("title") or book.get("key") or "oddsapi")
                 n0 = inserted_total
@@ -1073,5 +1270,38 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
                             inserted_total += 1
                 if inserted_total > n0:
                     break  # un libro por partido es suficiente
+    # Mercados adicionales por evento (BTTS/DNB/DC): 3 creditos/evento (eu),
+    # tope 10 eventos por sync, throttle 4h por deporte y guarda de creditos.
+    btts_inserted = 0
+    for code, sport, eid, mid in ev_matches[:10]:
+        bkey = f"fb_oddsapi_btts_{sport}"
+        if _fresh(conn, bkey, ODDSAPI_TTL_S):
+            continue
+        remaining = _meta_get(conn, "fb_oddsapi_remaining")
+        if remaining is not None:
+            try:
+                if int(float(remaining)) < ODDSAPI_MIN_REMAINING:
+                    break
+            except Exception:
+                pass
+        params2 = {"apiKey": key, "regions": "eu", "markets": "btts,double_chance,draw_no_bet",
+                   "oddsFormat": "decimal"}
+        url2 = f"https://api.the-odds-api.com/v4/sports/{sport}/events/{eid}/odds?{urlencode(params2)}"
+        try:
+            _st2, payload2, headers2 = fetch_json(url2)
+        except Exception as exc:
+            summary["errors"].append(f"oddsapi-btts {sport} {eid}: {type(exc).__name__}: {exc}")
+            continue
+        if headers2.get("x-requests-remaining"):
+            _meta_set(conn, "fb_oddsapi_remaining", str(headers2["x-requests-remaining"]))
+        _meta_set(conn, bkey, _now().isoformat())
+        for t in _parse_oddsapi_btts(payload2):
+            conn.execute(
+                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (mid, t["market"], t["selection"], t["line"], t["bookmaker"],
+                 float(t["odds_decimal"]), t["odds_input"], _now().isoformat()))
+            btts_inserted += 1
     conn.commit()
-    return f"ok_insertadas={inserted_total}" if inserted_total else "sin_datos"
+    base_msg = f"ok_insertadas={inserted_total}" if inserted_total else "sin_datos"
+    return f"{base_msg} extra_pairs={btts_inserted}" if ev_matches else base_msg
