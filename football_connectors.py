@@ -922,6 +922,27 @@ def _fit_league_models(conn: sqlite3.Connection) -> Dict[str, Any]:
     return out
 
 
+def _compute_fatigue_gate(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Valida el ajuste por carga en walk-forward (Brier) -> meta fb_fatigue_gate."""
+    from football_engine import validate_fatigue_walk_forward, walk_forward_lambdas
+
+    rows = conn.execute(
+        "SELECT substr(m.match_date,1,10) AS date, ht.name AS home, at.name AS away, "
+        "m.home_goals AS hg, m.away_goals AS ag, m.competition_code AS comp "
+        "FROM matches m JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id "
+        "WHERE m.status='final' AND m.home_goals IS NOT NULL ORDER BY m.match_date, m.id").fetchall()
+    matches = [{"date": r["date"], "home": r["home"], "away": r["away"], "hg": r["hg"], "ag": r["ag"],
+                "competition": r["comp"]} for r in rows]
+    if len(matches) < 60:
+        est = {"activated": False, "reason": "muestra insuficiente", "n": len(matches)}
+    else:
+        prepped = walk_forward_lambdas(matches)
+        est = validate_fatigue_walk_forward(matches, prepped)
+    _meta_set(conn, "fb_fatigue_gate", json.dumps(est))
+    conn.commit()
+    return est
+
+
 def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, force: bool = False) -> Dict[str, Any]:
     """Historial de temporada (8) + Understat Big-5 + recalc Elo + rho/corr."""
     season_year = int(season_year or _season_year_for())
@@ -930,6 +951,7 @@ def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, fo
         "understat": sync_understat_big5(conn, season_year, force=force),
         "shots": sync_shot_metrics(conn),
         "elo": recompute_elo(conn),
+        "fatigue_gate": _compute_fatigue_gate(conn),
         "rho": _compute_rhos(conn),
         "correlations": _compute_correlations(conn),
         "league_models": _fit_league_models(conn),

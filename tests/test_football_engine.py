@@ -605,14 +605,14 @@ def test_btts_pick_only_with_real_odds():
         "1X2": {"home": 1.90, "draw": 3.40, "away": 4.00},
         "OU": {"line": 2.5, "over": 1.55, "under": 2.40},
     }
-    a = analyze_match(2.2, 1.8, odds_map=dict(base_odds, BTTS={"yes": 1.75, "no": 2.05}),
+    a = analyze_match(1.9, 1.5, odds_map=dict(base_odds, BTTS={"yes": 1.65, "no": 2.15}),
                       home_name="Lazio", away_name="AS Roma")
     pick = select_top_pick(a["rows"])
     assert pick is not None and pick["market"] == "BTTS"
     assert pick["label"] == "Ambos Marcan · Sí"
     assert 1.40 <= float(pick["odds"]) <= 2.30
     # Sin cuota BTTS en el feed: prohibido inventarla -> BTTS nunca elegido.
-    b = analyze_match(2.2, 1.8, odds_map=dict(base_odds),
+    b = analyze_match(1.9, 1.5, odds_map=dict(base_odds),
                       home_name="Lazio", away_name="AS Roma")
     btts_rows = [r for r in b["rows"] if r["market"] == "BTTS"]
     assert all(r["odds"] is None and r["ev_pct"] is None for r in btts_rows)
@@ -620,6 +620,57 @@ def test_btts_pick_only_with_real_odds():
     assert pick2 is None or pick2["market"] != "BTTS"
     # Las probabilidades BTTS siguen calculadas (solo visualizacion).
     assert b["markets"]["btts"]["yes"] > 0.5
+
+
+def test_fatigue_load_and_adjustment():
+    from football_engine import apply_fatigue_load, fatigue_load
+    ref = "2026-12-13"
+    # 3 partidos en 10 dias (2, 5 y 9 dias atras) + regreso europeo hace 2 dias.
+    info = fatigue_load(["2026-12-11", "2026-12-08", "2026-12-04"], ref, ["2026-12-11"])
+    assert info["n10"] == 3 and info["n14"] == 3 and info["euro_recent"] is True
+    # 0.55*((3-1)/3) + 0.30*((3-2)/4) + 0.15 = 0.3667+0.075+0.15 = 0.592
+    assert info["load"] == pytest.approx(0.592, abs=0.01)
+    assert fatigue_load([], ref)["load"] == 0.0
+    # Diferencia clara: local cargado (0.9) vs visitante fresco (0.1).
+    lh, la, applied = apply_fatigue_load(1.80, 1.20, {"load": 0.9}, {"load": 0.1})
+    assert applied["applied"] is True and applied["tired_side"] == "home"
+    assert lh == pytest.approx(1.80 * (1 - 0.05 * 0.9))
+    assert la == pytest.approx(1.20 * (1 + 0.04 * 0.9))
+    # Diferencia pequena (<0.34): sin ajuste.
+    lh2, la2, info2 = apply_fatigue_load(1.80, 1.20, {"load": 0.40}, {"load": 0.20})
+    assert (lh2, la2) == (1.80, 1.20) and not info2["applied"]
+
+
+def test_trap_match_and_quality_gate():
+    from football_engine import select_top_pick
+    rows = [
+        {"market": "1X2", "selection": "home", "label": "Trampa", "prob": 0.65, "odds": 1.70,
+         "ev_pct": 25.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow",
+         "edge_cons_pp": 6.0, "p_model_raw": 0.70, "fair_shin": 0.50},
+        {"market": "OU", "selection": "over", "label": "OVER 2.5", "prob": 0.58, "odds": 1.85,
+         "ev_pct": 10.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow",
+         "edge_cons_pp": 4.0, "p_model_raw": 0.58, "fair_shin": 0.54},
+    ]
+    # Friccion 20pp en el favorito: partido trampa -> se elige el Over limpio.
+    pick = select_top_pick(rows)
+    assert pick is not None and pick["market"] == "OU"
+    # Friccion intermedia (>=10pp) recorta el stake a la mitad (caution).
+    rows2 = [dict(rows[0], p_model_raw=0.62, fair_shin=0.50, ev_pct=12.0)]
+    pick2 = select_top_pick(rows2)
+    assert pick2 is not None and pick2.get("trap_caution") is True
+    assert pick2["stake_units"] == pytest.approx(0.03 * 1.0 * 0.5 * 100.0)
+    # Gate de calidad: EV <3% o edge_cons <1.5pp -> sin pick forzado.
+    assert select_top_pick([dict(rows[1], ev_pct=2.0)]) is None
+    assert select_top_pick([dict(rows[1], ev_pct=9.0, edge_cons_pp=1.0)]) is None
+
+
+def test_pick_reasons_freshness():
+    from football_engine import pick_reasons
+    row = {"market": "1X2", "selection": "home", "prob": 0.62, "odds": 1.70, "ev_pct": 9.0, "edge_cons_pp": 4.0}
+    ctx = {"fatigue": {"applied": True, "tired_side": "away"}, "lam_diff": 1.1, "lam_total": 3.0}
+    reasons = pick_reasons(row, ctx)
+    assert "Ventaja de descanso frente a calendario cargado" in reasons
+    assert any("coherente con el λ" in r for r in reasons)
 
 
 def test_lambda_venue_and_form_bounded():

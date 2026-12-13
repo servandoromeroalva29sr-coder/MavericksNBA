@@ -23,6 +23,8 @@ from football_engine import (
     ENGINE_VERSION,
     analyze_match,
     apply_congestion,
+    apply_fatigue_load,
+    fatigue_load,
     circuit_breaker,
     clamp,
     clv_pct,
@@ -916,6 +918,22 @@ def _motivation_for_match(conn: sqlite3.Connection, m: Any) -> Dict[str, Any]:
     return out
 
 
+def _fatigue_info(conn: sqlite3.Connection, team_id: int, before_iso: str) -> Dict[str, Any]:
+    """Carga acumulada del equipo desde finales reales previos (todas las
+    competiciones; subconjunto UEFA para el regreso europeo)."""
+    try:
+        rows = conn.execute(
+            "SELECT substr(match_date,1,10) AS d, competition_code FROM matches "
+            "WHERE status='final' AND (home_team_id=? OR away_team_id=?) "
+            "AND substr(match_date,1,10) < ? ORDER BY match_date",
+            (team_id, team_id, str(before_iso)[:10])).fetchall()
+        dates = [r["d"] for r in rows]
+        euro = [r["d"] for r in rows if r["competition_code"] in ("CL", "EL", "ECL")]
+    except Exception:
+        dates, euro = [], []
+    return fatigue_load(dates, before_iso, euro)
+
+
 def _days_since_last_played(conn: sqlite3.Connection, team_id: int, before_iso: str) -> Optional[int]:
     """Dias desde el ultimo partido final del equipo antes de `before_iso`."""
     try:
@@ -966,18 +984,18 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     lam = estimate_lambdas(home_m, away_m, metric=_metric)
     _hd = _days_since_last_played(conn, int(m["home_team_id"]), m["match_date"])
     _ad = _days_since_last_played(conn, int(m["away_team_id"]), m["match_date"])
-    _lam_h, _lam_a, _cong = apply_congestion(lam["lambda_home"], lam["lambda_away"], _hd, _ad)
     _mot = _motivation_for_match(conn, m)
-    _lam_h = clamp(_lam_h * float(_mot.get("home_factor") or 1.0), 0.05, 5.0)
-    _lam_a = clamp(_lam_a * float(_mot.get("away_factor") or 1.0), 0.05, 5.0)
+    _base_h = clamp(float(lam["lambda_home"]) * float(_mot.get("home_factor") or 1.0), 0.05, 5.0)
+    _base_a = clamp(float(lam["lambda_away"]) * float(_mot.get("away_factor") or 1.0), 0.05, 5.0)
     # Metas por liga del sync walk-forward: rho, correlaciones, alpha/kappa
-    # (proxy SoT), peso de pooling y calibrador L2 (solo si activados).
+    # (proxy SoT), peso de pooling, calibrador L2 y puerta de fatiga.
     _rho_val = 0.0
     _corr_meta = None
     _alpha_val = 1.0
     _kappa_h = _kappa_a = 0.30
     _pool_w = 0.20
     _calib = None
+    _fatigue_gate = False
     try:
         import json as _json2
 
@@ -1003,8 +1021,21 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
         _l2 = _meta_json(f"fb_l2_{_code_m}")
         if _l2 and _l2.get("activated") and _l2.get("coef"):
             _calib = _l2
+        _fg = _meta_json("fb_fatigue_gate")
+        if _fg and _fg.get("activated"):
+            _fatigue_gate = True
     except Exception:
         pass
+    # Carga acumulada (Radar Situacional): si la puerta walk-forward esta
+    # activa, sustituye a la congestion simple por descanso; si no, se mantiene.
+    _fat_h = _fatigue_info(conn, int(m["home_team_id"]), m["match_date"])
+    _fat_a = _fatigue_info(conn, int(m["away_team_id"]), m["match_date"])
+    if _fatigue_gate:
+        _lam_h, _lam_a, _fat_info = apply_fatigue_load(_base_h, _base_a, _fat_h, _fat_a)
+        _cong = {"applied": False, "reason": "reemplazado por fatigue_load (gate walk-forward activo)"}
+    else:
+        _lam_h, _lam_a, _cong = apply_congestion(_base_h, _base_a, _hd, _ad)
+        _fat_info = {"applied": False, "tired_side": None, "home": _fat_h, "away": _fat_a}
     # Fusion proxy SoT (log-espacio) solo si alpha de liga activo y hay muestra.
     _sot_h, _sot_hn = _sot_rate(conn, int(m["home_team_id"]), m["match_date"])
     _sot_a, _sot_an = _sot_rate(conn, int(m["away_team_id"]), m["match_date"])
@@ -1042,6 +1073,10 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
         pass
     _ctx = {"sot_diff": ((_sot_h - _sot_a) if (_sot_h is not None and _sot_a is not None) else None),
             "congestion": _cong,
+            "fatigue": _fat_info,
+            "lam_total": analysis["lambda_home"] + analysis["lambda_away"],
+            "lam_diff": analysis["lambda_home"] - analysis["lambda_away"],
+            "btts_yes": (analysis.get("markets") or {}).get("btts", {}).get("yes"),
             "motivation": {"home_factor": _mot.get("home_factor"), "away_factor": _mot.get("away_factor")}}
     _pick = select_top_pick(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta,
                             steam_map=_steam_map or None, ctx=_ctx)
@@ -1056,6 +1091,8 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                   "home_team_id": mdict.get("home_team_id"), "away_team_id": mdict.get("away_team_id")},
         "lambdas": {"home": analysis["lambda_home"], "away": analysis["lambda_away"]},
         "congestion": _cong,
+        "fatigue": {"home": _fat_h, "away": _fat_a, "applied": _fat_info.get("applied"),
+                    "tired_side": _fat_info.get("tired_side"), "gate_active": _fatigue_gate},
         "metrics_source": {"home": home_m.get("source"), "away": away_m.get("source"), "metric": _metric,
                            "home_sample": home_m.get("sample_matches"), "away_sample": away_m.get("sample_matches"),
                            "home_elo": home_m.get("elo"), "away_elo": away_m.get("elo")},

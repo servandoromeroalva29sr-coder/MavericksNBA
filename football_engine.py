@@ -563,6 +563,123 @@ def operational_filter(market: str, ev_pct: Optional[float], frozen: bool = True
             "technical_adjustment": adj, "reasons": reasons}
 
 
+def fatigue_load(match_dates_before: Sequence[Any], match_date: Any,
+                 euro_dates_before: Sequence[Any] = ()) -> Dict[str, Any]:
+    """Indice de carga fisica [0,1] desde el calendario real ya jugado.
+
+    Combina densidad en 10 dias (peso .55), densidad en 14 dias (.30) y regre-
+    so europeo reciente <=4 dias (.15). Sin partidos previos -> carga 0.
+    """
+    from datetime import date as _date
+
+    def _to_date(x):
+        try:
+            return _date.fromisoformat(str(x)[:10])
+        except Exception:
+            return None
+
+    ref = _to_date(match_date)
+    dates = [d for d in (_to_date(x) for x in (match_dates_before or [])) if d is not None and ref is not None and d < ref]
+    euro = [d for d in (_to_date(x) for x in (euro_dates_before or [])) if d is not None and ref is not None and d < ref]
+    if ref is None or not dates:
+        return {"load": 0.0, "n10": 0, "n14": 0, "euro_recent": False, "last_days_ago": None}
+    n10 = sum(1 for d in dates if (ref - d).days <= 10)
+    n14 = sum(1 for d in dates if (ref - d).days <= 14)
+    euro_recent = any((ref - d).days <= 4 for d in euro)
+    load = clamp(0.55 * clamp((n10 - 1) / 3.0, 0.0, 1.0)
+                 + 0.30 * clamp((n14 - 2) / 4.0, 0.0, 1.0)
+                 + (0.15 if euro_recent else 0.0), 0.0, 1.0)
+    return {"load": round(load, 3), "n10": n10, "n14": n14, "euro_recent": euro_recent,
+            "last_days_ago": (ref - max(dates)).days}
+
+
+def apply_fatigue_load(lam_home: float, lam_away: float,
+                       home_info: Dict[str, Any], away_info: Dict[str, Any]) -> Tuple[float, float, Dict[str, Any]]:
+    """Ajuste acotado por carga acumulada: solo con diferencia clara (>=0.34).
+
+    Penaliza el lambda ofensivo del equipo cargado hasta -5% y bonifica el
+    lambda rival hasta +4% (defensa cansada), escalado por su carga.
+    """
+    info: Dict[str, Any] = {"home": home_info, "away": away_info, "applied": False,
+                            "tired_side": None, "home_factor": 1.0, "away_factor": 1.0,
+                            "opp_boost_home": 1.0, "opp_boost_away": 1.0,
+                            "reason": "sin diferencia clara de carga"}
+    lh, la = float(lam_home), float(lam_away)
+    try:
+        hl = float((home_info or {}).get("load") or 0.0)
+        al = float((away_info or {}).get("load") or 0.0)
+    except Exception:
+        return lh, la, info
+    if abs(hl - al) < 0.34:
+        return lh, la, info
+    if hl > al:
+        f = 1.0 - 0.05 * hl
+        boost = 1.0 + 0.04 * hl
+        lh *= f
+        la *= boost
+        info.update({"home_factor": round(f, 3), "opp_boost_away": round(boost, 3),
+                     "applied": True, "tired_side": "home",
+                     "reason": f"local cargado (load {hl:.2f} vs {al:.2f})"})
+    else:
+        f = 1.0 - 0.05 * al
+        boost = 1.0 + 0.04 * al
+        la *= f
+        lh *= boost
+        info.update({"away_factor": round(f, 3), "opp_boost_home": round(boost, 3),
+                     "applied": True, "tired_side": "away",
+                     "reason": f"visitante cargado (load {al:.2f} vs {hl:.2f})"})
+    return clamp(lh, 0.05, 5.0), clamp(la, 0.05, 5.0), info
+
+
+def validate_fatigue_walk_forward(matches: List[Dict[str, Any]], prepped: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Valida el ajuste de carga: Brier 1X2 en el ultimo 30% con vs sin ajuste.
+
+    matches/prepped deben venir alineados cronologicamente (mismos partidos).
+    Se activa solo si el ajuste mejora el Brier fuera de muestra.
+    """
+    if len(matches) < 60 or len(prepped) != len(matches):
+        return {"activated": False, "reason": "muestra insuficiente", "n": len(matches)}
+    from datetime import date as _date
+    hist: Dict[str, list] = {}
+    euro_hist: Dict[str, list] = {}
+    UE = {"CL", "EL", "ECL"}
+    rows = []
+    for m, p in zip(matches, prepped):
+        try:
+            d = _date.fromisoformat(str(m.get("date") or "")[:10])
+        except Exception:
+            continue
+        hi = fatigue_load(hist.get(m["home"], []), d, euro_hist.get(m["home"], []))
+        ai = fatigue_load(hist.get(m["away"], []), d, euro_hist.get(m["away"], []))
+        lh, la, _info = apply_fatigue_load(float(p["lam_h"]), float(p["lam_a"]), hi, ai)
+        rows.append((p, lh, la))
+        hist.setdefault(m["home"], []).append(d)
+        hist.setdefault(m["away"], []).append(d)
+        if str(m.get("competition") or "") in UE:
+            euro_hist.setdefault(m["home"], []).append(d)
+            euro_hist.setdefault(m["away"], []).append(d)
+    if len(rows) < 40:
+        return {"activated": False, "reason": "muestra insuficiente tras alinear", "n": len(rows)}
+    split = int(len(rows) * 0.7)
+    test = rows[split:]
+
+    def _brier(adjusted: bool) -> float:
+        tot = 0.0
+        for (p, lh_adj, la_adj) in test:
+            lh = lh_adj if adjusted else float(p["lam_h"])
+            la = la_adj if adjusted else float(p["lam_a"])
+            pr = market_probabilities(dixon_coles_matrix(lh, la, rho=0.0, max_goals=8))["1X2"]
+            outc = "home" if p["hg"] > p["ag"] else "draw" if p["hg"] == p["ag"] else "away"
+            tot += _rps_1x2(pr, outc)
+        return tot / len(test) if test else 0.0
+
+    b_base = _brier(False)
+    b_adj = _brier(True)
+    gain = round(b_base - b_adj, 4)
+    return {"activated": bool(gain > 0), "brier_base": round(b_base, 4),
+            "brier_adj": round(b_adj, 4), "brier_gain": gain, "n_test": len(test)}
+
+
 def _fatigue_factor(days_ago: Optional[int]) -> float:
     """Factor de fatiga por descanso reciente (1.0 = sin penalizacion)."""
     if days_ago is None:
@@ -825,6 +942,8 @@ RESULT_MARKETS = ("1X2", "DC", "DNB", "AH")
 PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2")
 QUALITY_MIN_EV_PCT = 3.0        # EV neto minimo para que un candidato sea "convincing"
 QUALITY_MIN_EDGE_CONS_PP = 1.5  # ventaja conservadora minima vs Shin/Power (pp)
+TRAP_EXTREME_PP = 15.0          # friccion modelo-mercado >=15pp: partido trampa, descartar
+TRAP_CAUTION_PP = 10.0          # friccion >=10pp: cautela, stake x0.5
 
 
 def select_top_pick(rows: List[Dict[str, Any]],
@@ -863,6 +982,11 @@ def select_top_pick(rows: List[Dict[str, Any]],
         if r.get("market") not in PICK_MARKETS or r.get("action") == "veto":
             continue
         if r.get("edge_cons_pp") is not None and float(r["edge_cons_pp"]) < QUALITY_MIN_EDGE_CONS_PP:
+            continue
+        # Partido trampa: friccion extrema entre prob. cruda del modelo y fair Shin.
+        _praw = r.get("p_model_raw")
+        _fair = r.get("fair_shin")
+        if _praw is not None and _fair is not None and abs(float(_praw) - float(_fair)) * 100.0 >= TRAP_EXTREME_PP:
             continue
         # Anti-steam: caida >=8% desde la apertura -> descartar; subida >5% -> cautela.
         _open = (steam_map or {}).get(f"{r.get('market')}:{r.get('selection')}")
@@ -931,7 +1055,16 @@ def select_top_pick(rows: List[Dict[str, Any]],
         if _delta > 0.05:
             _steam_factor = 0.5
             out["steam_caution"] = True
-    out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * _steam_factor * 100.0, 2)
+    _trap_factor = 1.0
+    _praw_b = best.get("p_model_raw")
+    _fair_b = best.get("fair_shin")
+    if _praw_b is not None and _fair_b is not None:
+        _fric = abs(float(_praw_b) - float(_fair_b)) * 100.0
+        out["trap_delta_pp"] = round(_fric, 1)
+        if _fric >= TRAP_CAUTION_PP:
+            _trap_factor = 0.5
+            out["trap_caution"] = True
+    out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * _steam_factor * _trap_factor * 100.0, 2)
     out["reasons"] = pick_reasons(best, ctx)
     return out
 
@@ -1295,45 +1428,6 @@ def motivation_factor(team_pts: int, remaining_matches: int, leader_pts: int,
     return 1.0
 
 
-def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> List[str]:
-    """2-3 razones legibles por pick (sin claims si no hay datos del contexto)."""
-    ctx = ctx or {}
-    reasons: List[str] = []
-    sel = str(row.get("selection") or "")
-    market = str(row.get("market") or "")
-    p = float(row.get("prob") or 0.0)
-    ev = float(row.get("ev_pct") or 0.0)
-    odds = row.get("odds")
-    sot_diff = ctx.get("sot_diff")
-    home_side = sel == "home"
-    if sot_diff is not None:
-        sd = float(sot_diff)
-        if (home_side and sd >= 0.3) or (sel == "away" and sd <= -0.3):
-            reasons.append("Superioridad en tiros a puerta")
-    cong = ctx.get("congestion") or {}
-    if cong.get("applied"):
-        tired = cong.get("tired_side")
-        if (tired == "away" and sel == "home") or (tired == "home" and sel == "away") or market == "OU":
-            reasons.append("Desgaste rival por calendario")
-    mot = ctx.get("motivation") or {}
-    _mf = mot.get("home_factor") if sel == "home" else mot.get("away_factor") if sel == "away" else None
-    if _mf is not None and float(_mf) > 1.0:
-        reasons.append("Motivación de cierre de liga")
-    if ev >= 8.0:
-        reasons.append(f"EV sólido (+{ev:.1f}%)")
-    elif ev >= 2.0:
-        reasons.append(f"Valor moderado (+{ev:.1f}%)")
-    if p >= 0.60:
-        reasons.append(f"Alta probabilidad estimada ({p:.0%})")
-    if odds is not None and float(odds) <= PREFERRED_MAX_ODDS:
-        reasons.append("Cuota contenida: riesgo controlado")
-    if market in GOALS_MARKETS and p >= 0.55:
-        reasons.append("Perfil de goles favorable en la matriz")
-    if len(reasons) < 2:
-        reasons.append("Ventaja consistente frente al mercado (Shin/Power)" if row.get("edge_cons_pp") is not None and float(row.get("edge_cons_pp") or 0) >= 0.5 else "Selección más sólida tras filtros")
-    return reasons[:3]
-
-
 ENGINE_NAME = "Football Intelligence Engine"
 ENGINE_VERSION = "1.0"
 XI_SOT = 0.002  # decaimiento temporal para tasas de tiros a puerta (por dia)
@@ -1639,6 +1733,11 @@ def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> L
     elif _mkt0 in ("1X2", "DNB", "AH") and _lam_diff is not None and abs(float(_lam_diff)) >= 0.8 \
             and ((_sel0 == "home" and float(_lam_diff) > 0) or (_sel0 == "away" and float(_lam_diff) < 0)):
         reasons.append("Ventaja de marcador coherente con el λ")
+    _fat = ctx.get("fatigue") if isinstance(ctx, dict) else None
+    if _fat and _fat.get("applied"):
+        _tired = _fat.get("tired_side")
+        if (_tired == "away" and _sel0 == "home") or (_tired == "home" and _sel0 == "away") or _mkt0 == "OU":
+            reasons.append("Ventaja de descanso frente a calendario cargado")
     sel = str(row.get("selection") or "")
     market = str(row.get("market") or "")
     p = float(row.get("prob") or 0.0)
@@ -1695,6 +1794,12 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
     adverse_moves = adverse_moves or {}
     matrix = dixon_coles_matrix(lambda_home, lambda_away, rho=rho, max_goals=max_goals)
     probs = market_probabilities(matrix)
+    # Probabilidades crudas del modelo (antes de pooling/calibrador) para el
+    # detector de partido trampa (friccion modelo vs mercado Shin).
+    _raw_map: Dict[str, float] = {}
+    for _mk in ("1X2", "double_chance", "dnb", "btts"):
+        for _selk, _pv in probs[_mk].items():
+            _raw_map[f"{_mk}:{_selk}"] = float(_pv)
     if pool_w and float(pool_w) > 0:
         probs = apply_market_pooling(probs, odds_map, float(pool_w))
     if calibrator and calibrator.get("coef") and calib_features:
@@ -1728,6 +1833,7 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
         rows.append({
             "market": market, "selection": selection, "label": label, "line": line,
             "prob": round(float(p_win), 4), "push": round(float(p_push), 4),
+            "p_model_raw": round(float(_raw_map.get(f"{market}:{selection}", p_win)), 4),
             "odds": odds, "ev_pct": (round(ev * 100.0, 1) if ev is not None else None),
             "kelly": round(kelly, 4),
             "stake_factor": filt["stake_factor"], "action": filt["action"],
@@ -1762,6 +1868,8 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
     ah = odds_map.get("AH") or {}
     if ah.get("line_home") is not None:
         ah_probs = asian_handicap_probs(matrix, float(ah["line_home"]))
+        for _selk in ("home", "away"):
+            _raw_map[f"AH:{_selk}"] = float(ah_probs[_selk][0])
         if pool_w and float(pool_w) > 0 and ah.get("home") and ah.get("away"):
             _fair_ah = devig_shin([ah["home"], ah["away"]])
             if _fair_ah:
