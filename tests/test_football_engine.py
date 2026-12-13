@@ -441,11 +441,39 @@ def test_select_anti_correlation_flip():
         {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "prob": 0.58, "odds": 2.0, "ev_pct": 19.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
         {"market": "DNB", "selection": "away", "label": "DNB away", "prob": 0.50, "odds": 2.2, "ev_pct": 15.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
     ]
-    # Correlacion empirica OUover-BTTSyes = 0.9: penaliza a ambos; gana DNB limpio.
+    # Correlacion empirica OUover-BTTSyes = 0.9: penaliza a ambos.
+    # Scores anti-corr: OU 10.15, BTTS 10.90, DNB 12.30; con solidez x prob
+    # (OU .60, BTTS .58, DNB .50) -> BTTS 6.32 > DNB 6.15 > OU 6.09.
     pick = select_top_pick(rows, corr_matrix={"OU:over|BTTS:yes": 0.9})
-    assert pick is not None and pick["market"] == "DNB"
-    # DNB tambien penaliza su correlacion base 0.30 con OU over: 15 - .45*.30*20 = 12.3.
-    assert pick["corr_score"] == pytest.approx(12.3)
+    assert pick is not None and pick["market"] == "BTTS"
+    assert pick["corr_score"] == pytest.approx(10.9)
+    assert pick["score"] == pytest.approx(10.9 * 0.58, abs=0.01)
+
+
+def test_select_top_pick_odds_cap_and_solidity():
+    from football_engine import select_top_pick
+    # Cuota larga 5.50 con EV enorme queda fuera por el tope 2.30.
+    rows = [
+        {"market": "1X2", "selection": "away", "label": "Largo", "prob": 0.30, "odds": 5.50,
+         "ev_pct": 65.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 8.0},
+        {"market": "1X2", "selection": "home", "label": "Contenido", "prob": 0.62, "odds": 1.60,
+         "ev_pct": 6.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 3.0},
+    ]
+    pick = select_top_pick(rows)
+    assert pick is not None and pick["odds"] == 1.60 and pick["label"] == "Contenido"
+    assert pick["max_odds"] == 2.30
+    # Solo cuotas largas (>2.30) -> sin pick forzado.
+    assert select_top_pick([rows[0]]) is None
+    # Dentro de la banda preferida (<=1.85) manda la solidez x prob:
+    # favorito probable con EV moderado gana a dog contenida con mas EV.
+    rows2 = [
+        {"market": "1X2", "selection": "home", "label": "Fav", "prob": 0.68, "odds": 1.45,
+         "ev_pct": 9.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 4.0},
+        {"market": "AH", "selection": "away", "label": "Dog", "line": 1.5, "prob": 0.45, "odds": 1.85,
+         "ev_pct": 12.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 4.0},
+    ]
+    pick2 = select_top_pick(rows2)
+    assert pick2 is not None and pick2["label"] == "Fav"
 
 
 def test_parse_understat_league():

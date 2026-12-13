@@ -34,6 +34,8 @@ LEAGUE_AVG_AWAY_GOALS = 1.25
 KELLY_CAP = 0.03          # fraccion maxima de banca
 KELLY_FRACTION = 0.25     # quarter-Kelly
 MAX_FAVORITE_DECIMAL = 1.40  # tope de favoritismo -250: nada por debajo de 1.40
+MAX_PICK_ODDS = 2.30         # techo del pick unico: nada especulativo sobre 2.30
+PREFERRED_MAX_ODDS = 1.85    # banda preferida (probable/contenida) si hay candidatos ahi
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
@@ -789,13 +791,17 @@ PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2")
 
 def select_top_pick(rows: List[Dict[str, Any]],
                     breakers: Optional[Dict[str, Dict[str, Any]]] = None,
-                    corr_matrix: Optional[Dict[str, float]] = None) -> Optional[Dict[str, Any]]:
-    """Maximo 1 solo pick por partido, anti-correlacion entre mercados.
+                    corr_matrix: Optional[Dict[str, float]] = None,
+                    max_odds: float = MAX_PICK_ODDS) -> Optional[Dict[str, Any]]:
+    """Maximo 1 solo pick por partido, anti-correlacion y solidez de cuota.
 
     Candidatos validos: EV neto (Shin, control Power via edge_cons_pp>=0.5),
-    cuota >= 1.40 (-250), accion != veto y breaker no pausado. Score por
-    candidato: edge_i - 0.45 * sum_j |corr(i,j)| * max(edge_j,0) sobre el
-    resto de candidatos del mismo partido. Sin candidatos -> None."""
+    cuota en [1.40, max_odds=2.30] (-250..+130), accion != veto y breaker no
+    pausado. Si hay candidatos en la banda preferida (<=1.85) el pool se
+    restringe a ella. Score final = score anti-correlacion x probabilidad
+    estimada (solidez): edge_i - 0.45*sum_j|corr(i,j)|*max(edge_j,0), luego
+    x prob_i para preferir opciones probables y contenidas sobre cuotas
+    largas de baja probabilidad. Sin candidatos -> None (sin forzar)."""
     def _breaker_for(market: str) -> Dict[str, Any]:
         if not breakers:
             return {}
@@ -811,7 +817,7 @@ def select_top_pick(rows: List[Dict[str, Any]],
     for r in rows:
         if r.get("ev_pct") is None or float(r.get("ev_pct") or 0.0) <= 0.0:
             continue
-        if r.get("odds") is None or float(r["odds"]) < MAX_FAVORITE_DECIMAL:
+        if r.get("odds") is None or not (MAX_FAVORITE_DECIMAL <= float(r["odds"]) <= float(max_odds)):
             continue
         if r.get("market") not in PICK_MARKETS or r.get("action") == "veto":
             continue
@@ -827,11 +833,14 @@ def select_top_pick(rows: List[Dict[str, Any]],
         eligible.append(r)
     if not eligible:
         return None
+    _preferred = [r for r in eligible if float(r["odds"]) <= PREFERRED_MAX_ODDS]
+    if _preferred:
+        eligible = _preferred
 
     def _edge(r) -> float:
         return float(r.get("ev_pct") or 0.0)
 
-    def _score(i: int) -> float:
+    def _corr_score(i: int) -> float:
         ri = eligible[i]
         ki = f"{ri.get('market')}:{ri.get('selection')}"
         penalty = 0.0
@@ -842,11 +851,17 @@ def select_top_pick(rows: List[Dict[str, Any]],
             penalty += abs(_corr_pair(ki, kj, corr_matrix)) * max(_edge(rj), 0.0)
         return _edge(ri) - LAMBDA_CORR * penalty
 
+    def _score(i: int) -> float:
+        # Solidez: ponderar el score anti-correlacion por la probabilidad.
+        return _corr_score(i) * float(eligible[i].get("prob") or 0.0)
+
     best_i = max(range(len(eligible)), key=lambda i: (_score(i), _edge(eligible[i]), float(eligible[i].get("prob") or 0.0)))
     best = eligible[best_i]
     out = dict(best)
     out["pool"] = "goles" if best.get("market") in GOALS_MARKETS else "resultado"
-    out["corr_score"] = round(_score(best_i), 2)
+    out["corr_score"] = round(_corr_score(best_i), 2)
+    out["score"] = round(_score(best_i), 2)
+    out["max_odds"] = float(max_odds)
     _b = _breaker_for(str(best.get("market") or ""))
     try:
         _bf = float(_b.get("stake_factor", 1.0))
