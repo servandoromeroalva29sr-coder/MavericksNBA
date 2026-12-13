@@ -135,9 +135,73 @@ def _dec(node: Any) -> Optional[float]:
     return None
 
 
+def _booksum_ok(decs: List[Optional[float]]) -> bool:
+    """Higiene de mercado: todas las cuotas del grupo validas (>1.0) y suma
+    implicita (booksum) entre 1.00 y 1.20. Fuera de rango = feed corrupto."""
+    vals: List[float] = []
+    for d in decs:
+        if d is None:
+            return False
+        try:
+            v = float(d)
+        except Exception:
+            return False
+        if v <= 1.0:
+            return False
+        vals.append(v)
+    if not vals:
+        return False
+    s = sum(1.0 / v for v in vals)
+    return 1.00 <= s <= 1.20
+
+
+def _extract_btts_ticks(item: Dict[str, Any], book: str) -> List[Dict[str, Any]]:
+    """BTTS defensivo desde propBets si el proveedor lo expone con cuotas
+    decimales explicitas (Yes/No). Sin formato claro -> sin ticks (nunca
+    se inventa una cuota BTTS)."""
+    out: List[Dict[str, Any]] = []
+    for entry in item.get("propBets") or []:
+        if not isinstance(entry, dict):
+            continue
+        tname = str(((entry.get("type") or {}).get("name")) or "").lower()
+        if "both teams" not in tname and "btts" not in tname:
+            continue
+        decs: Dict[str, float] = {}
+        pools = [entry] + [entry.get(k) for k in ("odds", "prices", "outcomes", "selections") if isinstance(entry.get(k), (dict, list))]
+        flat: List[Any] = []
+
+        def _walk(x):
+            if isinstance(x, dict):
+                flat.append(x)
+                for v in x.values():
+                    _walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    _walk(v)
+
+        for p in pools:
+            _walk(p)
+        for node in flat:
+            nm = str(node.get("name") or node.get("displayName") or node.get("selection") or "").strip().lower()
+            dec = _dec(node.get("decimal")) or _dec(node.get("odds")) or _dec(node.get("price")) or _dec(node.get("value"))
+            if dec and nm in ("yes", "sí", "si"):
+                decs["yes"] = dec
+            elif dec and nm in ("no",):
+                decs["no"] = dec
+        if decs.get("yes") and decs.get("no") and _booksum_ok([decs["yes"], decs["no"]]):
+            out.append({"market": "BTTS", "selection": "yes", "line": None,
+                        "odds_decimal": decs["yes"], "odds_input": "", "bookmaker": book})
+            out.append({"market": "BTTS", "selection": "no", "line": None,
+                        "odds_decimal": decs["no"], "odds_input": "", "bookmaker": book})
+        if out:
+            break
+    return out
+
+
 def parse_summary_odds(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Cuotas ESPN summary -> ticks 1X2/AH/OU (decimal). Item[0] = formato
-    completo; items siguientes pueden traer solo moneyline decimal."""
+    """Cuotas ESPN summary -> ticks 1X2/AH/OU (+BTTS si el proveedor lo
+    expone). Higiene estricta: cada grupo solo se emite completo y con
+    booksum 1.00-1.20; sin cuota real valida el mercado queda fuera."""
     ticks: List[Dict[str, Any]] = []
     comp = ((payload.get("header") or {}).get("competitions") or [{}])[0]
     items = comp.get("odds") or []
@@ -158,37 +222,40 @@ def parse_summary_odds(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
             ml_home = _dec(home_o.get("odds"))
         if ml_away is None and isinstance(away_o.get("odds"), dict):
             ml_away = _dec(away_o.get("odds"))
-        for sel, dec in (("home", ml_home), ("draw", ml_draw), ("away", ml_away)):
-            if dec:
+        if _booksum_ok([ml_home, ml_draw, ml_away]):
+            for sel, dec in (("home", ml_home), ("draw", ml_draw), ("away", ml_away)):
                 ticks.append({"market": "1X2", "selection": sel, "line": None,
-                              "odds_decimal": dec, "odds_input": "", "bookmaker": book})
-        # Handicap asiatico desde pointSpread + spread decimal.
+                              "odds_decimal": float(dec), "odds_input": "", "bookmaker": book})
+        # Handicap asiatico desde pointSpread + spread decimal (grupo completo).
         ps_h = cur_h.get("pointSpread") or {}
         line_txt = str(ps_h.get("alternateDisplayValue") or ps_h.get("american") or "")
         try:
             line_home = float(line_txt)
         except Exception:
-            continue
-        sp_home = _dec(cur_h.get("spread"))
-        sp_away = _dec(cur_a.get("spread"))
-        if sp_home:
-            ticks.append({"market": "AH", "selection": "home", "line": line_home,
-                          "odds_decimal": sp_home, "odds_input": "", "bookmaker": book})
-        if sp_away:
-            ticks.append({"market": "AH", "selection": "away", "line": -line_home,
-                          "odds_decimal": sp_away, "odds_input": "", "bookmaker": book})
-        # Over/Under.
+            line_home = None
+        if line_home is not None:
+            sp_home = _dec(cur_h.get("spread"))
+            sp_away = _dec(cur_a.get("spread"))
+            if _booksum_ok([sp_home, sp_away]):
+                ticks.append({"market": "AH", "selection": "home", "line": line_home,
+                              "odds_decimal": float(sp_home), "odds_input": "", "bookmaker": book})
+                ticks.append({"market": "AH", "selection": "away", "line": -line_home,
+                              "odds_decimal": float(sp_away), "odds_input": "", "bookmaker": book})
+        # Over/Under (grupo completo + booksum).
         tot = cur.get("total") or {}
         try:
             total_line = float(str(tot.get("alternateDisplayValue") or tot.get("american")))
         except Exception:
             total_line = None
         if total_line is not None:
-            for sel in ("over", "under"):
-                dec = _dec(cur.get(sel))
-                if dec:
+            dec_over = _dec(cur.get("over"))
+            dec_under = _dec(cur.get("under"))
+            if _booksum_ok([dec_over, dec_under]):
+                for sel, dec in (("over", dec_over), ("under", dec_under)):
                     ticks.append({"market": "OU", "selection": sel, "line": total_line,
-                                  "odds_decimal": dec, "odds_input": "", "bookmaker": book})
+                                  "odds_decimal": float(dec), "odds_input": "", "bookmaker": book})
+        # BTTS solo si el proveedor lo expone con cuotas reales validas.
+        ticks.extend(_extract_btts_ticks(item, book))
         if ticks:
             break  # primer item util = libro principal
     return ticks
@@ -280,7 +347,7 @@ def _upsert_events(conn: sqlite3.Connection, events: List[Dict[str, Any]], code:
                  ev["home_goals"], ev["away_goals"], ev["status"], ev["period"], ev["clock"], ev["status_detail"]))
             mid = int(cur.lastrowid)
         n += 1
-        if pending_odds is not None:
+        if pending_odds is not None and ev.get("status") == "scheduled":
             has_ticks = conn.execute("SELECT 1 FROM market_odds_ticks WHERE match_id=? LIMIT 1", (mid,)).fetchone()
             if not has_ticks:
                 pending_odds.append((mid, slug, ev["provider_match_id"]))
@@ -539,13 +606,79 @@ def sync_understat_big5(conn: sqlite3.Connection, season_year: Optional[int] = N
     return summary
 
 
+def _compute_rhos(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Rho MLE walk-forward por competicion -> rag_meta fb_rho_<CODE>."""
+    from football_engine import estimate_rho_walk_forward
+
+    out: Dict[str, Any] = {}
+    for code in ESPN_SLUG:
+        rows = conn.execute(
+            "SELECT substr(m.match_date,1,10) AS date, ht.name AS home, at.name AS away, "
+            "m.home_goals AS hg, m.away_goals AS ag FROM matches m "
+            "JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id "
+            "WHERE m.competition_code=? AND m.status='final' AND m.home_goals IS NOT NULL "
+            "ORDER BY m.match_date, m.id", (code,)).fetchall()
+        matches = [{"date": r["date"], "home": r["home"], "away": r["away"], "hg": r["hg"], "ag": r["ag"]} for r in rows]
+        est = estimate_rho_walk_forward(matches)
+        _meta_set(conn, f"fb_rho_{code}", json.dumps(est))
+        out[code] = est
+    conn.commit()
+    return out
+
+
+def _pearson(xs: List[float], ys: List[float]) -> float:
+    n = len(xs)
+    if n < 3:
+        return 0.0
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    den = (sum((x - mx) ** 2 for x in xs) * sum((y - my) ** 2 for y in ys)) ** 0.5
+    return round(num / den, 3) if den > 0 else 0.0
+
+
+def _compute_correlations(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Correlaciones empiricas entre indicadores de mercado por liga
+    (solo con >=200 finales) -> rag_meta fb_corr_<CODE>."""
+    out: Dict[str, Any] = {}
+    keys = ["1X2:home", "1X2:draw", "1X2:away", "BTTS:yes", "BTTS:no", "OU:over", "OU:under"]
+    for code in ESPN_SLUG:
+        rows = conn.execute(
+            "SELECT home_goals, away_goals FROM matches WHERE competition_code=? "
+            "AND status='final' AND home_goals IS NOT NULL AND away_goals IS NOT NULL",
+            (code,)).fetchall()
+        if len(rows) < 200:
+            out[code] = {"n": len(rows), "status": "muestra_insuficiente"}
+            continue
+        ind: Dict[str, List[float]] = {k: [] for k in keys}
+        for r in rows:
+            hg, ag = int(r[0]), int(r[1])
+            ind["1X2:home"].append(1.0 if hg > ag else 0.0)
+            ind["1X2:draw"].append(1.0 if hg == ag else 0.0)
+            ind["1X2:away"].append(1.0 if ag > hg else 0.0)
+            ind["BTTS:yes"].append(1.0 if hg >= 1 and ag >= 1 else 0.0)
+            ind["BTTS:no"].append(0.0 if hg >= 1 and ag >= 1 else 1.0)
+            ind["OU:over"].append(1.0 if hg + ag > 2.5 else 0.0)
+            ind["OU:under"].append(0.0 if hg + ag > 2.5 else 1.0)
+        corr: Dict[str, float] = {}
+        for i, a in enumerate(keys):
+            for b in keys[i + 1:]:
+                corr[f"{a}|{b}"] = _pearson(ind[a], ind[b])
+        _meta_set(conn, f"fb_corr_{code}", json.dumps(corr))
+        out[code] = {"n": len(rows), "status": "ok", "pairs": len(corr)}
+    conn.commit()
+    return out
+
+
 def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, force: bool = False) -> Dict[str, Any]:
-    """Historial de temporada (8) + Understat Big-5 + recalc Elo."""
+    """Historial de temporada (8) + Understat Big-5 + recalc Elo + rho/corr."""
     season_year = int(season_year or _season_year_for())
     return {
         "season_history": sync_season_history(conn, season_year, force=force),
         "understat": sync_understat_big5(conn, season_year, force=force),
         "elo": recompute_elo(conn),
+        "rho": _compute_rhos(conn),
+        "correlations": _compute_correlations(conn),
     }
 
 

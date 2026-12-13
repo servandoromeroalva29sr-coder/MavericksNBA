@@ -2590,12 +2590,12 @@
     const H = (a.match && a.match.home) || "Local";
     const A = (a.match && a.match.away) || "Visitante";
     const sel = String(p.selection || "");
-    if (p.market === "1X2") return sel === "home" ? `1X2 · ${H}` : sel === "away" ? `1X2 · ${A}` : "Empate (1X2)";
-    if (p.market === "DNB") return `DNB · ${sel === "home" ? H : A}`;
-    if (p.market === "AH") return `AH · ${sel === "home" ? H : A} ${p.line != null ? (Number(p.line) > 0 ? "+" : "") + Number(p.line).toFixed(2) : ""}`;
-    if (p.market === "DC") return sel === "1X" ? `Doble Oportunidad 1X (${H}/Empate)` : sel === "12" ? `Doble Oportunidad 12 (${H}/${A})` : `Doble Oportunidad X2 (Empate/${A})`;
+    if (p.market === "1X2") return sel === "home" ? `${H} (1X2)` : sel === "away" ? `${A} (1X2)` : "Empate (1X2)";
+    if (p.market === "DNB") return `${sel === "home" ? H : A} (Sin Empate · DNB)`;
+    if (p.market === "AH") return `${sel === "home" ? H : A} (${p.line != null ? (Number(p.line) > 0 ? "+" : "") + Number(p.line).toFixed(2) : ""} AH)`;
+    if (p.market === "DC") return sel === "1X" ? `${H} o Empate (1X)` : sel === "12" ? `${H} o ${A} (12)` : `${A} o Empate (X2)`;
     if (p.market === "OU") return `${sel === "over" ? "Más de" : "Menos de"} ${p.line} goles`;
-    if (p.market === "BTTS") return sel === "yes" ? "Ambos marcan: Sí" : "Ambos marcan: No";
+    if (p.market === "BTTS") return sel === "yes" ? "Ambos Marcan · Sí" : "Ambos Marcan · No";
     return p.label || sel;
   }
 
@@ -2612,9 +2612,12 @@
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
     const stTxt = a.match.status && String(a.match.status).toLowerCase().includes("final") ? "Final"
       : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
+    const ou25 = (a.markets && a.markets.ou && a.markets.ou["2.5"]) || {};
+    const bttsYes = (((a.markets || {}).btts || {}).yes || 0);
+    const sums = `<div class="football-probbar-labels"><span>Ambos Marcan Sí ${(bttsYes * 100).toFixed(0)}%</span><span>Over 2.5 ${((ou25.over || 0) * 100).toFixed(0)}%</span><span>Under 2.5 ${((ou25.under || 0) * 100).toFixed(0)}%</span></div>`;
     const audit = a.audit || {};
     const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
-    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}${sums}<div class="football-picks">${cards}</div>${auditLine}`;
   }
 
 

@@ -102,12 +102,12 @@ def test_analyze_match_quarter_ah_and_ou():
     assert ah_home["push"] > 0
     # Etiquetas legibles con nombres de equipo (canonico home/away intacto).
     by_key = {(r["market"], r["selection"]): r for r in a["rows"]}
-    assert by_key[("1X2", "home")]["label"] == "1X2 · Lazio"
-    assert by_key[("1X2", "away")]["label"] == "1X2 · AS Roma"
+    assert by_key[("1X2", "home")]["label"] == "Lazio (1X2)"
+    assert by_key[("1X2", "away")]["label"] == "AS Roma (1X2)"
     assert by_key[("1X2", "draw")]["label"] == "Empate (1X2)"
-    assert by_key[("AH", "home")]["label"] == "AH · Lazio -0.25"
+    assert by_key[("AH", "home")]["label"] == "Lazio (-0.25 AH)"
     assert by_key[("OU", "over")]["label"] == "Más de 2.75 goles"
-    assert by_key[("BTTS", "yes")]["label"] == "Ambos marcan: Sí"
+    assert by_key[("BTTS", "yes")]["label"] == "Ambos Marcan · Sí"
     assert ah_home["selection"] == "home"
     # La matriz devuelta va redondeada a 6 decimales.
     assert abs(sum(sum(r) for r in a["matrix"]) - 1.0) < 0.001
@@ -157,9 +157,11 @@ def test_select_top_pick_max_one_and_odds_cap():
         {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "line": None, "prob": 0.62, "odds": 1.85, "ev_pct": 14.7, "kelly": 0.02, "stake_factor": 0.5, "action": "reduce"},
         {"market": "DNB", "selection": "away", "label": "DNB away", "line": 0.0, "prob": 0.40, "odds": 2.60, "ev_pct": 4.0, "kelly": 0.01, "stake_factor": 0.5, "action": "reduce"},
     ]
-    # Maximo 1 pick: el de mayor EV valido (OU 15.5%).
+    # Maximo 1 pick anti-correlacion: BTTS (14.7) penaliza menos que OU (15.5)
+    # por su correlacion 0.60 con OU over -> gana BTTS con mejor score neto.
     pick = select_top_pick(rows)
-    assert pick is not None and pick["market"] == "OU" and pick["pool"] == "goles"
+    assert pick is not None and pick["market"] == "BTTS" and pick["pool"] == "goles"
+    assert pick["corr_score"] < pick["ev_pct"]
     assert len(select_two_picks(rows)) == 1
     # Cuota < 1.40 (-250) queda excluida aunque tenga el mejor EV.
     rows_cap = [
@@ -346,12 +348,20 @@ def test_calibration_metrics_and_no_leakage():
 
 def test_circuit_breaker_states():
     from football_engine import circuit_breaker
-    assert circuit_breaker(0.20, 5.0, 5)["status"] == "insufficient"
-    assert circuit_breaker(0.20, 5.0, 20)["status"] == "triggered"
-    assert circuit_breaker(0.20, 5.0, 20)["stake_factor"] == 0.25
-    assert circuit_breaker(0.02, -3.0, 20)["status"] == "triggered"
-    assert circuit_breaker(0.12, 1.0, 20)["status"] == "caution"
-    assert circuit_breaker(0.02, 2.0, 20)["status"] == "ok"
+    # Ventana de 60 picks: por debajo no penaliza.
+    assert circuit_breaker(0.20, -5.0, 20)["status"] == "insufficient"
+    # ECE > 0.06 o CLV <= -3% con n>=60 -> triggered x0.25.
+    assert circuit_breaker(0.07, 5.0, 60)["status"] == "triggered"
+    assert circuit_breaker(0.07, 5.0, 60)["stake_factor"] == 0.25
+    assert circuit_breaker(0.02, -3.5, 60)["status"] == "triggered"
+    # ECE > 0.04 o CLV < 0 -> caution x0.5.
+    assert circuit_breaker(0.05, 1.0, 60)["status"] == "caution"
+    assert circuit_breaker(0.05, 1.0, 60)["stake_factor"] == 0.5
+    assert circuit_breaker(0.02, -1.0, 60)["status"] == "caution"
+    assert circuit_breaker(0.02, 2.0, 60)["status"] == "ok"
+    # Pausa global: Brier > 1.15x con n>=150.
+    paused = circuit_breaker(0.01, 1.0, 150, brier_ratio=1.30)
+    assert paused["status"] == "paused" and paused["stake_factor"] == 0.0
 
 
 def test_settle_finished_picks_and_audit(tmp_path):
@@ -379,6 +389,63 @@ def test_settle_finished_picks_and_audit(tmp_path):
         assert past["total_settled"] == 0
     finally:
         conn.close()
+
+
+def test_ou_probabilities_and_booksum_hygiene():
+    from football_engine import market_probabilities
+    from football_connectors import parse_summary_odds
+    m = market_probabilities(dixon_coles_matrix(1.6, 1.2, rho=-0.08))
+    assert set(m["ou"].keys()) == {"1.5", "2.5", "3.5"}
+    for line, d in m["ou"].items():
+        assert abs(d["over"] + d["under"] + d["push"] - 1.0) < 1e-9
+    assert abs(m["btts"]["yes"] + m["btts"]["no"] - 1.0) < 1e-9
+    # Booksum anomalo (>1.20): el grupo 1X2 no emite ticks (sin inventar).
+    bad = {"header": {"competitions": [{"odds": [{
+        "homeTeamOdds": {"current": {"moneyLine": {"decimal": 1.20}}},
+        "awayTeamOdds": {"current": {"moneyLine": {"decimal": 1.20}}},
+        "current": {"draw": {"decimal": 1.20}},
+    }]}]}}
+    assert parse_summary_odds(bad) == []
+
+
+def test_rho_walk_forward_synthetic():
+    import random
+    from football_engine import dixon_coles_matrix, estimate_rho_walk_forward
+    rng = random.Random(42)
+    mat = dixon_coles_matrix(1.55, 1.25, rho=-0.18, max_goals=8)
+    flat = [mat[i][j] for i in range(9) for j in range(9)]
+    matches = []
+    from datetime import date, timedelta
+    d0 = date(2026, 8, 15)
+    for k in range(600):
+        r = rng.random()
+        acc = 0.0
+        hg = ag = 0
+        for idx, p in enumerate(flat):
+            acc += p
+            if r <= acc:
+                hg, ag = idx // 9, idx % 9
+                break
+        matches.append({"date": (d0 + timedelta(days=k)).isoformat(),
+                        "home": "H", "away": "A", "hg": hg, "ag": ag})
+    est = estimate_rho_walk_forward(matches)
+    assert est["n"] == 600
+    assert est["activated"] is True
+    assert est["rho"] < 0
+
+
+def test_select_anti_correlation_flip():
+    from football_engine import select_top_pick
+    rows = [
+        {"market": "OU", "selection": "over", "label": "OVER 2.5", "prob": 0.60, "odds": 2.0, "ev_pct": 20.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
+        {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "prob": 0.58, "odds": 2.0, "ev_pct": 19.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
+        {"market": "DNB", "selection": "away", "label": "DNB away", "prob": 0.50, "odds": 2.2, "ev_pct": 15.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
+    ]
+    # Correlacion empirica OUover-BTTSyes = 0.9: penaliza a ambos; gana DNB limpio.
+    pick = select_top_pick(rows, corr_matrix={"OU:over|BTTS:yes": 0.9})
+    assert pick is not None and pick["market"] == "DNB"
+    # DNB tambien penaliza su correlacion base 0.30 con OU over: 15 - .45*.30*20 = 12.3.
+    assert pick["corr_score"] == pytest.approx(12.3)
 
 
 def test_parse_understat_league():

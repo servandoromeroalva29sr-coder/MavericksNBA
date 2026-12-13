@@ -612,26 +612,48 @@ def audit_summary(conn: sqlite3.Connection, as_of: Optional[str] = None,
     as_of_s = str(as_of)[:10] if as_of else None
     in_window = [r for r in eval_rows if as_of_s is None or str(r.get("eval_date") or "")[:10] <= as_of_s]
     groups = summarize_evaluations(eval_rows, as_of=as_of_s)
+    # Ventana reciente por conteo: ultimos 60 liquidados por (liga, mercado).
+    from collections import defaultdict as _dd
+    _by_group: Dict[Tuple[str, str], List[Dict[str, Any]]] = _dd(list)
+    for r in eval_rows:
+        if as_of_s and str(r.get("eval_date") or "")[:10] > as_of_s:
+            continue
+        _by_group[(str(r.get("competition")), str(r.get("market")))].append(r)
     recent: List[Dict[str, Any]] = []
-    if as_of_s:
-        try:
-            from datetime import date as _date, timedelta as _td
-            _cut = (_date.fromisoformat(as_of_s) - _td(days=int(window_days or 30))).isoformat()
-            recent = [r for r in eval_rows if _cut < str(r.get("eval_date") or "")[:10] <= as_of_s]
-        except Exception:
-            recent = list(eval_rows)
+    for _items in _by_group.values():
+        _decided = [r for r in _items if r.get("result") in ("win", "loss")]
+        recent.extend(_decided[-60:])
+        recent.extend([r for r in _items if r.get("result") == "push"])
     recent_groups = summarize_evaluations(recent, as_of=as_of_s)
     breakers: Dict[str, Any] = {}
     for g in recent_groups:
         b = circuit_breaker(g.get("ece"), g.get("avg_clv_pct"), g.get("n_decided") or g.get("n") or 0)
         g["breaker"] = b
         breakers[f"{g['competition']}|{g['market']}"] = b
+    # Pausa global: Brier del modelo vs Brier implicito de cierre (n>=150 pares).
+    _global: Dict[str, Any] = {"n": 0, "paused": False, "brier_ratio": None}
+    _paired = [r for r in eval_rows
+               if r.get("result") in ("win", "loss") and r.get("prob") is not None
+               and r.get("closing_odds") and (as_of_s is None or str(r.get("eval_date") or "")[:10] <= as_of_s)]
+    _global["n"] = len(_paired)
+    if len(_paired) >= 150:
+        from football_engine import brier_score as _bs
+        _outcomes = [1 if r["result"] == "win" else 0 for r in _paired]
+        _mb = _bs([float(r["prob"]) for r in _paired], _outcomes)
+        _bb = _bs([min(0.999, max(0.001, 1.0 / float(r["closing_odds"]))) for r in _paired], _outcomes)
+        if _mb is not None and _bb:
+            _ratio = round(float(_mb) / float(_bb), 3)
+            _global.update({"brier": _mb, "baseline_brier": _bb, "brier_ratio": _ratio})
+            _gb = circuit_breaker(None, None, len(_paired), brier_ratio=_ratio)
+            _global["paused"] = _gb.get("status") == "paused"
+            if _global["paused"]:
+                breakers["*"] = _gb
     by_competition = summarize_evaluations([dict(r, market="ALL") for r in eval_rows], as_of=as_of_s)
     return {
         "as_of": as_of_s, "window_days": int(window_days or 30),
         "total_settled": len(in_window),
         "groups": groups, "recent_groups": recent_groups,
-        "by_competition": by_competition, "breakers": breakers,
+        "by_competition": by_competition, "breakers": breakers, "global": _global,
         "sufficient_any": any(bool(b.get("sufficient")) for b in breakers.values()),
     }
 
@@ -719,7 +741,24 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _hd = _days_since_last_played(conn, int(m["home_team_id"]), m["match_date"])
     _ad = _days_since_last_played(conn, int(m["away_team_id"]), m["match_date"])
     _lam_h, _lam_a, _cong = apply_congestion(lam["lambda_home"], lam["lambda_away"], _hd, _ad)
-    analysis = analyze_match(_lam_h, _lam_a, odds_map=odds_map,
+    # Rho por liga (MLE walk-forward guardado en sync) y correlaciones empiricas.
+    _rho_val = 0.0
+    _corr_meta = None
+    try:
+        import json as _json2
+        _rr = conn.execute("SELECT value FROM rag_meta WHERE key=?",
+                           (f"fb_rho_{m['competition_code']}",)).fetchone()
+        if _rr:
+            _rm = _json2.loads(_rr[0])
+            if _rm.get("activated"):
+                _rho_val = float(_rm.get("rho") or 0.0)
+        _rc = conn.execute("SELECT value FROM rag_meta WHERE key=?",
+                           (f"fb_corr_{m['competition_code']}",)).fetchone()
+        if _rc:
+            _corr_meta = _json2.loads(_rc[0])
+    except Exception:
+        pass
+    analysis = analyze_match(_lam_h, _lam_a, odds_map=odds_map, rho=_rho_val,
                              home_name=m["home"], away_name=m["away"])
     snap = conn.execute(
         "SELECT id,status,sealed_at FROM prediction_snapshots WHERE match_id=? ORDER BY id DESC LIMIT 1",
@@ -729,7 +768,9 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _comp_code = str(m["competition_code"])
     _comp_breakers = {k.split("|", 1)[1]: v for k, v in (_audit.get("breakers") or {}).items()
                       if k.split("|", 1)[0] == _comp_code}
-    _pick = select_top_pick(analysis["rows"], breakers=_comp_breakers or None)
+    if (_audit.get("breakers") or {}).get("*"):
+        _comp_breakers["*"] = _audit["breakers"]["*"]
+    _pick = select_top_pick(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta)
     _comp_group = next((g for g in _audit.get("by_competition", []) if g.get("competition") == _comp_code), None)
     return {
         "match": {"id": m["id"], "competition": m["competition_code"], "date": m["match_date"],
@@ -746,10 +787,12 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
         "markets": analysis["markets"], "rows": analysis["rows"],
         "best_picks": analysis["best_picks"],
         "pick": _pick,
-        "picks2": select_two_picks(analysis["rows"], breakers=_comp_breakers or None),
+        "picks2": select_two_picks(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta),
+        "rho": _rho_val,
         "audit": {"competition": _comp_code, "settled_total": _audit.get("total_settled"),
                   "sufficient": _audit.get("sufficient_any"),
                   "ece": (_comp_group or {}).get("ece"), "avg_clv_pct": (_comp_group or {}).get("avg_clv_pct"),
+                  "global_paused": bool((_audit.get("global") or {}).get("paused")),
                   "pick_breaker": (_comp_breakers.get(_pick["market"]) if _pick else None)},
         "snapshot": dict(snap) if snap else None,
         "matrix": analysis["matrix"],

@@ -27,7 +27,7 @@ COMPETITIONS: List[Dict[str, str]] = [
 COMPETITION_CODES = [c["code"] for c in COMPETITIONS]
 
 DEFAULT_RHO = -0.08       # Dixon-Coles tipico: infla 0-0/1-1, deflacta 1-0/0-1
-DEFAULT_XI = 0.001        # decaimiento temporal por dia (ponderacion exponencial)
+DEFAULT_XI = 0.004        # decaimiento temporal por dia (rango de trabajo 0.003-0.006)
 DEFAULT_MAX_GOALS = 8     # matriz 0..8 (soporta 12 renominalizando a suma 1)
 LEAGUE_AVG_HOME_GOALS = 1.55
 LEAGUE_AVG_AWAY_GOALS = 1.25
@@ -144,12 +144,17 @@ def market_probabilities(matrix: List[List[float]]) -> Dict[str, Any]:
                 p_away += p
             if i >= 1 and j >= 1:
                 p_btts += p
+    ou: Dict[str, Dict[str, float]] = {}
+    for _line in (1.5, 2.5, 3.5):
+        _ou = over_under_probs(matrix, _line)
+        ou[str(_line)] = {"over": _ou["over"][0], "under": _ou["under"][0], "push": _ou["over"][1]}
     return {
         "1X2": {"home": p_home, "draw": p_draw, "away": p_away},
         "double_chance": {"1X": p_home + p_draw, "12": p_home + p_away, "X2": p_draw + p_away},
         "dnb": {"home": (p_home / (p_home + p_away)) if (p_home + p_away) > 0 else 0.5,
                 "away": (p_away / (p_home + p_away)) if (p_home + p_away) > 0 else 0.5},
         "btts": {"yes": p_btts, "no": 1.0 - p_btts},
+        "ou": ou,
     }
 
 
@@ -617,18 +622,109 @@ def summarize_evaluations(rows: List[Dict[str, Any]], as_of: Optional[str] = Non
     return out
 
 
-CIRCUIT_BREAKER_MIN_N = 10
-CIRCUIT_BREAKER_ECE_TRIGGER = 0.15
-CIRCUIT_BREAKER_ECE_CAUTION = 0.10
-CIRCUIT_BREAKER_CLV_TRIGGER = -2.0
+def estimate_rho_walk_forward(matches: List[Dict[str, Any]], xi: float = DEFAULT_XI) -> Dict[str, Any]:
+    """MLE walk-forward de rho (Dixon-Coles) por liga.
+
+    Entrada cronologica [{date, home, away, hg, ag}]. Lambdas pre-partido por
+    ventana expansiva ponderada (xi); rho se elige por MLE en el primer 70%
+    y SOLO se activa si mejora el log-loss del ultimo 30% frente a rho=0.
+    """
+    from datetime import date as _date
+
+    parsed = []
+    for m in matches or []:
+        try:
+            d = _date.fromisoformat(str(m.get("date") or "")[:10])
+            parsed.append((d, str(m.get("home")), str(m.get("away")), int(m["hg"]), int(m["ag"])))
+        except Exception:
+            continue
+    parsed.sort(key=lambda x: x[0])
+    if len(parsed) < 40:
+        return {"rho": 0.0, "activated": False, "reason": "muestra insuficiente", "n": len(parsed)}
+    # Estado expansivo por equipo: [peso, gf_w, ga_w, n_jugados, ultima_fecha]
+    state: Dict[str, list] = {}
+    tot_hg = tot_ag = 0.0
+    league_n = 0
+    prepped: List[Tuple[float, float, int, int]] = []
+
+    def _lam(team: str, is_home: bool, avg_h: float, avg_a: float) -> float:
+        st = state.get(team)
+        lg_scored = avg_h if is_home else avg_a
+        lg_conc = avg_a if is_home else avg_h
+        if not st or st[0] <= 0:
+            return lg_scored
+        gf_avg = st[1] / st[0]
+        att = (st[3] * (gf_avg / lg_scored) + 6.0 * 1.0) / (st[3] + 6.0)
+        return lg_scored * att
+
+    def _def_factor(team: str, is_home: bool, avg_h: float, avg_a: float) -> float:
+        st = state.get(team)
+        lg_conc = avg_a if is_home else avg_h
+        if not st or st[0] <= 0:
+            return 1.0
+        ga_avg = st[2] / st[0]
+        return (st[3] * (ga_avg / lg_conc) + 6.0 * 1.0) / (st[3] + 6.0)
+
+    for (d, home, away, hg, ag) in parsed:
+        avg_h = (tot_hg / league_n) if league_n >= 10 else LEAGUE_AVG_HOME_GOALS
+        avg_a = (tot_ag / league_n) if league_n >= 10 else LEAGUE_AVG_AWAY_GOALS
+        lam_h = clamp(avg_h * (_lam(home, True, avg_h, avg_a) / avg_h) * _def_factor(away, False, avg_h, avg_a), 0.05, 5.0)
+        lam_a = clamp(avg_a * (_lam(away, False, avg_h, avg_a) / avg_a) * _def_factor(home, True, avg_h, avg_a), 0.05, 5.0)
+        prepped.append((lam_h, lam_a, hg, ag))
+        for team, gf, ga in ((home, hg, ag), (away, ag, hg)):
+            st = state.setdefault(team, [0.0, 0.0, 0.0, 0, None])
+            if st[4] is not None:
+                decay = math.exp(-float(xi) * max(0, (d - st[4]).days))
+                st[0] *= decay
+                st[1] *= decay
+                st[2] *= decay
+            st[0] += 1.0
+            st[1] += float(gf)
+            st[2] += float(ga)
+            st[3] += 1
+            st[4] = d
+        tot_hg += hg
+        tot_ag += ag
+        league_n += 1
+
+    split = int(len(prepped) * 0.7)
+
+    def _ll(segment, rho: float) -> float:
+        total = 0.0
+        for lam_h, lam_a, hg, ag in segment:
+            mat = dixon_coles_matrix(lam_h, lam_a, rho=rho, max_goals=8)
+            p = mat[min(hg, 8)][min(ag, 8)]
+            total += math.log(max(p, 1e-12))
+        return total
+
+    grid = [round(-0.20 + 0.025 * i, 3) for i in range(13)]
+    train, test = prepped[:split], prepped[split:]
+    best_rho = max(grid, key=lambda r: _ll(train, r))
+    gain = _ll(test, best_rho) - _ll(test, 0.0)
+    activated = bool(best_rho != 0.0 and gain > 0)
+    return {"rho": float(best_rho if activated else 0.0), "activated": activated,
+            "best_rho_train": float(best_rho), "ll_gain_test": round(gain, 2), "n": len(parsed)}
+
+
+CIRCUIT_BREAKER_MIN_N = 60
+CIRCUIT_BREAKER_ECE_TRIGGER = 0.06
+CIRCUIT_BREAKER_ECE_CAUTION = 0.04
+CIRCUIT_BREAKER_CLV_TRIGGER = -3.0
+GLOBAL_PAUSE_MIN_N = 150
+GLOBAL_PAUSE_BRIER_RATIO = 1.15
 
 
 def circuit_breaker(ece: Optional[float], avg_clv_pct: Optional[float], n: int,
-                    min_n: int = CIRCUIT_BREAKER_MIN_N) -> Dict[str, Any]:
-    """Estado de cautela por (liga, mercado) con ventana reciente:
-    triggered (stake x0.25) si ECE>0.15 o CLV<=-2% con muestra suficiente;
-    caution (x0.5) si ECE>0.10 o CLV<0; sin muestra suficiente no penaliza."""
+                    min_n: int = CIRCUIT_BREAKER_MIN_N,
+                    brier_ratio: Optional[float] = None) -> Dict[str, Any]:
+    """Cautela por (liga, mercado) en ventana reciente de picks:
+    paused (factor 0) si Brier global >1.15x el de mercado con n>=150;
+    triggered (x0.25) si ECE>0.06 o CLV<=-3% con n>=60;
+    caution (x0.5) si ECE>0.04 o CLV<0; sin muestra no penaliza."""
     n = int(n or 0)
+    if brier_ratio is not None and n >= GLOBAL_PAUSE_MIN_N and float(brier_ratio) > GLOBAL_PAUSE_BRIER_RATIO:
+        return {"status": "paused", "stake_factor": 0.0, "sufficient": True,
+                "reasons": [f"Brier global {float(brier_ratio):.2f}x el de mercado (>1.15) con n={n}: pausa"]}
     if n < int(min_n or 0):
         return {"status": "insufficient", "stake_factor": 1.0, "sufficient": False,
                 "reasons": [f"muestra insuficiente (n={n} < {min_n})"]}
@@ -637,10 +733,10 @@ def circuit_breaker(ece: Optional[float], avg_clv_pct: Optional[float], n: int,
     caution = False
     if ece is not None and float(ece) > CIRCUIT_BREAKER_ECE_TRIGGER:
         triggered = True
-        reasons.append(f"ECE alto ({float(ece):.3f} > 0.15)")
+        reasons.append(f"ECE alto ({float(ece):.3f} > 0.06)")
     if avg_clv_pct is not None and float(avg_clv_pct) <= CIRCUIT_BREAKER_CLV_TRIGGER:
         triggered = True
-        reasons.append(f"CLV negativo persistente ({float(avg_clv_pct):+.2f}%)")
+        reasons.append(f"CLV negativo persistente ({float(avg_clv_pct):+.2f}% <= -3%)")
     if ece is not None and float(ece) > CIRCUIT_BREAKER_ECE_CAUTION and not triggered:
         reasons.append(f"ECE elevado ({float(ece):.3f})")
         caution = True
@@ -654,6 +750,36 @@ def circuit_breaker(ece: Optional[float], avg_clv_pct: Optional[float], n: int,
     return {"status": "ok", "stake_factor": 1.0, "sufficient": True, "reasons": []}
 
 
+# Correlaciones base entre selecciones del mismo partido (fallback si la
+# liga no tiene >=200 finales para estimacion empirica en BD).
+BASE_CORR: Dict[Tuple[str, str], float] = {
+    ("OU:over", "BTTS:yes"): 0.60, ("OU:under", "BTTS:no"): 0.60,
+    ("1X2:home", "OU:over"): 0.40, ("1X2:away", "OU:over"): 0.35,
+    ("1X2:home", "BTTS:yes"): 0.15, ("1X2:away", "BTTS:yes"): 0.15,
+    ("OU:over", "BTTS:no"): -0.55, ("OU:under", "BTTS:yes"): -0.55,
+    ("1X2:home", "OU:under"): -0.35, ("1X2:away", "OU:under"): -0.35,
+    ("1X2:home", "BTTS:no"): -0.15, ("1X2:away", "BTTS:no"): -0.15,
+    ("1X2:draw", "OU:under"): 0.30, ("1X2:draw", "BTTS:no"): 0.35,
+    ("1X2:draw", "OU:over"): -0.30, ("1X2:draw", "BTTS:yes"): -0.35,
+    ("DNB:home", "OU:over"): 0.35, ("DNB:away", "OU:over"): 0.30,
+    ("AH:home", "OU:over"): 0.30, ("AH:away", "OU:over"): 0.25,
+}
+LAMBDA_CORR = 0.45
+
+
+def _corr_pair(a: str, b: str, empirical: Optional[Dict[str, float]] = None) -> float:
+    if empirical:
+        v = empirical.get(f"{a}|{b}")
+        if v is None:
+            v = empirical.get(f"{b}|{a}")
+        if v is not None:
+            try:
+                return float(v)
+            except Exception:
+                pass
+    return float(BASE_CORR.get((a, b), BASE_CORR.get((b, a), 0.0)))
+
+
 GOALS_MARKETS = ("OU", "BTTS")
 RESULT_MARKETS = ("1X2", "DC", "DNB", "AH")
 
@@ -662,46 +788,81 @@ PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2")
 
 
 def select_top_pick(rows: List[Dict[str, Any]],
-                    breakers: Optional[Dict[str, Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
-    """Maximo 1 solo pick por partido: el mejor valido por EV entre los
-    mercados comunes de equipo (OU/BTTS/DNB/AH/1X2), con cuota >= 1.40
-    (-250) y accion de filtro distinta de veto (allow/reduce). Sin
-    candidatos validos tras los filtros devuelve None (sin pick forzado)."""
-    eligible = [
-        r for r in rows
-        if r.get("ev_pct") is not None
-        and float(r.get("ev_pct") or 0.0) > 0.0
-        and r.get("odds") is not None
-        and float(r["odds"]) >= MAX_FAVORITE_DECIMAL
-        and r.get("market") in PICK_MARKETS
-        and r.get("action") != "veto"
-        and (r.get("edge_cons_pp") is None or float(r["edge_cons_pp"]) >= 0.5)
-    ]
-    if not eligible:
-        return None
-    best = max(eligible, key=lambda r: (float(r.get("ev_pct") or -1e18), float(r.get("prob") or 0.0)))
-    out = dict(best)
-    out["pool"] = "goles" if best.get("market") in GOALS_MARKETS else "resultado"
-    # Circuit breaker por mercado (calibracion/CLV reciente): reduce stake, no fuerza descarte.
-    _bf = 1.0
-    _bst = None
-    if breakers:
-        _b = breakers.get(str(best.get("market") or "")) or {}
+                    breakers: Optional[Dict[str, Dict[str, Any]]] = None,
+                    corr_matrix: Optional[Dict[str, float]] = None) -> Optional[Dict[str, Any]]:
+    """Maximo 1 solo pick por partido, anti-correlacion entre mercados.
+
+    Candidatos validos: EV neto (Shin, control Power via edge_cons_pp>=0.5),
+    cuota >= 1.40 (-250), accion != veto y breaker no pausado. Score por
+    candidato: edge_i - 0.45 * sum_j |corr(i,j)| * max(edge_j,0) sobre el
+    resto de candidatos del mismo partido. Sin candidatos -> None."""
+    def _breaker_for(market: str) -> Dict[str, Any]:
+        if not breakers:
+            return {}
+        _g = breakers.get("*") or {}
+        try:
+            if float(_g.get("stake_factor", 1.0)) <= 0.0:
+                return _g  # pausa global manda sobre el breaker de mercado
+        except Exception:
+            pass
+        return breakers.get(str(market or "")) or _g or {}
+
+    eligible = []
+    for r in rows:
+        if r.get("ev_pct") is None or float(r.get("ev_pct") or 0.0) <= 0.0:
+            continue
+        if r.get("odds") is None or float(r["odds"]) < MAX_FAVORITE_DECIMAL:
+            continue
+        if r.get("market") not in PICK_MARKETS or r.get("action") == "veto":
+            continue
+        if r.get("edge_cons_pp") is not None and float(r["edge_cons_pp"]) < 0.5:
+            continue
+        _b = _breaker_for(str(r.get("market") or ""))
         try:
             _bf = float(_b.get("stake_factor", 1.0))
         except Exception:
             _bf = 1.0
-        _bst = _b.get("status")
+        if _bf <= 0.0:
+            continue  # breaker pausado (global o de mercado): sin apuesta
+        eligible.append(r)
+    if not eligible:
+        return None
+
+    def _edge(r) -> float:
+        return float(r.get("ev_pct") or 0.0)
+
+    def _score(i: int) -> float:
+        ri = eligible[i]
+        ki = f"{ri.get('market')}:{ri.get('selection')}"
+        penalty = 0.0
+        for j, rj in enumerate(eligible):
+            if j == i:
+                continue
+            kj = f"{rj.get('market')}:{rj.get('selection')}"
+            penalty += abs(_corr_pair(ki, kj, corr_matrix)) * max(_edge(rj), 0.0)
+        return _edge(ri) - LAMBDA_CORR * penalty
+
+    best_i = max(range(len(eligible)), key=lambda i: (_score(i), _edge(eligible[i]), float(eligible[i].get("prob") or 0.0)))
+    best = eligible[best_i]
+    out = dict(best)
+    out["pool"] = "goles" if best.get("market") in GOALS_MARKETS else "resultado"
+    out["corr_score"] = round(_score(best_i), 2)
+    _b = _breaker_for(str(best.get("market") or ""))
+    try:
+        _bf = float(_b.get("stake_factor", 1.0))
+    except Exception:
+        _bf = 1.0
     out["breaker_factor"] = round(_bf, 3)
-    out["breaker_status"] = _bst
+    out["breaker_status"] = _b.get("status")
     out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * 100.0, 2)
     return out
 
 
 def select_two_picks(rows: List[Dict[str, Any]],
-                     breakers: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+                     breakers: Optional[Dict[str, Dict[str, Any]]] = None,
+                     corr_matrix: Optional[Dict[str, float]] = None) -> List[Dict[str, Any]]:
     """Compatibilidad: antes devolvia hasta 2 picks; ahora maximo 1."""
-    pick = select_top_pick(rows, breakers=breakers)
+    pick = select_top_pick(rows, breakers=breakers, corr_matrix=corr_matrix)
     return [pick] if pick else []
 
 
@@ -754,26 +915,26 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
 
     o1x2 = odds_map.get("1X2") or {}
     for sel in ("home", "draw", "away"):
-        _lbl = "Empate (1X2)" if sel == "draw" else f"1X2 · {_team(sel)}"
+        _lbl = "Empate (1X2)" if sel == "draw" else f"{_team(sel)} (1X2)"
         add("1X2", sel, _lbl, None, probs["1X2"][sel], 0.0, o1x2.get(sel))
     for sel, lbl in (("1X", "1X"), ("12", "12"), ("X2", "X2")):
         if home_name and away_name:
-            _dc = {"1X": f"Doble Oportunidad 1X ({home_name}/Empate)",
-                   "12": f"Doble Oportunidad 12 ({home_name}/{away_name})",
-                   "X2": f"Doble Oportunidad X2 (Empate/{away_name})"}[sel]
+            _dc = {"1X": f"{home_name} o Empate (1X)",
+                   "12": f"{home_name} o {away_name} (12)",
+                   "X2": f"{away_name} o Empate (X2)"}[sel]
         else:
             _dc = f"Doble {lbl}"
         add("DC", sel, _dc, None, probs["double_chance"][sel], 0.0,
             (odds_map.get("DC") or {}).get(sel))
     for sel in ("home", "away"):
-        add("DNB", sel, f"DNB · {_team(sel)}", 0.0, probs["dnb"][sel], probs["1X2"]["draw"],
+        add("DNB", sel, f"{_team(sel)} (Sin Empate · DNB)", 0.0, probs["dnb"][sel], probs["1X2"]["draw"],
             (odds_map.get("DNB") or {}).get(sel))
     ah = odds_map.get("AH") or {}
     if ah.get("line_home") is not None:
         ah_probs = asian_handicap_probs(matrix, float(ah["line_home"]))
         for sel in ("home", "away"):
             w, pu, lo = ah_probs[sel]
-            add("AH", sel, f"AH · {_team(sel)} {float(ah['line_home']) if sel=='home' else -float(ah['line_home']):+.2f}",
+            add("AH", sel, f"{_team(sel)} ({float(ah['line_home']) if sel=='home' else -float(ah['line_home']):+.2f} AH)",
                 float(ah["line_home"]) if sel == "home" else -float(ah["line_home"]),
                 w, pu, ah.get(sel))
     ou = odds_map.get("OU") or {}
@@ -785,7 +946,7 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
             add("OU", sel, _ou_lbl, float(ou["line"]), w, pu, ou.get(sel))
     ob = odds_map.get("BTTS") or {}
     for sel in ("yes", "no"):
-        add("BTTS", sel, "Ambos marcan: Sí" if sel == "yes" else "Ambos marcan: No",
+        add("BTTS", sel, "Ambos Marcan · Sí" if sel == "yes" else "Ambos Marcan · No",
             None, probs["btts"][sel], 0.0, ob.get(sel))
 
     # Fair probabilities Shin (principal) + Power (control) por mercado y
