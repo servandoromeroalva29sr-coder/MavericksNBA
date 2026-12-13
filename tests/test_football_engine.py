@@ -94,12 +94,21 @@ def test_analyze_match_quarter_ah_and_ou():
         "AH": {"line_home": -0.25, "home": 1.95, "away": 1.95},
         "OU": {"line": 2.75, "over": 1.95, "under": 1.95},
         "BTTS": {"yes": 1.8, "no": 2.0},
-    })
+    }, home_name="Lazio", away_name="AS Roma")
     markets = {r["market"] for r in a["rows"]}
     assert {"1X2", "AH", "OU", "BTTS"} <= markets
     ah_home = [r for r in a["rows"] if r["market"] == "AH" and r["selection"] == "home"][0]
     # Linea de cuarto: push = mitad del empate (DNB) -> mayor que 0.
     assert ah_home["push"] > 0
+    # Etiquetas legibles con nombres de equipo (canonico home/away intacto).
+    by_key = {(r["market"], r["selection"]): r for r in a["rows"]}
+    assert by_key[("1X2", "home")]["label"] == "1X2 · Lazio"
+    assert by_key[("1X2", "away")]["label"] == "1X2 · AS Roma"
+    assert by_key[("1X2", "draw")]["label"] == "Empate (1X2)"
+    assert by_key[("AH", "home")]["label"] == "AH · Lazio -0.25"
+    assert by_key[("OU", "over")]["label"] == "Más de 2.75 goles"
+    assert by_key[("BTTS", "yes")]["label"] == "Ambos marcan: Sí"
+    assert ah_home["selection"] == "home"
     # La matriz devuelta va redondeada a 6 decimales.
     assert abs(sum(sum(r) for r in a["matrix"]) - 1.0) < 0.001
 

@@ -711,7 +711,8 @@ def select_two_picks(rows: List[Dict[str, Any]],
 def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dict[str, Any]] = None,
                   rho: float = DEFAULT_RHO, max_goals: int = DEFAULT_MAX_GOALS,
                   sigma_p: float = 0.03, frozen: bool = True,
-                  adverse_moves: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+                  adverse_moves: Optional[Dict[str, float]] = None,
+                  home_name: Optional[str] = None, away_name: Optional[str] = None) -> Dict[str, Any]:
     """Matriz + probabilidades de todos los mercados de equipo + EV por seleccion.
 
     odds_map (opcional): {"1X2": {"home":..,"draw":..,"away":..},
@@ -742,21 +743,37 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
             "filter_reasons": filt["reasons"],
         })
 
+    def _team(sel: str) -> str:
+        # Etiqueta legible con el nombre del equipo (el valor canonico
+        # home/away/draw se conserva intacto en "selection").
+        if sel == "home":
+            return home_name or "Local"
+        if sel == "away":
+            return away_name or "Visitante"
+        return sel
+
     o1x2 = odds_map.get("1X2") or {}
     for sel in ("home", "draw", "away"):
-        add("1X2", sel, f"1X2 {sel}", None, probs["1X2"][sel], 0.0, o1x2.get(sel))
+        _lbl = "Empate (1X2)" if sel == "draw" else f"1X2 · {_team(sel)}"
+        add("1X2", sel, _lbl, None, probs["1X2"][sel], 0.0, o1x2.get(sel))
     for sel, lbl in (("1X", "1X"), ("12", "12"), ("X2", "X2")):
-        add("DC", sel, f"Doble {lbl}", None, probs["double_chance"][sel], 0.0,
+        if home_name and away_name:
+            _dc = {"1X": f"Doble Oportunidad 1X ({home_name}/Empate)",
+                   "12": f"Doble Oportunidad 12 ({home_name}/{away_name})",
+                   "X2": f"Doble Oportunidad X2 (Empate/{away_name})"}[sel]
+        else:
+            _dc = f"Doble {lbl}"
+        add("DC", sel, _dc, None, probs["double_chance"][sel], 0.0,
             (odds_map.get("DC") or {}).get(sel))
     for sel in ("home", "away"):
-        add("DNB", sel, f"DNB {sel}", 0.0, probs["dnb"][sel], probs["1X2"]["draw"],
+        add("DNB", sel, f"DNB · {_team(sel)}", 0.0, probs["dnb"][sel], probs["1X2"]["draw"],
             (odds_map.get("DNB") or {}).get(sel))
     ah = odds_map.get("AH") or {}
     if ah.get("line_home") is not None:
         ah_probs = asian_handicap_probs(matrix, float(ah["line_home"]))
         for sel in ("home", "away"):
             w, pu, lo = ah_probs[sel]
-            add("AH", sel, f"AH {sel} {float(ah['line_home']) if sel=='home' else -float(ah['line_home']):+.2f}",
+            add("AH", sel, f"AH · {_team(sel)} {float(ah['line_home']) if sel=='home' else -float(ah['line_home']):+.2f}",
                 float(ah["line_home"]) if sel == "home" else -float(ah["line_home"]),
                 w, pu, ah.get(sel))
     ou = odds_map.get("OU") or {}
@@ -764,10 +781,12 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
         ou_probs = over_under_probs(matrix, float(ou["line"]))
         for sel in ("over", "under"):
             w, pu, lo = ou_probs[sel]
-            add("OU", sel, f"{sel.upper()} {float(ou['line']):g}", float(ou["line"]), w, pu, ou.get(sel))
+            _ou_lbl = f"Más de {float(ou['line']):g} goles" if sel == "over" else f"Menos de {float(ou['line']):g} goles"
+            add("OU", sel, _ou_lbl, float(ou["line"]), w, pu, ou.get(sel))
     ob = odds_map.get("BTTS") or {}
     for sel in ("yes", "no"):
-        add("BTTS", sel, f"BTTS {sel}", None, probs["btts"][sel], 0.0, ob.get(sel))
+        add("BTTS", sel, "Ambos marcan: Sí" if sel == "yes" else "Ambos marcan: No",
+            None, probs["btts"][sel], 0.0, ob.get(sel))
 
     # Fair probabilities Shin (principal) + Power (control) por mercado y
     # edge conservador: descarta EV fragiles que solo existen bajo un devig.

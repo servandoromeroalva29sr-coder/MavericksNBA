@@ -499,7 +499,8 @@ def _build_demo_snapshot(conn, match_id, comp, home_name, away_name, odds_map, n
     home_m = _metrics_for(conn, home_name)
     away_m = _metrics_for(conn, away_name)
     lam = estimate_lambdas(home_m, away_m, metric="xg")
-    analysis = analyze_match(lam["lambda_home"], lam["lambda_away"], odds_map=odds_map)
+    analysis = analyze_match(lam["lambda_home"], lam["lambda_away"], odds_map=odds_map,
+                             home_name=home_name, away_name=away_name)
     cur = conn.execute(
         "INSERT INTO model_runs(match_id,params_json,rho,xi,max_goals,created_at) VALUES (?,?,?,?,?,?)",
         (match_id, json.dumps({"metric": "xg", "provider": DEMO_PROVIDER, "demo": True}), -0.08, 0.001, 8, now))
@@ -718,7 +719,8 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _hd = _days_since_last_played(conn, int(m["home_team_id"]), m["match_date"])
     _ad = _days_since_last_played(conn, int(m["away_team_id"]), m["match_date"])
     _lam_h, _lam_a, _cong = apply_congestion(lam["lambda_home"], lam["lambda_away"], _hd, _ad)
-    analysis = analyze_match(_lam_h, _lam_a, odds_map=odds_map)
+    analysis = analyze_match(_lam_h, _lam_a, odds_map=odds_map,
+                             home_name=m["home"], away_name=m["away"])
     snap = conn.execute(
         "SELECT id,status,sealed_at FROM prediction_snapshots WHERE match_id=? ORDER BY id DESC LIMIT 1",
         (match_id,)).fetchone()
