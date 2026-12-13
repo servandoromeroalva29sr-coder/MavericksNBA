@@ -622,6 +622,68 @@ def test_btts_pick_only_with_real_odds():
     assert b["markets"]["btts"]["yes"] > 0.5
 
 
+def test_script_classifier_profiles():
+    from football_engine import classify_script
+    assert classify_script(2.0, 1.7)["profile"] == "open_exchange"
+    assert classify_script(1.1, 0.95)["profile"] == "tight_tactical"
+    assert classify_script(2.4, 0.8)["profile"] == "asymmetric_edge"
+    # Asimetria por Elo aunque las lambdas esten parejas.
+    assert classify_script(1.5, 1.4, elo_diff=200)["profile"] == "asymmetric_edge"
+    # Asimetria por volumen SoT.
+    assert classify_script(1.5, 1.4, sot_diff=2.2)["profile"] == "asymmetric_edge"
+    s = classify_script(2.0, 1.7)
+    assert s["label"] == "Guion abierto de ida y vuelta"
+    assert abs(s["total_lambda"] - 3.7) < 1e-9
+
+
+def test_script_coherence_selection_and_reason():
+    from football_engine import pick_reasons, select_top_pick
+    rows = [
+        {"market": "OU", "selection": "over", "label": "OVER 2.5", "prob": 0.55, "odds": 1.75,
+         "ev_pct": 11.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
+        {"market": "1X2", "selection": "home", "label": "1X2 home", "prob": 0.60, "odds": 1.80,
+         "ev_pct": 9.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0},
+    ]
+    # Sin guion gana el OU por EV; con guion cerrado el bono de coherencia voltea al 1X2.
+    assert select_top_pick(rows)["market"] == "OU"
+    pick_tight = select_top_pick(rows, ctx={"script_profile": "tight_tactical", "lam_diff": 1.0})
+    assert pick_tight is not None and pick_tight["market"] == "1X2"
+    assert pick_tight["coherence_adj"] == 0.0
+    pick_open = select_top_pick(rows, ctx={"script_profile": "open_exchange", "lam_diff": 1.0})
+    assert pick_open is not None and pick_open["market"] == "OU"
+    assert pick_open["coherence_adj"] == 2.0
+    reasons = pick_reasons(rows[0], {"script_profile": "open_exchange", "lam_total": 3.2, "btts_yes": 0.68})
+    assert reasons and "Guion de partido abierto" in reasons[0]
+
+
+def test_validate_script_walk_forward_structure():
+    import random
+    from football_engine import dixon_coles_matrix, validate_script_walk_forward, walk_forward_lambdas
+    rng = random.Random(3)
+    mat = dixon_coles_matrix(1.8, 1.2, rho=0.0)
+    flat = [mat[i][j] for i in range(9) for j in range(9)]
+    matches = []
+    from datetime import date, timedelta
+    d0 = date(2026, 8, 15)
+    for k in range(300):
+        r = rng.random()
+        acc = 0.0
+        hg = ag = 0
+        for idx, p in enumerate(flat):
+            acc += p
+            if r <= acc:
+                hg, ag = idx // 9, idx % 9
+                break
+        matches.append({"date": (d0 + timedelta(days=k)).isoformat(), "home": "H", "away": "A",
+                        "hg": hg, "ag": ag, "sot_h": hg * 3, "sot_a": ag * 3})
+    prepped = walk_forward_lambdas(matches)
+    est = validate_script_walk_forward(matches, prepped)
+    assert set(est["activated"].keys()) == {"open_exchange", "tight_tactical", "asymmetric_edge"}
+    assert est["n"] == 300
+    for v in est["activated"].values():
+        assert isinstance(v, bool)
+
+
 def test_fatigue_load_and_adjustment():
     from football_engine import apply_fatigue_load, fatigue_load
     ref = "2026-12-13"

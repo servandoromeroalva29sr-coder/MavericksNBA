@@ -1025,9 +1025,13 @@ def select_top_pick(rows: List[Dict[str, Any]],
             penalty += abs(_corr_pair(ki, kj, corr_matrix)) * max(_edge(rj), 0.0)
         return _edge(ri) - LAMBDA_CORR * penalty
 
+    _profile = (ctx or {}).get("script_profile")
+    _lam_diff_ctx = (ctx or {}).get("lam_diff")
+
     def _score(i: int) -> float:
-        # Solidez: ponderar el score anti-correlacion por la probabilidad.
-        return _corr_score(i) * float(eligible[i].get("prob") or 0.0)
+        # Solidez: (score anti-correlacion + coherencia de guion) x probabilidad.
+        adj = script_coherence_adj(eligible[i], _profile, _lam_diff_ctx)
+        return (_corr_score(i) + adj) * float(eligible[i].get("prob") or 0.0)
 
     best_i = max(range(len(eligible)), key=lambda i: (_score(i), _edge(eligible[i]), float(eligible[i].get("prob") or 0.0)))
     best = eligible[best_i]
@@ -1035,6 +1039,8 @@ def select_top_pick(rows: List[Dict[str, Any]],
     out["pool"] = "goles" if best.get("market") in GOALS_MARKETS else "resultado"
     out["corr_score"] = round(_corr_score(best_i), 2)
     out["score"] = round(_score(best_i), 2)
+    out["script_profile"] = _profile
+    out["coherence_adj"] = round(script_coherence_adj(best, _profile, _lam_diff_ctx), 2)
     out["max_odds"] = float(max_odds)
     _b = _breaker_for(str(best.get("market") or ""))
     try:
@@ -1716,6 +1722,13 @@ def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> L
     """2-3 razones legibles por pick segun datos del contexto (sin inventar)."""
     ctx = ctx or {}
     reasons: List[str] = []
+    _profile_r = ctx.get("script_profile") if isinstance(ctx, dict) else None
+    if _profile_r and script_coherence_adj(row, _profile_r, ctx.get("lam_diff")) > 0:
+        _phrase = {"open_exchange": "Guion de partido abierto con volumen ofensivo",
+                   "tight_tactical": "Perfil de duelo cerrado y marcador ajustado",
+                   "asymmetric_edge": "Asimetría favorable en volumen y control"}.get(_profile_r, "")
+        if _phrase:
+            reasons.append(_phrase)
     # Coherencia entre mercados segun el perfil (lambda) del partido.
     _lam_total = ctx.get("lam_total")
     _lam_diff = ctx.get("lam_diff")
@@ -1772,6 +1785,120 @@ def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> L
     if len(reasons) < 2:
         reasons.append("Perfil alineado con la matriz de goles" if market in GOALS_MARKETS else "Ventaja de mercado en el lado elegido")
     return reasons[:3]
+
+
+SCRIPT_LABELS = {
+    "open_exchange": "Guion abierto de ida y vuelta",
+    "tight_tactical": "Perfil de duelo cerrado",
+    "asymmetric_edge": "Asimetría de fuerza/volumen",
+}
+
+
+def classify_script(lam_h: float, lam_a: float, elo_diff: float = 0.0,
+                    sot_diff: Optional[float] = None) -> Dict[str, Any]:
+    """Perfil tactico del partido desde lambdas, Elo y volumen SoT.
+
+    asymmetric_edge: asimetria clara (|λdiff|/λtotal >= .45, |Δλ|>=1.25,
+    |ΔElo|>=175 o |ΔSoT|>=1.8). open_exchange: total alto y equilibrado.
+    tight_tactical: total bajo y equilibrado. Determinista y acotado.
+    """
+    lh, la = float(lam_h), float(lam_a)
+    total = lh + la
+    diff = lh - la
+    rel = abs(diff) / total if total > 0 else 0.0
+    sot_asym = sot_diff is not None and abs(float(sot_diff)) >= 1.8
+    if rel >= 0.45 or abs(diff) >= 1.25 or abs(float(elo_diff or 0.0)) >= 175.0 or sot_asym:
+        profile = "asymmetric_edge"
+    elif total >= 2.85 or (total >= 2.6 and min(lh, la) >= 1.15):
+        profile = "open_exchange"
+    else:
+        profile = "tight_tactical"
+    return {"profile": profile, "label": SCRIPT_LABELS[profile],
+            "total_lambda": round(total, 3), "lambda_diff": round(diff, 3),
+            "asymmetry": round(rel, 3)}
+
+
+def apply_script_adjustment(lam_h: float, lam_a: float, profile: str) -> Tuple[float, float]:
+    """Ajuste acotado segun guion (solo si walk-forward lo activa por perfil):
+    open -> asimetria -10%; tight -> total x0.94; asymmetric -> asimetria +5%."""
+    lh, la = float(lam_h), float(lam_a)
+    if profile == "open_exchange":
+        m = (lh + la) / 2.0
+        d = (lh - la) / 2.0 * 0.90
+        lh, la = m + d, m - d
+    elif profile == "tight_tactical":
+        lh, la = lh * 0.94, la * 0.94
+    elif profile == "asymmetric_edge":
+        m = (lh + la) / 2.0
+        d = (lh - la) / 2.0 * 1.05
+        lh, la = m + d, m - d
+    return clamp(lh, 0.05, 5.0), clamp(la, 0.05, 5.0)
+
+
+def validate_script_walk_forward(matches: List[Dict[str, Any]], prepped: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Por perfil: RPS 1X2 del ajuste vs sin ajuste en el ultimo 30%.
+
+    matches/prepped alineados cronologicamente (walk_forward_lambdas). Un
+    perfil se activa solo si mejora el RPS fuera de muestra (n_test>=30).
+    """
+    if len(matches) < 60 or len(prepped) != len(matches):
+        return {"activated": {}, "reason": "muestra insuficiente", "n": len(matches)}
+    split = int(len(matches) * 0.7)
+    test = list(zip(matches[split:], prepped[split:]))
+    by_profile: Dict[str, Dict[str, Any]] = {}
+    for profile in ("open_exchange", "tight_tactical", "asymmetric_edge"):
+        seg = [(m, p) for m, p in test
+               if classify_script(p["lam_h"], p["lam_a"],
+                                  elo_diff=(p.get("elo_h") or 1500.0) - (p.get("elo_a") or 1500.0),
+                                  sot_diff=((p.get("sot_rate_h") or 0.0) - (p.get("sot_rate_a") or 0.0))
+                                  if (p.get("sot_rate_h") is not None and p.get("sot_rate_a") is not None) else None)["profile"] == profile]
+        if len(seg) < 30:
+            by_profile[profile] = {"activated": False, "reason": "muestra insuficiente", "n_test": len(seg)}
+            continue
+        def _rps(adjusted: bool) -> float:
+            tot = 0.0
+            for _m, p in seg:
+                lh, la = (apply_script_adjustment(p["lam_h"], p["lam_a"], profile) if adjusted
+                          else (p["lam_h"], p["lam_a"]))
+                pr = market_probabilities(dixon_coles_matrix(lh, la, rho=0.0, max_goals=8))["1X2"]
+                outc = "home" if p["hg"] > p["ag"] else "draw" if p["hg"] == p["ag"] else "away"
+                tot += _rps_1x2(pr, outc)
+            return tot / len(seg)
+
+        rps_base = _rps(False)
+        rps_adj = _rps(True)
+        by_profile[profile] = {"activated": bool(rps_adj < rps_base), "rps_base": round(rps_base, 4),
+                                "rps_adj": round(rps_adj, 4), "rps_gain": round(rps_base - rps_adj, 4),
+                                "n_test": len(seg)}
+    return {"activated": {k: bool(v.get("activated")) for k, v in by_profile.items()},
+            "profiles": by_profile, "n": len(matches)}
+
+
+def script_coherence_adj(row: Dict[str, Any], profile: Optional[str],
+                         lam_diff: Optional[float] = None) -> float:
+    """Bonus/penalizacion de coherencia guion-pick (puntos de score)."""
+    if not profile:
+        return 0.0
+    m = str(row.get("market") or "")
+    s = str(row.get("selection") or "")
+    if profile == "open_exchange":
+        if (m == "OU" and s == "over") or (m == "BTTS" and s == "yes"):
+            return 2.0
+        if (m == "OU" and s == "under") or (m == "BTTS" and s == "no"):
+            return -2.0
+    elif profile == "tight_tactical":
+        if (m == "OU" and s == "under") or (m == "BTTS" and s == "no"):
+            return 2.0
+        if (m == "OU" and s == "over") or (m == "BTTS" and s == "yes"):
+            return -2.0
+    elif profile == "asymmetric_edge":
+        if m in ("1X2", "DNB", "AH") and lam_diff is not None:
+            fav = "home" if float(lam_diff) >= 0 else "away"
+            if s == fav:
+                return 1.5
+            if s in ("home", "away"):
+                return -1.5
+    return 0.0
 
 
 # Analisis completo de un partido

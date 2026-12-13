@@ -25,8 +25,10 @@ from football_engine import (
     apply_congestion,
     apply_fatigue_load,
     fatigue_load,
+    apply_script_adjustment,
     circuit_breaker,
     clamp,
+    classify_script,
     clv_pct,
     estimate_lambdas,
     fuse_lambdas,
@@ -1041,6 +1043,24 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _sot_a, _sot_an = _sot_rate(conn, int(m["away_team_id"]), m["match_date"])
     if _alpha_val < 1.0 and _sot_h is not None and _sot_a is not None and _sot_hn >= 5 and _sot_an >= 5:
         _lam_h, _lam_a = fuse_lambdas(_lam_h, _lam_a, _kappa_h * _sot_h, _kappa_a * _sot_a, _alpha_val)
+    # Lectura de guion tactico (clasifica con lambdas ya ajustadas; el ajuste
+    # por perfil solo se aplica si la puerta walk-forward lo activo).
+    _script = classify_script(
+        _lam_h, _lam_a,
+        elo_diff=((home_m.get("elo") or 1500.0) - (away_m.get("elo") or 1500.0)),
+        sot_diff=((_sot_h - _sot_a) if (_sot_h is not None and _sot_a is not None) else None),
+    )
+    _script_gate: Dict[str, Any] = {}
+    try:
+        import json as _json3
+        _rs = conn.execute("SELECT value FROM rag_meta WHERE key='fb_script_global'").fetchone()
+        if _rs and _rs[0]:
+            _script_gate = _json3.loads(_rs[0]) or {}
+    except Exception:
+        pass
+    _script["applied"] = bool((_script_gate.get("activated") or {}).get(_script["profile"]))
+    if _script["applied"]:
+        _lam_h, _lam_a = apply_script_adjustment(_lam_h, _lam_a, _script["profile"])
     _elo_h = home_m.get("elo")
     _elo_a = away_m.get("elo")
     _calib_feat = {
@@ -1074,6 +1094,7 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _ctx = {"sot_diff": ((_sot_h - _sot_a) if (_sot_h is not None and _sot_a is not None) else None),
             "congestion": _cong,
             "fatigue": _fat_info,
+            "script_profile": _script["profile"],
             "lam_total": analysis["lambda_home"] + analysis["lambda_away"],
             "lam_diff": analysis["lambda_home"] - analysis["lambda_away"],
             "btts_yes": (analysis.get("markets") or {}).get("btts", {}).get("yes"),
@@ -1104,6 +1125,7 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
         "rho": _rho_val,
         "alpha": _alpha_val,
         "motivation": _mot,
+        "script": _script,
         "engine": {"name": ENGINE_NAME, "version": ENGINE_VERSION},
         "audit": {"competition": _comp_code, "settled_total": _audit.get("total_settled"),
                   "sufficient": _audit.get("sufficient_any"),
