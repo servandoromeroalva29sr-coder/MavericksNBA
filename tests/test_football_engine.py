@@ -622,6 +622,49 @@ def test_btts_pick_only_with_real_odds():
     assert b["markets"]["btts"]["yes"] > 0.5
 
 
+def test_frozen_pick_not_mutated_by_engine_change(tmp_path):
+    from football_db import build_demo_scenario, connect as football_connect, match_analysis
+    conn = football_connect(path=tmp_path / "fb_frozen.db", readonly=False)
+    try:
+        built = build_demo_scenario(conn)
+        mid = built["matches"][0]
+        stored = conn.execute(
+            "SELECT market, selection, odds FROM picks WHERE snapshot_id IN "
+            "(SELECT id FROM prediction_snapshots WHERE match_id=?) ORDER BY id LIMIT 1", (mid,)).fetchone()
+        assert stored is not None
+        a1 = match_analysis(conn, mid)
+        assert a1["pick"] is not None and a1["pick"]["market"] == stored[0]
+        assert a1["pick"]["selection"] == stored[1] and a1["pick"]["odds"] == stored[2]
+        assert a1["pick_frozen"] is True
+        # Simular un cambio de motor/datos: mutar metricas no debe mutar el congelado.
+        conn.execute("UPDATE team_season_metrics SET xg_for_avg=9.9, xg_against_avg=0.1 WHERE provider='demo_opta'")
+        conn.commit()
+        a2 = match_analysis(conn, mid)
+        assert a2["pick"]["market"] == stored[0] and a2["pick"]["selection"] == stored[1]
+        assert a2["pick"]["odds"] == stored[2]
+    finally:
+        conn.close()
+
+
+def test_register_rejects_final_without_snapshot(tmp_path):
+    from football_db import build_demo_scenario, connect as football_connect, match_analysis, register_match_pick
+    conn = football_connect(path=tmp_path / "fb_final.db", readonly=False)
+    try:
+        built = build_demo_scenario(conn)
+        mid = built["matches"][0]
+        conn.execute("DELETE FROM picks WHERE snapshot_id IN (SELECT id FROM prediction_snapshots WHERE match_id=?)", (mid,))
+        conn.execute("DELETE FROM prediction_snapshots WHERE match_id=?", (mid,))
+        conn.execute("UPDATE matches SET status='final', home_goals=2, away_goals=0 WHERE id=?", (mid,))
+        conn.commit()
+        res = register_match_pick(conn, mid)
+        assert res["registered"] is False and "finalizado" in res["reason"]
+        a = match_analysis(conn, mid)
+        assert a["pick"] is None and a["pick_frozen"] is False
+        assert "reanalysis" in a
+    finally:
+        conn.close()
+
+
 def test_script_classifier_profiles():
     from football_engine import classify_script
     assert classify_script(2.0, 1.7)["profile"] == "open_exchange"

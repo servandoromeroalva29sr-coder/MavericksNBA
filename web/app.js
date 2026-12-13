@@ -2635,11 +2635,12 @@
   }
 
   function footballDetailHtml(a) {
-    const picks = a.pick ? [a.pick] : (a.picks2 || []).slice(0, 1);
+    const picks = a.pick ? [a.pick] : (a.reanalysis ? [a.reanalysis] : (a.picks2 || []).slice(0, 1));
     const cards = picks.length ? picks.map((p) => {
       const ev = p.ev_pct == null ? "—" : `${p.ev_pct > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%`;
       const cls = p.ev_pct != null && p.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";
-      const pool = p.pool === "goles" ? "GOLES" : "RESULTADO";
+      const poolBase = p.pool === "goles" ? "GOLES" : "RESULTADO";
+      const pool = (!a.pick && a.reanalysis) ? `Reevaluación · ${poolBase}` : `${poolBase}${a.pick_frozen ? " · Congelado" : ""}`;
       const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
       const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
       return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${p.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;

@@ -655,6 +655,10 @@ def register_match_pick(conn: sqlite3.Connection, match_id: int) -> Dict[str, An
         (int(match_id),)).fetchone()
     if existing:
         return {"registered": False, "reason": "ya_hay_snapshot_frozen", "snapshot_id": int(existing[0])}
+    _mrow = conn.execute("SELECT status FROM matches WHERE id=?", (int(match_id),)).fetchone()
+    if _mrow and str(_mrow[0] or "").lower().startswith("final"):
+        # Nunca crear un pick "oficial" retroactivo para un partido ya jugado.
+        return {"registered": False, "reason": "partido_finalizado_sin_snapshot_previo"}
     a = match_analysis(conn, int(match_id))
     pick = a.get("pick")
     if not pick:
@@ -1072,7 +1076,8 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                              home_name=m["home"], away_name=m["away"],
                              pool_w=_pool_w, calibrator=_calib, calib_features=_calib_feat)
     snap = conn.execute(
-        "SELECT id,status,sealed_at FROM prediction_snapshots WHERE match_id=? ORDER BY id DESC LIMIT 1",
+        "SELECT id,status,sealed_at FROM prediction_snapshots WHERE match_id=? "
+        "ORDER BY (status='frozen') DESC, id DESC LIMIT 1",
         (match_id,)).fetchone()
     mdict = dict(m)
     _audit = audit_summary(conn)
@@ -1101,6 +1106,51 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
             "motivation": {"home_factor": _mot.get("home_factor"), "away_factor": _mot.get("away_factor")}}
     _pick = select_top_pick(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta,
                             steam_map=_steam_map or None, ctx=_ctx)
+    # Blindaje anti-recalcula: si existe pick FROZEN registrado, ese es el
+    # pick oficial del partido (inmutable); el recalculado va solo como
+    # reevaluacion exploratoria. En finales sin snapshot previo no se
+    # presenta el recalculo como pick oficial.
+    _frozen_pick = None
+    try:
+        _frow = conn.execute(
+            "SELECT p.market AS market, p.selection AS selection, p.line AS line, p.prob AS prob, "
+            "p.odds AS odds, p.ev_pct AS ev_pct, p.kelly AS kelly, p.stake_units AS stake_units, "
+            "s.id AS snap_id, s.markets_json AS markets_json "
+            "FROM picks p JOIN prediction_snapshots s ON s.id=p.snapshot_id "
+            "WHERE s.match_id=? AND s.status='frozen' ORDER BY s.id DESC LIMIT 1",
+            (int(match_id),)).fetchone()
+        if _frow:
+            _fd = dict(_frow)
+            _flabel = None
+            try:
+                _mj = json.loads(_fd.get("markets_json") or "{}")
+                for _r in _mj.get("rows") or []:
+                    if _r.get("market") == _fd["market"] and _r.get("selection") == _fd["selection"]:
+                        _flabel = _r.get("label")
+                        break
+            except Exception:
+                pass
+            _frozen_pick = {
+                "market": _fd["market"], "selection": _fd["selection"], "line": _fd["line"],
+                "prob": _fd["prob"], "odds": _fd["odds"], "ev_pct": _fd["ev_pct"],
+                "kelly": _fd["kelly"], "stake_units": _fd["stake_units"],
+                "label": _flabel or f"{_fd['market']} {_fd['selection']}",
+                "pool": "goles" if _fd["market"] in ("OU", "BTTS") else "resultado",
+                "frozen": True, "snapshot_id": int(_fd["snap_id"]),
+            }
+    except Exception:
+        _frozen_pick = None
+    _is_final = str(m["status"] or "").lower().startswith("final")
+    if _frozen_pick:
+        _display_pick = _frozen_pick
+        _reanalysis = _pick if (_pick and (_pick.get("market"), _pick.get("selection"))
+                                 != (_frozen_pick["market"], _frozen_pick["selection"])) else None
+    elif _is_final:
+        _display_pick = None
+        _reanalysis = _pick
+    else:
+        _display_pick = _pick
+        _reanalysis = None
     _comp_group = next((g for g in _audit.get("by_competition", []) if g.get("competition") == _comp_code), None)
     return {
         "match": {"id": m["id"], "competition": m["competition_code"], "date": m["match_date"],
@@ -1119,9 +1169,10 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                            "home_elo": home_m.get("elo"), "away_elo": away_m.get("elo")},
         "markets": analysis["markets"], "rows": analysis["rows"],
         "best_picks": analysis["best_picks"],
-        "pick": _pick,
-        "picks2": select_two_picks(analysis["rows"], breakers=_comp_breakers or None, corr_matrix=_corr_meta,
-                                  steam_map=_steam_map or None, ctx=_ctx),
+        "pick": _display_pick,
+        "picks2": [_display_pick] if _display_pick else [],
+        "pick_frozen": bool(_frozen_pick),
+        "reanalysis": _reanalysis,
         "rho": _rho_val,
         "alpha": _alpha_val,
         "motivation": _mot,
@@ -1131,7 +1182,7 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                   "sufficient": _audit.get("sufficient_any"),
                   "ece": (_comp_group or {}).get("ece"), "avg_clv_pct": (_comp_group or {}).get("avg_clv_pct"),
                   "global_paused": bool((_audit.get("global") or {}).get("paused")),
-                  "pick_breaker": (_comp_breakers.get(_pick["market"]) if _pick else None)},
+                  "pick_breaker": (_comp_breakers.get(_display_pick["market"]) if _display_pick else None)},
         "snapshot": dict(snap) if snap else None,
         "matrix": analysis["matrix"],
     }
