@@ -2825,6 +2825,9 @@ img { max-width: 100%; display: block; }
 .football-ev-pos { color: #00e676; font-weight: 700; }
 .football-ev-neg { color: #ff6b6b; }
 .football-audit-note { color: #7d9484; font-size: 11px; text-align: center; margin-top: 10px; }
+.football-pick-reason { color: #9fb3a8; font-size: 11px; margin-top: 3px; }
+.football-engine-head { margin-bottom: 8px; }
+.football-engine-badge { background: #00c853; color: #04150b; font-weight: 800; font-size: 11px; letter-spacing: .06em; padding: 4px 10px; border-radius: 999px; text-transform: uppercase; }
 .gc-pick-alt { color: #7d9484; font-size: 11px; margin-left: 8px; }
 .football-picks { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 12px; max-width: 560px; margin-left: auto; margin-right: auto; }
 .football-pick-card { border: 1px solid #1f4d33; background: #0e1512; border-radius: 12px; padding: 12px 14px; }

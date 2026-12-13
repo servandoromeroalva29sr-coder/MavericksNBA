@@ -227,6 +227,12 @@ def test_team_alias_resolution_no_duplicates(tmp_path):
         assert logo.endswith("/157.png")
         count = conn.execute("SELECT COUNT(*) FROM teams WHERE name LIKE 'Bayern%'").fetchone()[0]
         assert count == 1
+        # Variantes entre proveedores normalizan al mismo equipo.
+        from football_connectors import _normalize_team_name
+        assert _normalize_team_name("Athletico Madrid") == _normalize_team_name("Atlético Madrid")
+        assert _normalize_team_name("Inter") == _normalize_team_name("Internazionale")
+        assert _normalize_team_name("Brighton") == _normalize_team_name("Brighton & Hove Albion")
+        assert _normalize_team_name("Milan") == _normalize_team_name("AC Milan")
     finally:
         conn.close()
 
@@ -776,6 +782,28 @@ def test_pick_reasons_freshness():
     reasons = pick_reasons(row, ctx)
     assert "Ventaja de descanso frente a calendario cargado" in reasons
     assert any("coherente con el λ" in r for r in reasons)
+
+
+def test_footballdata_and_oddsapi_btts_parsers():
+    from football_connectors import _parse_oddsapi_btts, parse_footballdata_csv
+    text = ("Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HxG,AxG\n"
+            "E0,21/08/2026,20:00,Arsenal,Coventry,3,0,1.88,0.20\n"
+            "E0,22/08/2026,15:00,Coventry,Arsenal,1,1,0.70,1.90\n"
+            "E0,23/08/2026,15:00,Arsenal,Chelsea,,,\"bad\",\"row\"\n")
+    teams, matches = parse_footballdata_csv(text)
+    by_name = {t["team_title"]: t for t in teams}
+    assert by_name["Arsenal"]["sample_matches"] == 2
+    assert by_name["Arsenal"]["xg_for_avg"] == pytest.approx(1.89, abs=0.01)
+    assert matches[0]["date"] == "2026-08-21" and matches[0]["xg_h"] == 1.88
+    payload = {"home_team": "Lazio", "away_team": "AS Roma", "bookmakers": [
+        {"title": "BetTest", "markets": [
+            {"key": "btts", "outcomes": [{"name": "Yes", "price": 1.80}, {"name": "No", "price": 2.00}]},
+            {"key": "draw_no_bet", "outcomes": [{"name": "Lazio", "price": 1.55}, {"name": "AS Roma", "price": 2.40}]},
+        ]}]}
+    ticks = _parse_oddsapi_btts(payload)
+    by = {(t["market"], t["selection"]): t["odds_decimal"] for t in ticks}
+    assert by[("BTTS", "yes")] == 1.80 and by[("BTTS", "no")] == 2.00
+    assert by[("DNB", "home")] == 1.55 and by[("DNB", "away")] == 2.40
 
 
 def test_lambda_venue_and_form_bounded():

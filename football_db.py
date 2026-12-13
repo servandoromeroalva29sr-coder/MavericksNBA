@@ -516,7 +516,7 @@ def _metrics_for(conn: sqlite3.Connection, team_name: str, provider: str = DEMO_
     # solo use npxG si AMBOS equipos comparten la misma fuente con npxG.
     row = None
     row_provider = None
-    for cand in ("understat", provider, DEMO_PROVIDER):
+    for cand in ("understat", "footballdata", provider, DEMO_PROVIDER):
         if cand == row_provider:
             continue
         r = conn.execute(

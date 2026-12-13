@@ -443,6 +443,176 @@ def fetch_live_scores(date_iso: str) -> Dict[str, Dict[str, Any]]:
     return merged
 
 
+FS_FEED_URL = "https://global.flashscore.ninja/2/x/feed/f_1_{offset}_3_en_1"
+FS_GQL_URL = "https://global.ds.lsapp.eu/odds/pq_graphql"
+FS_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "x-fsign": "SW9D1eZo", "Referer": "https://www.flashscore.com/",
+    "Accept": "*/*", "Accept-Language": "en-GB,en;q=0.9", "Origin": "https://www.flashscore.com",
+}
+FS_BTTS_TTL_S = 1800
+FS_MAX_PER_SYNC = 25
+
+
+def _fs_fields(section: str) -> Dict[str, str]:
+    fields: Dict[str, str] = {}
+    for pair in section.split("¬"):
+        if "÷" in pair:
+            k, v = pair.split("÷", 1)
+            fields[k] = v
+    return fields
+
+
+def parse_flashscore_feed(text: str) -> List[Dict[str, Any]]:
+    """Eventos del feed f_1: AA id, AD kickoff epoch, AE local, AF visitante."""
+    out: List[Dict[str, Any]] = []
+    for section in (text or "").split("~"):
+        f = _fs_fields(section)
+        if "AA" in f and ("AE" in f or "AF" in f):
+            try:
+                ts = int(float(f.get("AD") or 0))
+            except Exception:
+                ts = 0
+            out.append({"event_id": f["AA"], "home": f.get("AE", ""), "away": f.get("AF", ""),
+                        "ts": ts, "status_code": f.get("AB", "")})
+    return out
+
+
+def parse_flashscore_odds(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Ticks BTTS (Yes/No) desde findOddsByEventId de Flashscore GraphQL.
+
+    Solo grupos completos con booksum 1.00-1.20; sin formato reconocido -> [].
+    """
+    ticks: List[Dict[str, Any]] = []
+    eo = ((payload or {}).get("data") or {}).get("findOddsByEventId") or {}
+    if not isinstance(eo, dict):
+        return ticks
+    bk_map: Dict[str, str] = {}
+    for bk_entry in (eo.get("settings") or {}).get("bookmakers") or []:
+        inner = bk_entry.get("bookmaker") or {}
+        if inner.get("id") is not None:
+            bk_map[str(inner["id"])] = str(inner.get("name") or inner["id"])
+    for item in eo.get("odds") or []:
+        if not isinstance(item, dict):
+            continue
+        bt = str(item.get("bettingType") or "").upper()
+        scope = str(item.get("bettingScope") or "")
+        if "BOTH" not in bt or (scope and "FULL" not in scope.upper()):
+            continue
+        outs = item.get("odds") or []
+        decs: Dict[str, float] = {}
+        for o in outs:
+            if not isinstance(o, dict):
+                continue
+            try:
+                dec = float(o.get("value"))
+            except Exception:
+                continue
+            nm = str(o.get("name") or o.get("label") or "").strip().lower()
+            sel = "yes" if nm == "yes" else "no" if nm == "no" else None
+            if sel:
+                decs[sel] = dec
+        if len(decs) < 2 and len(outs) >= 2:
+            try:
+                decs = {"yes": float(outs[0]["value"]), "no": float(outs[1]["value"])}
+            except Exception:
+                decs = {}
+        if decs.get("yes") and decs.get("no") and _booksum_ok([decs["yes"], decs["no"]]):
+            bname = bk_map.get(str(item.get("bookmakerId") or ""), "flashscore")
+            for sel in ("yes", "no"):
+                ticks.append({"market": "BTTS", "selection": sel, "line": None,
+                              "odds_decimal": float(decs[sel]), "odds_input": "",
+                              "bookmaker": f"flashscore:{bname}"})
+            break
+    return ticks
+
+
+def _fs_get(url: str, timeout: int = 25) -> bytes:
+    req = urllib.request.Request(url, headers=FS_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def sync_flashscore_btts(conn: sqlite3.Connection, date_iso: str, limit: int = FS_MAX_PER_SYNC) -> Dict[str, Any]:
+    """Cuotas BTTS reales desde Flashscore (feed + GraphQL), sin navegador.
+
+    Empareja eventos del feed con partidos programados de la BD por equipos
+    normalizados y fecha; cualquier fallo por evento/liga se registra y el
+    sync continua (nunca inventa cuotas).
+    """
+    from datetime import date as _date
+
+    summary: Dict[str, Any] = {"date": date_iso, "feed_events": 0, "matched": 0, "inserted": 0, "errors": []}
+    try:
+        ref = _date.fromisoformat(str(date_iso)[:10])
+    except Exception:
+        return {**summary, "error": "fecha invalida"}
+    try:
+        from config import local_today as _ltoday
+        offset = max(-1, min(2, (ref - _ltoday()).days))
+    except Exception:
+        offset = 0
+    # Sesion con cookies: primero la home (algunas rutas exigen contexto).
+    import http.cookiejar as _cj
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(_cj.CookieJar()))
+    try:
+        req = urllib.request.Request("https://www.flashscore.com/", headers=FS_HEADERS)
+        opener.open(req, timeout=20).read()
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(FS_FEED_URL.format(offset=offset), headers=FS_HEADERS)
+        with opener.open(req, timeout=30) as resp:
+            feed_text = resp.read().decode("utf-8", "replace")
+    except Exception as exc:
+        return {**summary, "error": f"feed: {type(exc).__name__}: {exc}"}
+    feed_events = parse_flashscore_feed(feed_text)
+    summary["feed_events"] = len(feed_events)
+    by_pair: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for ev in feed_events:
+        by_pair[(_normalize_team_name(ev["home"]), _normalize_team_name(ev["away"]))] = ev
+    rows = conn.execute(
+        "SELECT m.id, ht.name AS hn, at.name AS an FROM matches m "
+        "JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id "
+        "WHERE m.status='scheduled' AND substr(m.match_date,1,10)=?", (str(date_iso)[:10],)).fetchall()
+    done = 0
+    for r in rows:
+        if done >= int(limit):
+            break
+        ev = by_pair.get((_normalize_team_name(r["hn"]), _normalize_team_name(r["an"])))
+        if not ev:
+            continue
+        mid = int(r["id"])
+        has_btts = conn.execute(
+            "SELECT 1 FROM market_odds_ticks WHERE match_id=? AND market='BTTS' LIMIT 1", (mid,)).fetchone()
+        if has_btts:
+            continue
+        mkey = f"fb_fs_btts_{mid}"
+        if _fresh(conn, mkey, FS_BTTS_TTL_S):
+            continue
+        summary["matched"] += 1
+        done += 1
+        gurl = (f"{FS_GQL_URL}?_hash=oce&eventId={ev['event_id']}&projectId=2&geoIpCode=GB")
+        try:
+            greq = urllib.request.Request(gurl, headers=FS_HEADERS)
+            with opener.open(greq, timeout=25) as gresp:
+                payload = json.loads(gresp.read().decode("utf-8", "replace"))
+        except Exception as exc:
+            summary["errors"].append(f"{ev['event_id']}: {type(exc).__name__}: {exc}")
+            _meta_set(conn, mkey, _now().isoformat())
+            continue
+        _meta_set(conn, mkey, _now().isoformat())
+        for t in parse_flashscore_odds(payload):
+            conn.execute(
+                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (mid, t["market"], t["selection"], t["line"], t["bookmaker"],
+                 float(t["odds_decimal"]), t["odds_input"], _now().isoformat()))
+            summary["inserted"] += 1
+    conn.commit()
+    return summary
+
+
 def sync_football_date(conn: sqlite3.Connection, date_iso: str, force: bool = False) -> Dict[str, Any]:
     """Sincroniza calendario/marcadores de `date_iso` (yyyy-mm-dd) en las 8
     competiciones + cuotas ESPN de los partidos de ese dia (con throttle).
