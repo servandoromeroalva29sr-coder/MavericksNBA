@@ -355,7 +355,7 @@ def _upsert_events(conn: sqlite3.Connection, events: List[Dict[str, Any]], code:
 
 
 _LIVE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-LIVE_TTL_S = 20
+LIVE_TTL_S = 10
 
 
 def _overlay_from_payloads(payloads: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -390,13 +390,28 @@ def fetch_live_scores(date_iso: str) -> Dict[str, Dict[str, Any]]:
         return hit[1]
     ymd = key.replace("-", "")
     payloads: Dict[str, Any] = {}
-    for code, slug in ESPN_SLUG.items():
+
+    def _one(code_slug):
+        code, slug = code_slug
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={ymd}"
         try:
             _st, payload, _h = fetch_json(url)
-            payloads[code] = payload
+            return code, payload
         except Exception:
-            continue
+            return code, None
+
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for code, payload in ex.map(_one, ESPN_SLUG.items()):
+                if payload is not None:
+                    payloads[code] = payload
+    except Exception:
+        for code, slug in ESPN_SLUG.items():
+            c, payload = _one((code, slug))
+            if payload is not None:
+                payloads[c] = payload
     merged = _overlay_from_payloads(payloads)
     _LIVE_CACHE[key] = (now_ts, merged)
     return merged

@@ -3176,6 +3176,9 @@ def _optional_float(value: Any) -> Optional[float]:
         raise ValueError(f"Línea no numérica: {value}") from exc
 
 
+_LOGO_CACHE: Dict[int, Tuple[bytes, str]] = {}
+
+
 def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "MavericksDashboard/1.0"
@@ -3301,6 +3304,46 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 except Exception as exc:
                     self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
+            if parsed.path.startswith("/api/football/logo/"):
+                # Escudos servidos desde nuestro servidor (cache en memoria):
+                # inmune a hotlink/lazy-load del CDN de ESPN en el navegador.
+                try:
+                    _tid = int(parsed.path.rsplit("/", 1)[1])
+                except Exception:
+                    self._json(404, {"error": "logo invalido"})
+                    return
+                try:
+                    _cached = _LOGO_CACHE.get(_tid)
+                    if _cached is None:
+                        from football_db import connect as _fb_conn2, get_team_logo
+                        _cc = _fb_conn2(readonly=READ_ONLY)
+                        try:
+                            _lurl = get_team_logo(_cc, _tid)
+                        finally:
+                            _cc.close()
+                        if not _lurl:
+                            self._json(404, {"error": "sin logo"})
+                            return
+                        import urllib.request as _ulr
+                        _req = _ulr.Request(_lurl, headers={"User-Agent": "Mozilla/5.0"})
+                        with _ulr.urlopen(_req, timeout=20) as _resp:
+                            _bytes = _resp.read()
+                            _ctype = _resp.headers.get_content_type() or "image/png"
+                        if len(_LOGO_CACHE) >= 512:
+                            _LOGO_CACHE.pop(next(iter(_LOGO_CACHE)))
+                        _LOGO_CACHE[_tid] = (_bytes, _ctype)
+                    else:
+                        _bytes, _ctype = _cached
+                    self.send_response(200)
+                    self.send_header("Content-Type", _ctype)
+                    self.send_header("Cache-Control", "public, max-age=2592000")
+                    self.send_header("Content-Length", str(len(_bytes)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(_bytes)
+                except Exception as exc:
+                    self._json(404, {"error": f"{type(exc).__name__}: {exc}"})
+                return
             if parsed.path in ("/api/football/competitions", "/api/football/matches", "/api/football/analysis"):
                 try:
                     from football_db import connect as football_connect, list_competitions, list_matches, match_analysis
@@ -3333,6 +3376,26 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                             else:
                                 from config import local_today as _fb_today3
                                 payload = {"matches": list_matches(conn, qq.get("competition", [None])[0], date_exact=_fb_today3().isoformat()), "sync": _sync_info}
+                            # Overlay en vivo (tambien en RO): marcadores frescos de ESPN
+                            # sin escribir BD, fusionados por provider_match_id.
+                            try:
+                                from football_connectors import fetch_live_scores as _fls
+                                _dates_seen: list = []
+                                for _m in payload.get("matches", []):
+                                    _d = str(_m.get("match_date") or "")[:10]
+                                    if _d and _d not in _dates_seen:
+                                        _dates_seen.append(_d)
+                                _live_all: dict = {}
+                                for _d in _dates_seen[:3]:
+                                    _live_all.update(_fls(_d))
+                                for _m in payload.get("matches", []):
+                                    if _m.get("provider") != "espn":
+                                        continue
+                                    _ov = _live_all.get(str(_m.get("provider_match_id") or ""))
+                                    if _ov:
+                                        _m.update(_ov)
+                            except Exception:
+                                pass
                         else:
                             _mid = qq.get("match_id", [None])[0]
                             if not _mid:

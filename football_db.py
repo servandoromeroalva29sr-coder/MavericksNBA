@@ -775,6 +775,15 @@ def audit_summary(conn: sqlite3.Connection, as_of: Optional[str] = None,
     }
 
 
+def get_team_logo(conn: sqlite3.Connection, team_id: int) -> Optional[str]:
+    """URL de logo ESPN guardada para el equipo (None si no hay)."""
+    try:
+        row = conn.execute("SELECT logo_url FROM teams WHERE id=?", (int(team_id),)).fetchone()
+        return (row[0] or None) if row else None
+    except Exception:
+        return None
+
+
 def list_competitions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     rows = conn.execute("SELECT code,name,grp,country FROM competitions ORDER BY grp DESC, code").fetchall()
     return [dict(r) for r in rows]
@@ -782,7 +791,7 @@ def list_competitions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 
 def list_matches(conn: sqlite3.Connection, competition: Optional[str] = None,
                  date_from: Optional[str] = None, date_exact: Optional[str] = None) -> List[Dict[str, Any]]:
-    q = ("SELECT m.id, m.competition_code, m.provider, m.provider_match_id, m.match_date, m.status, m.home_goals, m.away_goals, "
+    q = ("SELECT m.id, m.competition_code, m.provider, m.provider_match_id, m.home_team_id, m.away_team_id, m.match_date, m.status, m.home_goals, m.away_goals, "
          "m.period, m.clock, m.status_detail, ht.logo_url AS home_logo, at.logo_url AS away_logo, "
          "ht.name AS home, at.name AS away FROM matches m "
          "JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id")
@@ -1043,7 +1052,8 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                   "home_goals": mdict.get("home_goals"), "away_goals": mdict.get("away_goals"),
                   "period": mdict.get("period") or "", "clock": mdict.get("clock") or "",
                   "status_detail": mdict.get("status_detail") or "",
-                  "home_logo": mdict.get("home_logo") or "", "away_logo": mdict.get("away_logo") or ""},
+                  "home_logo": mdict.get("home_logo") or "", "away_logo": mdict.get("away_logo") or "",
+                  "home_team_id": mdict.get("home_team_id"), "away_team_id": mdict.get("away_team_id")},
         "lambdas": {"home": analysis["lambda_home"], "away": analysis["lambda_away"]},
         "congestion": _cong,
         "metrics_source": {"home": home_m.get("source"), "away": away_m.get("source"), "metric": _metric,

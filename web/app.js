@@ -2344,7 +2344,7 @@
       });
     } catch (e) { /* reintenta en el siguiente ciclo */ }
   }
-  setInterval(refreshFootballLive, 20000);
+  setInterval(refreshFootballLive, 12000);
 
   // ---- Navegación unificada de vistas ----
   function showView(view) {
@@ -2393,11 +2393,13 @@
     return String(name || "?").slice(0, 3).toUpperCase();
   }
 
-  // Escudo real (ESPN) con fallback a monograma circular si falta/falla.
-  function footballLogoHtml(name, logoUrl) {
+  // Escudo servido por nuestro servidor (/api/football/logo/<id>, cacheado)
+  // con fallback a monograma circular si falta/falla la imagen.
+  function footballLogoHtml(name, logoUrl, teamId) {
     const mono = `<span class="football-mono">${esc(footballMonogram(name))}</span>`;
-    if (!logoUrl) return mono;
-    return `<span class="football-logo-wrap"><img class="football-logo" src="${esc(logoUrl)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">${mono}</span>`;
+    const src = teamId ? `/api/football/logo/${teamId}` : (logoUrl || "");
+    if (!src) return mono;
+    return `<span class="football-logo-wrap"><img class="football-logo" src="${esc(src)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">${mono}</span>`;
   }
 
   function footballShortDate(iso) {
@@ -2586,7 +2588,7 @@
     row.type = "button";
     row.className = "football-row";
     row.dataset.matchId = m.id;
-    row.innerHTML = `<span class="${pillCls}">${pillTxt}</span><span class="football-center"><span class="football-team home">${esc(m.home)}</span>${footballLogoHtml(m.home, m.home_logo)}<span class="football-score ${isLive || isFinal ? "" : "scheduled"}">${centerTxt}</span>${footballLogoHtml(m.away, m.away_logo)}<span class="football-team away">${esc(m.away)}</span></span><span class="football-action"><span class="football-hint">Ver picks</span><span class="football-arrowbtn">▸</span></span>`;
+    row.innerHTML = `<span class="${pillCls}">${pillTxt}</span><span class="football-center"><span class="football-team home">${esc(m.home)}</span>${footballLogoHtml(m.home, m.home_logo, m.home_team_id)}<span class="football-score ${isLive || isFinal ? "" : "scheduled"}">${centerTxt}</span>${footballLogoHtml(m.away, m.away_logo, m.away_team_id)}<span class="football-team away">${esc(m.away)}</span></span><span class="football-action"><span class="football-hint">Ver picks</span><span class="football-arrowbtn">▸</span></span>`;
     const panel = document.createElement("div");
     panel.className = "football-panel";
     row.addEventListener("click", () => toggleFootballPanel(m, row, panel));
@@ -2648,7 +2650,7 @@
       : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
     const audit = a.audit || {};
     const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
-    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo, a.match.home_team_id)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo, a.match.away_team_id)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
   }
 
 
