@@ -2314,6 +2314,38 @@
       updateLiveScoreDom(data.games || data.live_games || []);
     } catch (e) {}
   }
+  // Sondeo de marcadores en vivo sin reconstruir filas ni cerrar paneles.
+  async function refreshFootballLive() {
+    const view = document.getElementById("football-view");
+    if (!view || view.hidden) return;
+    try {
+      const params = new URLSearchParams();
+      if (footballComp) params.set("competition", footballComp);
+      if (footballDate) params.set("date", footballDate);
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      const resp = await fetch(`/api/football/matches${qs}`, { cache: "no-store" });
+      const data = await resp.json();
+      (data.matches || []).forEach((m) => {
+        const row = document.querySelector(`.football-row[data-match-id="${m.id}"]`);
+        if (!row) return;
+        const st = String(m.status || "").toLowerCase();
+        const live = st.includes("progress") || st.includes("live");
+        const fin = st.includes("final");
+        const pill = row.querySelector(".football-status-pill");
+        if (pill) {
+          pill.textContent = fin ? "TC" : live ? (m.clock || m.status_detail || "En vivo") : pill.textContent;
+          pill.className = "football-status-pill" + (live ? " live" : fin ? " final" : "");
+        }
+        const scoreEl = row.querySelector(".football-score");
+        if (scoreEl && (live || fin) && m.home_goals != null && m.away_goals != null) {
+          scoreEl.textContent = `${m.home_goals} - ${m.away_goals}`;
+          scoreEl.classList.remove("scheduled");
+        }
+      });
+    } catch (e) { /* reintenta en el siguiente ciclo */ }
+  }
+  setInterval(refreshFootballLive, 20000);
+
   // ---- Navegación unificada de vistas ----
   function showView(view) {
     const map = {
@@ -2553,6 +2585,7 @@
     const row = document.createElement("button");
     row.type = "button";
     row.className = "football-row";
+    row.dataset.matchId = m.id;
     row.innerHTML = `<span class="${pillCls}">${pillTxt}</span><span class="football-center"><span class="football-team home">${esc(m.home)}</span>${footballLogoHtml(m.home, m.home_logo)}<span class="football-score ${isLive || isFinal ? "" : "scheduled"}">${centerTxt}</span>${footballLogoHtml(m.away, m.away_logo)}<span class="football-team away">${esc(m.away)}</span></span><span class="football-action"><span class="football-hint">Ver picks</span><span class="football-arrowbtn">▸</span></span>`;
     const panel = document.createElement("div");
     panel.className = "football-panel";
@@ -2613,12 +2646,9 @@
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
     const stTxt = a.match.status && String(a.match.status).toLowerCase().includes("final") ? "Final"
       : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
-    const ou25 = (a.markets && a.markets.ou && a.markets.ou["2.5"]) || {};
-    const bttsYes = (((a.markets || {}).btts || {}).yes || 0);
-    const sums = `<div class="football-probbar-labels"><span>Ambos Marcan Sí ${(bttsYes * 100).toFixed(0)}%</span><span>Over 2.5 ${((ou25.over || 0) * 100).toFixed(0)}%</span><span>Under 2.5 ${((ou25.under || 0) * 100).toFixed(0)}%</span></div>`;
     const audit = a.audit || {};
     const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
-    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}${sums}<div class="football-picks">${cards}</div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
   }
 
 

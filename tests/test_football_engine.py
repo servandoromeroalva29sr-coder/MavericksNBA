@@ -476,6 +476,28 @@ def test_select_top_pick_odds_cap_and_solidity():
     assert pick2 is not None and pick2["label"] == "Fav"
 
 
+def test_live_overlay_from_payloads():
+    from football_connectors import _overlay_from_payloads
+    payload = {"events": [
+        {"id": "111", "date": "2026-12-13T17:30Z",
+         "status": {"type": {"state": "in", "detail": "67'"}, "period": 2, "displayClock": "67'"},
+         "competitions": [{"competitors": [
+             {"homeAway": "home", "score": "2", "team": {"displayName": "Lazio"}},
+             {"homeAway": "away", "score": "1", "team": {"displayName": "AS Roma"}},
+         ]}]},
+        {"id": "222", "date": "2026-12-13T20:00Z",
+         "status": {"type": {"state": "pre", "detail": "20 de diciembre"}},
+         "competitions": [{"competitors": [
+             {"homeAway": "home", "score": "0", "team": {"displayName": "Arsenal"}},
+             {"homeAway": "away", "score": "0", "team": {"displayName": "Chelsea"}},
+         ]}]},
+    ]}
+    ov = _overlay_from_payloads({"SA": payload})
+    assert ov["111"]["home_goals"] == 2 and ov["111"]["status"] == "in_progress"
+    assert ov["111"]["clock"] == "67'"
+    assert "222" not in ov  # programado no entra al overlay en vivo
+
+
 def test_alpha_pooling_l2_walk_forward_gates():
     import random
     from football_engine import (
@@ -574,6 +596,30 @@ def test_boxscore_sot_parser():
     (sh, swh), (sa, swa) = parse_boxscore_sot(payload)
     assert (sh, swh) == (6.0, 14.0)
     assert (sa, swa) == (3.0, 9.0)
+
+
+def test_btts_pick_only_with_real_odds():
+    from football_engine import select_top_pick
+    # Con cuota BTTS real y buen fundamento: BTTS gana como pick principal.
+    base_odds = {
+        "1X2": {"home": 1.90, "draw": 3.40, "away": 4.00},
+        "OU": {"line": 2.5, "over": 1.55, "under": 2.40},
+    }
+    a = analyze_match(2.2, 1.8, odds_map=dict(base_odds, BTTS={"yes": 1.75, "no": 2.05}),
+                      home_name="Lazio", away_name="AS Roma")
+    pick = select_top_pick(a["rows"])
+    assert pick is not None and pick["market"] == "BTTS"
+    assert pick["label"] == "Ambos Marcan · Sí"
+    assert 1.40 <= float(pick["odds"]) <= 2.30
+    # Sin cuota BTTS en el feed: prohibido inventarla -> BTTS nunca elegido.
+    b = analyze_match(2.2, 1.8, odds_map=dict(base_odds),
+                      home_name="Lazio", away_name="AS Roma")
+    btts_rows = [r for r in b["rows"] if r["market"] == "BTTS"]
+    assert all(r["odds"] is None and r["ev_pct"] is None for r in btts_rows)
+    pick2 = select_top_pick(b["rows"])
+    assert pick2 is None or pick2["market"] != "BTTS"
+    # Las probabilidades BTTS siguen calculadas (solo visualizacion).
+    assert b["markets"]["btts"]["yes"] > 0.5
 
 
 def test_parse_understat_league():
