@@ -447,7 +447,65 @@ def build_demo_scenario(conn: sqlite3.Connection) -> Dict[str, Any]:
     return {"matches": seeded_matches}
 
 
-def _metrics_for(conn: sqlite3.Connection, team_name: str, provider: str = DEMO_PROVIDER, metric: str = "xg") -> Dict[str, Any]:
+def _sot_form_rows(conn: sqlite3.Connection, tid: int, before_iso: Optional[str] = None) -> Dict[str, Any]:
+    """Forma SoT (ultimos 5) y medias de temporada desde filas ESPN."""
+    try:
+        q = ("SELECT m.match_date AS md, mm.shots_on_target AS sot, opp.shots_on_target AS opp_sot "
+             "FROM match_metrics mm JOIN matches m ON m.id=mm.match_id "
+             "LEFT JOIN match_metrics opp ON opp.match_id=mm.match_id AND opp.team_id != mm.team_id AND opp.provider='espn' "
+             "WHERE mm.team_id=? AND mm.provider='espn' AND mm.shots_on_target IS NOT NULL AND m.status='final' ")
+        args: List[Any] = [tid]
+        if before_iso:
+            q += "AND substr(m.match_date,1,10) < ? "
+            args.append(str(before_iso)[:10])
+        q += "ORDER BY m.match_date"
+        rows = [dict(r) for r in conn.execute(q, args).fetchall()]
+    except Exception:
+        return {}
+    if len(rows) < 3:
+        return {}
+
+    def _avg(vals):
+        vals = [float(v) for v in vals if v is not None]
+        return (sum(vals) / len(vals)) if vals else None
+
+    last5 = rows[-5:]
+    return {"sot_for": _avg([r["sot"] for r in last5]), "sot_against": _avg([r["opp_sot"] for r in last5]),
+            "sot_for_avg": _avg([r["sot"] for r in rows]), "sot_against_avg": _avg([r["opp_sot"] for r in rows])}
+
+
+def _venue_form_from_rows(rows: List[Dict[str, Any]], tid: int) -> Dict[str, Any]:
+    """Splits casa/fuera + forma ultimos 5 desde filas por partido homogeneas.
+
+    Cada fila: {hid, xg, npxg, sot, opp_xg, opp_npxg, opp_sot} (metricas del
+    equipo y del rival en ese partido, misma fuente). Sin muestra -> {}.
+    """
+    def _avg(vals):
+        vals = [float(v) for v in vals if v is not None]
+        return (sum(vals) / len(vals)) if vals else None
+
+    home_rows = [r for r in rows if int(r["hid"]) == tid]
+    away_rows = [r for r in rows if int(r["hid"]) != tid]
+    out: Dict[str, Any] = {}
+    for met, col, opp in (("xg", "xg", "opp_xg"), ("npxg", "npxg", "opp_npxg")):
+        out[f"venue_{met}_for_home"] = _avg([r.get(col) for r in home_rows])
+        out[f"venue_{met}_against_home"] = _avg([r.get(opp) for r in home_rows])
+        out[f"venue_{met}_for_away"] = _avg([r.get(col) for r in away_rows])
+        out[f"venue_{met}_against_away"] = _avg([r.get(opp) for r in away_rows])
+    if len(rows) >= 3:
+        last5 = rows[-5:]
+        out["form_recent"] = {
+            "gf_xg": _avg([r.get("xg") for r in last5]), "ga_xg": _avg([r.get("opp_xg") for r in last5]),
+            "gf_npxg": _avg([r.get("npxg") for r in last5]), "ga_npxg": _avg([r.get("opp_npxg") for r in last5]),
+            "sot_for": _avg([r.get("sot") for r in last5]), "sot_against": _avg([r.get("opp_sot") for r in last5]),
+        }
+        out["sot_for_avg"] = _avg([r.get("sot") for r in rows])
+        out["sot_against_avg"] = _avg([r.get("opp_sot") for r in rows])
+    return out
+
+
+def _metrics_for(conn: sqlite3.Connection, team_name: str, provider: str = DEMO_PROVIDER, metric: str = "xg",
+                 before_iso: Optional[str] = None) -> Dict[str, Any]:
     tid = _team_id(conn, team_name)
     # Prioridad de fuente homogenea: understat > la pedida (demo) > ninguna.
     # Nunca mezclar proveedores: se devuelve `source` para que el llamador
@@ -469,14 +527,41 @@ def _metrics_for(conn: sqlite3.Connection, team_name: str, provider: str = DEMO_
         base.update({"sample_matches": row["sample_matches"], "source": row_provider,
                      "xg_for_avg": row["xg_for_avg"], "xg_against_avg": row["xg_against_avg"],
                      "npxg_for_avg": row["npxg_for_avg"], "npxg_against_avg": row["npxg_against_avg"]})
+        try:
+            _q = ("SELECT m.match_date AS md, m.home_team_id AS hid, mm.xg AS xg, mm.npxg AS npxg, "
+                  "mm.shots_on_target AS sot, opp.xg AS opp_xg, opp.npxg AS opp_npxg, opp.shots_on_target AS opp_sot "
+                  "FROM match_metrics mm JOIN matches m ON m.id=mm.match_id "
+                  "LEFT JOIN match_metrics opp ON opp.match_id=mm.match_id AND opp.team_id != mm.team_id AND opp.provider=mm.provider "
+                  "WHERE mm.team_id=? AND mm.provider=? AND m.status='final' ")
+            _args = [tid, row_provider]
+            if before_iso:
+                _q += "AND substr(m.match_date,1,10) < ? "
+                _args.append(str(before_iso)[:10])
+            _q += "ORDER BY m.match_date"
+            _prows = [dict(r) for r in conn.execute(_q, _args).fetchall()]
+            if _prows:
+                base.update(_venue_form_from_rows(_prows, tid))
+                # SoT de forma via espn si esta fuente no trae tiros.
+                if base.get("form_recent") is not None and base["form_recent"].get("sot_for") is None:
+                    _sr = _sot_form_rows(conn, tid, before_iso)
+                    if _sr:
+                        base["form_recent"].update(_sr)
+                        base.setdefault("sot_for_avg", _sr.get("sot_for_avg"))
+                        base.setdefault("sot_against_avg", _sr.get("sot_against_avg"))
+        except Exception:
+            pass
         return base
     # Fallback sin metricas de proveedor: goles reales ponderados por xi
     # sobre los partidos ya jugados en BD (nunca mezcla con xG de proveedor).
     try:
-        played = conn.execute(
-            "SELECT match_date, home_team_id, away_team_id, home_goals, away_goals FROM matches "
-            "WHERE status='final' AND home_goals IS NOT NULL AND away_goals IS NOT NULL AND (home_team_id=? OR away_team_id=?) "
-            "ORDER BY match_date", (tid, tid)).fetchall()
+        _pq = ("SELECT match_date, home_team_id, away_team_id, home_goals, away_goals FROM matches "
+               "WHERE status='final' AND home_goals IS NOT NULL AND away_goals IS NOT NULL AND (home_team_id=? OR away_team_id=?) ")
+        _pargs: List[Any] = [tid, tid]
+        if before_iso:
+            _pq += "AND substr(match_date,1,10) < ? "
+            _pargs.append(str(before_iso)[:10])
+        _pq += "ORDER BY match_date"
+        played = conn.execute(_pq, _pargs).fetchall()
     except Exception:
         played = []
     if played:
@@ -505,6 +590,24 @@ def _metrics_for(conn: sqlite3.Connection, team_name: str, provider: str = DEMO_
                 base.update({"sample_matches": len(dated), "source": "goals_espn",
                              "xg_for_avg": scored / tw, "xg_against_avg": conceded / tw,
                              "npxg_for_avg": scored / tw, "npxg_against_avg": conceded / tw})
+                try:
+                    _vrows = []
+                    for _d0, r in dated:
+                        _ish = int(r["home_team_id"]) == tid
+                        _gf = float(r["home_goals"]) if _ish else float(r["away_goals"])
+                        _ga = float(r["away_goals"]) if _ish else float(r["home_goals"])
+                        _vrows.append({"hid": int(r["home_team_id"]), "xg": _gf, "opp_xg": _ga,
+                                       "npxg": _gf, "opp_npxg": _ga, "sot": None, "opp_sot": None})
+                    _ov = _venue_form_from_rows(_vrows, tid)
+                    _sr = _sot_form_rows(conn, tid, before_iso)
+                    if _sr:
+                        _ov.setdefault("form_recent", {}).update(
+                            {k: _sr[k] for k in ("sot_for", "sot_against") if _sr.get(k) is not None})
+                        _ov["sot_for_avg"] = _sr.get("sot_for_avg")
+                        _ov["sot_against_avg"] = _sr.get("sot_against_avg")
+                    base.update(_ov)
+                except Exception:
+                    pass
     return base
 
 
@@ -679,7 +782,7 @@ def list_competitions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
 
 def list_matches(conn: sqlite3.Connection, competition: Optional[str] = None,
                  date_from: Optional[str] = None, date_exact: Optional[str] = None) -> List[Dict[str, Any]]:
-    q = ("SELECT m.id, m.competition_code, m.match_date, m.status, m.home_goals, m.away_goals, "
+    q = ("SELECT m.id, m.competition_code, m.provider, m.provider_match_id, m.match_date, m.status, m.home_goals, m.away_goals, "
          "m.period, m.clock, m.status_detail, ht.logo_url AS home_logo, at.logo_url AS away_logo, "
          "ht.name AS home, at.name AS away FROM matches m "
          "JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id")
@@ -845,8 +948,8 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
             slot["line_home"] = float(t["line"])
         elif t["market"] == "OU" and t["line"] is not None and t["selection"] == "over":
             slot["line"] = float(t["line"])
-    home_m = _metrics_for(conn, m["home"])
-    away_m = _metrics_for(conn, m["away"])
+    home_m = _metrics_for(conn, m["home"], before_iso=m["match_date"])
+    away_m = _metrics_for(conn, m["away"], before_iso=m["match_date"])
     # npxG solo si AMBOS equipos lo traen de la misma fuente (understat);
     # en cualquier otro caso se usa xG/goles de forma homogenea.
     _metric = "npxg" if (home_m.get("source") == "understat" and away_m.get("source") == "understat"

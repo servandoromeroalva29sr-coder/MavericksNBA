@@ -622,6 +622,49 @@ def test_btts_pick_only_with_real_odds():
     assert b["markets"]["btts"]["yes"] > 0.5
 
 
+def test_lambda_venue_and_form_bounded():
+    from football_engine import estimate_lambdas
+    plain_h = {"xg_for_avg": 1.60, "xg_against_avg": 1.10, "sample_matches": 20, "elo": 1700}
+    plain_a = {"xg_for_avg": 1.30, "xg_against_avg": 1.30, "sample_matches": 20, "elo": 1600}
+    base = estimate_lambdas(plain_h, plain_a, metric="xg")
+    home_venue = dict(plain_h, venue_xg_for_home=2.20, venue_xg_against_home=0.90,
+                      form_recent={"gf_xg": 4.80, "ga_xg": 1.10, "sot_for": 9.0, "sot_against": 4.0},
+                      sot_for_avg=4.5, sot_against_avg=4.5)
+    away_venue = dict(plain_a, venue_xg_for_away=1.50, venue_xg_against_away=1.60)
+    adj = estimate_lambdas(home_venue, away_venue, metric="xg")
+    # Venue+forma suben al local pero con cotas duras por factor (venue att/def
+    # del rival y forma, cada uno <=1.10 en total compuesto <=1.10^3).
+    assert adj["lambda_home"] > base["lambda_home"]
+    assert adj["lambda_home"] <= base["lambda_home"] * (1.10 ** 3) * 1.001
+    # Sin splits ni forma recientes el resultado es identico al base.
+    assert estimate_lambdas(plain_h, plain_a, metric="xg") == base
+
+
+def test_quality_gate_rejects_weak_candidates():
+    from football_engine import select_top_pick
+    weak_ev = [{"market": "OU", "selection": "over", "label": "OVER", "prob": 0.60, "odds": 1.80,
+                "ev_pct": 2.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 3.0}]
+    assert select_top_pick(weak_ev) is None
+    weak_edge = [dict(weak_ev[0], ev_pct=9.0, edge_cons_pp=1.0)]
+    assert select_top_pick(weak_edge) is None
+    strong = [dict(weak_ev[0], ev_pct=9.0, edge_cons_pp=2.0)]
+    assert select_top_pick(strong) is not None
+
+
+def test_pick_reasons_coherence():
+    from football_engine import pick_reasons
+    row_ou = {"market": "OU", "selection": "over", "prob": 0.62, "odds": 1.90, "ev_pct": 12.0, "edge_cons_pp": 4.0}
+    r = pick_reasons(row_ou, {"lam_total": 3.2, "btts_yes": 0.68, "lam_diff": 0.5})
+    assert any("Over alineado" in x for x in r)
+    row_btts = {"market": "BTTS", "selection": "yes", "prob": 0.70, "odds": 1.75, "ev_pct": 20.0, "edge_cons_pp": 5.0}
+    r2 = pick_reasons(row_btts, {"lam_total": 3.1})
+    assert any("λ total alto" in x for x in r2)
+    row_1x2 = {"market": "1X2", "selection": "home", "prob": 0.62, "odds": 1.70, "ev_pct": 6.0, "edge_cons_pp": 3.0}
+    r3 = pick_reasons(row_1x2, {"lam_diff": 1.2})
+    assert any("coherente con el λ" in x for x in r3)
+    assert all(len(x) <= 3 for x in [r, r2, r3])
+
+
 def test_parse_understat_league():
     from football_connectors import parse_understat_league
     payload = {

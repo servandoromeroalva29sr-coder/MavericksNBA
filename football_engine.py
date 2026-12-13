@@ -461,6 +461,40 @@ def estimate_lambdas(home: Dict[str, Any], away: Dict[str, Any], metric: str = "
     def_h = defence(home, home.get(fk2) or league_home_avg, league_home_avg)
     att_a = attack(away, away.get(fk) or league_away_avg)
     def_a = defence(away, away.get(fk2) or league_away_avg, league_away_avg)
+
+    def _venue_adj(team: Dict[str, Any], is_home: bool, kind: str) -> float:
+        # Factor acotado [0.90, 1.10]: splits casa/fuera vs media general del
+        # propio equipo (misma escala metrica). Sin splits -> 1.0.
+        if kind == "att":
+            v = team.get(f"venue_{metric}_for_home" if is_home else f"venue_{metric}_for_away")
+            overall = team.get(fk)
+        else:
+            v = team.get(f"venue_{metric}_against_home" if is_home else f"venue_{metric}_against_away")
+            overall = team.get(fk2)
+        if v is None or not overall:
+            return 1.0
+        return clamp(float(v) / float(overall), 0.90, 1.10)
+
+    def _form_adj(team: Dict[str, Any], kind: str) -> float:
+        # Forma reciente acotada: goles (x0.5 peso, [0.92,1.08]) y SoT (x0.3, [0.95,1.05]).
+        fr = team.get("form_recent") or {}
+        mult = 1.0
+        if kind == "att":
+            if fr.get(f"gf_{metric}") is not None and team.get(fk):
+                mult *= clamp(1.0 + 0.5 * (float(fr[f"gf_{metric}"]) / float(team[fk]) - 1.0), 0.92, 1.08)
+            if fr.get("sot_for") is not None and team.get("sot_for_avg"):
+                mult *= clamp(1.0 + 0.3 * (float(fr["sot_for"]) / float(team["sot_for_avg"]) - 1.0), 0.95, 1.05)
+        else:
+            if fr.get(f"ga_{metric}") is not None and team.get(fk2):
+                mult *= clamp(1.0 + 0.5 * (float(fr[f"ga_{metric}"]) / float(team[fk2]) - 1.0), 0.92, 1.08)
+            if fr.get("sot_against") is not None and team.get("sot_against_avg"):
+                mult *= clamp(1.0 + 0.3 * (float(fr["sot_against"]) / float(team["sot_against_avg"]) - 1.0), 0.95, 1.05)
+        return clamp(mult, 0.90, 1.10)
+
+    att_h *= _venue_adj(home, True, "att") * _form_adj(home, "att")
+    def_h *= _venue_adj(home, True, "def") * _form_adj(home, "def")
+    att_a *= _venue_adj(away, False, "att") * _form_adj(away, "att")
+    def_a *= _venue_adj(away, False, "def") * _form_adj(away, "def")
     lam_h = clamp(float(league_home_avg) * att_h * def_a, 0.05, 5.0)
     lam_a = clamp(float(league_away_avg) * att_a * def_h, 0.05, 5.0)
     return {"lambda_home": lam_h, "lambda_away": lam_a,
@@ -789,6 +823,8 @@ RESULT_MARKETS = ("1X2", "DC", "DNB", "AH")
 
 
 PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2")
+QUALITY_MIN_EV_PCT = 3.0        # EV neto minimo para que un candidato sea "convincing"
+QUALITY_MIN_EDGE_CONS_PP = 1.5  # ventaja conservadora minima vs Shin/Power (pp)
 
 
 def select_top_pick(rows: List[Dict[str, Any]],
@@ -819,13 +855,14 @@ def select_top_pick(rows: List[Dict[str, Any]],
 
     eligible = []
     for r in rows:
-        if r.get("ev_pct") is None or float(r.get("ev_pct") or 0.0) <= 0.0:
+        # Gate de calidad: EV convincente y ventaja consistente minima.
+        if r.get("ev_pct") is None or float(r.get("ev_pct") or 0.0) < QUALITY_MIN_EV_PCT:
             continue
         if r.get("odds") is None or not (MAX_FAVORITE_DECIMAL <= float(r["odds"]) <= float(max_odds)):
             continue
         if r.get("market") not in PICK_MARKETS or r.get("action") == "veto":
             continue
-        if r.get("edge_cons_pp") is not None and float(r["edge_cons_pp"]) < 0.5:
+        if r.get("edge_cons_pp") is not None and float(r["edge_cons_pp"]) < QUALITY_MIN_EDGE_CONS_PP:
             continue
         # Anti-steam: caida >=8% desde la apertura -> descartar; subida >5% -> cautela.
         _open = (steam_map or {}).get(f"{r.get('market')}:{r.get('selection')}")
@@ -1585,6 +1622,23 @@ def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> L
     """2-3 razones legibles por pick segun datos del contexto (sin inventar)."""
     ctx = ctx or {}
     reasons: List[str] = []
+    # Coherencia entre mercados segun el perfil (lambda) del partido.
+    _lam_total = ctx.get("lam_total")
+    _lam_diff = ctx.get("lam_diff")
+    _btts_yes = ctx.get("btts_yes")
+    _sel0 = str(row.get("selection") or "")
+    _mkt0 = str(row.get("market") or "")
+    if _mkt0 == "BTTS" and _sel0 == "yes" and _lam_total is not None and float(_lam_total) >= 2.9:
+        reasons.append(f"Ambos Marcan coherente con λ total alto ({float(_lam_total):.1f})")
+    elif _mkt0 == "BTTS" and _sel0 == "no" and _lam_total is not None and float(_lam_total) <= 2.3:
+        reasons.append(f"Partido cerrado proyectado (λ total {float(_lam_total):.1f})")
+    elif _mkt0 == "OU" and _sel0 == "over" and _btts_yes is not None and float(_btts_yes) >= 0.55:
+        reasons.append("Over alineado con Ambos Marcan y λ alto")
+    elif _mkt0 == "OU" and _sel0 == "under" and _lam_total is not None and float(_lam_total) <= 2.3:
+        reasons.append("Under coherente con λ total bajo")
+    elif _mkt0 in ("1X2", "DNB", "AH") and _lam_diff is not None and abs(float(_lam_diff)) >= 0.8 \
+            and ((_sel0 == "home" and float(_lam_diff) > 0) or (_sel0 == "away" and float(_lam_diff) < 0)):
+        reasons.append("Ventaja de marcador coherente con el λ")
     sel = str(row.get("selection") or "")
     market = str(row.get("market") or "")
     p = float(row.get("prob") or 0.0)

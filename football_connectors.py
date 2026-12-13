@@ -354,6 +354,54 @@ def _upsert_events(conn: sqlite3.Connection, events: List[Dict[str, Any]], code:
     return n
 
 
+_LIVE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+LIVE_TTL_S = 20
+
+
+def _overlay_from_payloads(payloads: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """provider_match_id -> marcador/estado en vivo o final desde scoreboards."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for code, payload in (payloads or {}).items():
+        try:
+            events = parse_scoreboard(payload, code)
+        except Exception:
+            continue
+        for ev in events:
+            if ev.get("status") in ("in_progress", "final"):
+                out[str(ev["provider_match_id"])] = {
+                    "home_goals": ev["home_goals"], "away_goals": ev["away_goals"],
+                    "status": ev["status"], "period": ev["period"],
+                    "clock": ev["clock"], "status_detail": ev["status_detail"],
+                }
+    return out
+
+
+def fetch_live_scores(date_iso: str) -> Dict[str, Dict[str, Any]]:
+    """Marcadores en vivo/finales de ESPN para una fecha (cache 20 s).
+
+    Solo lectura HTTP: no escribe BD, usable tambien con READ_ONLY=1.
+    """
+    key = str(date_iso or "")[:10]
+    if not key:
+        return {}
+    hit = _LIVE_CACHE.get(key)
+    now_ts = _now().timestamp()
+    if hit and (now_ts - hit[0]) < LIVE_TTL_S:
+        return hit[1]
+    ymd = key.replace("-", "")
+    payloads: Dict[str, Any] = {}
+    for code, slug in ESPN_SLUG.items():
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard?dates={ymd}"
+        try:
+            _st, payload, _h = fetch_json(url)
+            payloads[code] = payload
+        except Exception:
+            continue
+    merged = _overlay_from_payloads(payloads)
+    _LIVE_CACHE[key] = (now_ts, merged)
+    return merged
+
+
 def sync_football_date(conn: sqlite3.Connection, date_iso: str, force: bool = False) -> Dict[str, Any]:
     """Sincroniza calendario/marcadores de `date_iso` (yyyy-mm-dd) en las 8
     competiciones + cuotas ESPN de los partidos de ese dia (con throttle).
@@ -572,6 +620,25 @@ def _fetch_understat_league(league_name: str, season_year: int) -> Dict[str, Any
     return data
 
 
+def parse_understat_matches(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Eventos jugados con xG por equipo desde `dates` (para match_metrics)."""
+    out: List[Dict[str, Any]] = []
+    for e in payload.get("dates") or []:
+        if not e.get("isResult"):
+            continue
+        h_title = str(((e.get("h") or {}).get("title") or "")).strip()
+        a_title = str(((e.get("a") or {}).get("title") or "")).strip()
+        try:
+            hx = float((e.get("xG") or {}).get("h"))
+            ax = float((e.get("xG") or {}).get("a"))
+        except Exception:
+            continue
+        if h_title and a_title:
+            out.append({"date": str(e.get("datetime") or "")[:10], "home_title": h_title,
+                        "away_title": a_title, "xg_h": hx, "xg_a": ax})
+    return out
+
+
 def sync_understat_big5(conn: sqlite3.Connection, season_year: Optional[int] = None,
                         force: bool = False) -> Dict[str, Any]:
     """xG/npxG por equipo (Big-5) con source='understat', cache 24h en
@@ -600,6 +667,25 @@ def sync_understat_big5(conn: sqlite3.Connection, season_year: Optional[int] = N
                 (tid, str(season_year), int(t["sample_matches"]), t["xg_for_avg"], t["xg_against_avg"],
                  t["npxg_for_avg"], t["npxg_against_avg"], _now().isoformat()))
             summary["teams_upserted"] += 1
+        # Filas por partido (xG) para splits casa/fuera y forma reciente.
+        for mm in parse_understat_matches(payload):
+            try:
+                _hid = _team_id(conn, mm["home_title"], "")
+                _aid = _team_id(conn, mm["away_title"], "")
+                _mrow = conn.execute(
+                    "SELECT m.id FROM matches m WHERE m.competition_code=? AND m.home_team_id=? AND m.away_team_id=? "
+                    "AND abs(julianday(substr(m.match_date,1,10)) - julianday(?)) <= 1.5 LIMIT 1",
+                    (code, _hid, _aid, mm["date"])).fetchone()
+                if not _mrow:
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO match_metrics(match_id,team_id,provider,xg,npxg,shots_on_target,shots)"
+                    " VALUES (?,?,'understat',?,NULL,NULL,NULL)", (int(_mrow[0]), _hid, mm["xg_h"]))
+                conn.execute(
+                    "INSERT OR IGNORE INTO match_metrics(match_id,team_id,provider,xg,npxg,shots_on_target,shots)"
+                    " VALUES (?,?,'understat',?,NULL,NULL,NULL)", (int(_mrow[0]), _aid, mm["xg_a"]))
+            except Exception:
+                continue
         _meta_set(conn, key, _now().isoformat())
         summary["leagues"][code] = len(teams)
     conn.commit()
