@@ -1418,3 +1418,134 @@ def test_sync_footballdata_api_with_key_no_matches(monkeypatch):
             env_path.unlink()
 
 
+def test_sync_football_date_calls_flashscore_btts_with_conn_and_date(monkeypatch):
+    """Regresion: sync_football_date debe invocar sync_flashscore_btts(conn, date_iso).
+
+    Antes pasaba (_conn, _date) inexistentes -> NameError capturado y BTTS de
+    Flashscore nunca se ejecutaba desde el sync diario."""
+    import sqlite3 as _sq
+    import football_connectors as fc
+
+    calls = []
+    sentinel = {"inserted": 7, "matched": 3}
+
+    def fake_fs(conn_arg, date_arg, limit=fc.FS_MAX_PER_SYNC):
+        calls.append((conn_arg, date_arg))
+        return dict(sentinel)
+
+    monkeypatch.setattr(fc, "sync_flashscore_btts", fake_fs)
+    monkeypatch.setattr(fc, "_oddsapi_fallback", lambda *a, **k: "sin_clave")
+    monkeypatch.setattr(fc, "fetch_json", lambda url, timeout=25: (200, {"events": []}, {}))
+
+    conn = _sq.connect(":memory:")
+    try:
+        conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+        summary = fc.sync_football_date(conn, "2026-12-14")
+        assert calls and calls[0][0] is conn and calls[0][1] == "2026-12-14"
+        assert summary["flashscore_btts"] == sentinel
+    finally:
+        conn.close()
+
+
+def test_celta_de_vigo_alias():
+    """Flashscore usa 'Celta de Vigo'; la BD usa 'Celta Vigo': mismo canonico."""
+    from football_connectors import _normalize_team_name
+    assert _normalize_team_name("Celta de Vigo") == _normalize_team_name("Celta Vigo")
+
+
+def _oddsapi_btts_conn():
+    import sqlite3 as _sq
+    conn = _sq.connect(":memory:")
+    conn.row_factory = _sq.Row  # igual que football_db.connect en produccion
+    conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("""CREATE TABLE matches(
+        id INTEGER PRIMARY KEY, competition_code TEXT, provider TEXT,
+        provider_match_id TEXT, match_date TEXT, home_team_id INTEGER,
+        away_team_id INTEGER, status TEXT)""")
+    conn.execute("""CREATE TABLE teams(id INTEGER PRIMARY KEY, name TEXT)""")
+    conn.execute("""CREATE TABLE market_odds_ticks(
+        id INTEGER PRIMARY KEY, match_id INTEGER, market TEXT,
+        selection TEXT, line TEXT, bookmaker TEXT, odds_decimal REAL,
+        odds_input TEXT, ts TEXT)""")
+    conn.execute("INSERT INTO teams(id,name) VALUES (1,'Atalanta'),(2,'Genoa'),(3,'Juventus'),(4,'Monza')")
+    conn.execute(
+        "INSERT INTO matches(id,competition_code,provider,provider_match_id,"
+        "match_date,home_team_id,away_team_id,status) VALUES "
+        "(1,'SA','espn','evt_1','2026-12-14 13:30',1,2,'scheduled'),"
+        "(2,'SA','espn','evt_2','2026-12-14 15:45',3,4,'scheduled')")
+    conn.execute("INSERT INTO rag_meta(key,value) VALUES ('fb_oddsapi_remaining','100')")
+    conn.commit()
+    return conn
+
+
+def test_oddsapi_btts_throttle_allows_two_events_same_sport(monkeypatch):
+    """Regresion throttle por deporte: dos partidos SA deben recibir BTTS.
+
+    Antes la clave fb_oddsapi_btts_<sport> se sellaba tras el primer evento
+    y el segundo se saltaba como 'fresh'. Solo ligas con partidos hoy."""
+    import football_connectors as fc
+
+    monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+    monkeypatch.setenv("ODDS_API_KEY", "fake-key-btts")
+    ev_meta = {"ev1": ("Atalanta", "Genoa"), "ev2": ("Juventus", "Monza")}
+    calls = []
+
+    def fake_fetch(url, timeout=25):
+        calls.append(url)
+        if "/events/" in url:
+            eid = url.split("/events/")[1].split("/")[0]
+            home, away = ev_meta[eid]
+            return (200, {
+                "id": eid, "home_team": home, "away_team": away,
+                "bookmakers": [{"title": "FakeBook", "markets": [
+                    {"key": "btts", "outcomes": [
+                        {"name": "Yes", "price": 1.85}, {"name": "No", "price": 2.05}]}]}],
+            }, {"x-requests-remaining": "90"})
+        return (200, [
+            {"id": eid, "home_team": home, "away_team": away,
+             "bookmakers": [{"title": "FakeBook", "markets": [
+                 {"key": "h2h", "outcomes": [
+                     {"name": home, "price": 2.0}, {"name": away, "price": 3.0}]}]}]}
+            for eid, (home, away) in ev_meta.items()
+        ], {"x-requests-remaining": "95"})
+
+    monkeypatch.setattr(fc, "fetch_json", fake_fetch)
+    conn = _oddsapi_btts_conn()
+    try:
+        summary = {"errors": []}
+        result = fc._oddsapi_fallback(conn, "2026-12-14", [], summary)
+        assert summary["errors"] == []
+        assert "extra_pairs=4" in result
+        per_event = [u for u in calls if "/events/" in u]
+        assert len(per_event) == 2  # ambos eventos SA, no solo el primero
+        assert sum(1 for u in calls if "soccer_italy_serie_a/odds" in u) == 1
+        assert not any("soccer_epl" in u or "soccer_spain_la_liga" in u for u in calls)
+        for mid in (1, 2):
+            sels = {r[0] for r in conn.execute(
+                "SELECT selection FROM market_odds_ticks WHERE match_id=? AND market='BTTS'", (mid,))}
+            assert sels == {"yes", "no"}
+    finally:
+        conn.close()
+
+
+def test_oddsapi_btts_credit_guard_blocks_calls(monkeypatch):
+    """Con restantes < 40 la guarda bloquea toda llamada (cero gasto)."""
+    import football_connectors as fc
+
+    monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+    monkeypatch.setenv("ODDS_API_KEY", "fake-key-btts")
+    calls = []
+    monkeypatch.setattr(fc, "fetch_json", lambda url, timeout=25: calls.append(url) or (200, [], {}))
+    conn = _oddsapi_btts_conn()
+    try:
+        conn.execute("UPDATE rag_meta SET value='39' WHERE key='fb_oddsapi_remaining'")
+        conn.commit()
+        summary = {"errors": []}
+        result = fc._oddsapi_fallback(conn, "2026-12-14", [], summary)
+        assert result == "creditos_bajos"
+        assert calls == []
+        assert conn.execute("SELECT COUNT(*) FROM market_odds_ticks").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+

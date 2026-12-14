@@ -281,7 +281,7 @@ def _normalize_team_name(name: str) -> str:
         "inter": "internazionale", "brighton": "brighton hove albion", "milan": "ac milan",
         "man city": "manchester city", "man united": "manchester united",
         "tottenham": "tottenham hotspur", "leeds": "leeds united", "newcastle": "newcastle united",
-        "betis": "real betis", "celta": "celta vigo", "espanol": "espanyol",
+        "betis": "real betis", "celta": "celta vigo", "celta de vigo": "celta vigo", "espanol": "espanyol",
         "sociedad": "real sociedad", "ath bilbao": "athletic club", "ath madrid": "atletico madrid",
         "dortmund": "borussia dortmund", "leverkusen": "bayer leverkusen",
         "hamburg": "hamburg sv", "hoffenheim": "tsg hoffenheim", "monaco": "as monaco",
@@ -666,7 +666,7 @@ def sync_football_date(conn: sqlite3.Connection, date_iso: str, force: bool = Fa
 
     # Cuotas BTTS desde Flashscore (gratis, sin clave API, sin gastar creditos de Odds API).
     try:
-        _fs_summary = sync_flashscore_btts(_conn, _date)
+        _fs_summary = sync_flashscore_btts(conn, date_iso)
         summary["flashscore_btts"] = _fs_summary
     except Exception as _fsexc:
         summary["flashscore_btts"] = {"error": f"{type(_fsexc).__name__}: {_fsexc}"}
@@ -1615,36 +1615,62 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
                     break  # un libro por partido es suficiente
     # Mercados adicionales por evento (BTTS/DNB/DC): 3 creditos/evento (eu),
     # tope 10 eventos por sync, throttle 4h por deporte y guarda de creditos.
+    # El throttle se evalúa una vez por deporte y se sella al terminar ese
+    # deporte (no tras el primer evento, que bloqueaba el resto de la liga).
+    # Si BTTS ya tiene par real completo (p.ej. Flashscore), no se gasta.
     btts_inserted = 0
-    for code, sport, eid, mid in ev_matches[:10]:
+    _btts_attempted = 0
+    _by_sport: Dict[str, List[Tuple[str, str, str, int]]] = {}
+    for _ev in ev_matches:
+        _by_sport.setdefault(_ev[1], []).append(_ev)
+    _stop_btts = False
+    for sport, _sport_events in _by_sport.items():
+        if _stop_btts:
+            break
         bkey = f"fb_oddsapi_btts_{sport}"
         if _fresh(conn, bkey, ODDSAPI_TTL_S):
             continue
-        remaining = _meta_get(conn, "fb_oddsapi_remaining")
-        if remaining is not None:
+        _sport_called = False
+        for code, _sport, eid, mid in _sport_events:
+            if _btts_attempted >= 10:
+                _stop_btts = True
+                break
+            _has_btts = {
+                str(r[0]) for r in conn.execute(
+                    "SELECT DISTINCT selection FROM market_odds_ticks WHERE match_id=? AND market='BTTS'",
+                    (mid,)).fetchall()
+            }
+            if {"yes", "no"} <= _has_btts:
+                continue
+            remaining = _meta_get(conn, "fb_oddsapi_remaining")
+            if remaining is not None:
+                try:
+                    if int(float(remaining)) < ODDSAPI_MIN_REMAINING:
+                        _stop_btts = True
+                        break
+                except Exception:
+                    pass
+            params2 = {"apiKey": key, "regions": "eu", "markets": "btts,double_chance,draw_no_bet",
+                       "oddsFormat": "decimal"}
+            url2 = f"https://api.the-odds-api.com/v4/sports/{sport}/events/{eid}/odds?{urlencode(params2)}"
             try:
-                if int(float(remaining)) < ODDSAPI_MIN_REMAINING:
-                    break
-            except Exception:
-                pass
-        params2 = {"apiKey": key, "regions": "eu", "markets": "btts,double_chance,draw_no_bet",
-                   "oddsFormat": "decimal"}
-        url2 = f"https://api.the-odds-api.com/v4/sports/{sport}/events/{eid}/odds?{urlencode(params2)}"
-        try:
-            _st2, payload2, headers2 = fetch_json(url2)
-        except Exception as exc:
-            summary["errors"].append(f"oddsapi-btts {sport} {eid}: {type(exc).__name__}: {exc}")
-            continue
-        if headers2.get("x-requests-remaining"):
-            _meta_set(conn, "fb_oddsapi_remaining", str(headers2["x-requests-remaining"]))
-        _meta_set(conn, bkey, _now().isoformat())
-        for t in _parse_oddsapi_btts(payload2):
-            conn.execute(
-                "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (mid, t["market"], t["selection"], t["line"], t["bookmaker"],
-                 float(t["odds_decimal"]), t["odds_input"], _now().isoformat()))
-            btts_inserted += 1
+                _st2, payload2, headers2 = fetch_json(url2)
+            except Exception as exc:
+                summary["errors"].append(f"oddsapi-btts {sport} {eid}: {type(exc).__name__}: {exc}")
+                continue
+            _btts_attempted += 1
+            _sport_called = True
+            if headers2.get("x-requests-remaining"):
+                _meta_set(conn, "fb_oddsapi_remaining", str(headers2["x-requests-remaining"]))
+            for t in _parse_oddsapi_btts(payload2):
+                conn.execute(
+                    "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (mid, t["market"], t["selection"], t["line"], t["bookmaker"],
+                     float(t["odds_decimal"]), t["odds_input"], _now().isoformat()))
+                btts_inserted += 1
+        if _sport_called:
+            _meta_set(conn, bkey, _now().isoformat())
     conn.commit()
     base_msg = f"ok_insertadas={inserted_total}" if inserted_total else "sin_datos"
     return f"{base_msg} extra_pairs={btts_inserted}" if ev_matches else base_msg
