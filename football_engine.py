@@ -37,7 +37,7 @@ KELLY_CAP = 0.03          # fraccion maxima de banca
 KELLY_FRACTION = 0.25     # quarter-Kelly
 MAX_FAVORITE_DECIMAL = 1.36  # piso de cuota -278: nada por debajo de 1.36 (mercados con cuota real)
 MAX_PICK_ODDS = 2.30         # techo del pick unico: nada especulativo sobre 2.30
-PREFERRED_MAX_ODDS = 1.85    # banda preferida (probable/contenida) si hay candidatos ahi
+PREFERRED_MAX_ODDS = 1.85    # referencia descriptiva para razones (cuota contenida); NO restringe el pool de seleccion
 BTTS_NO_ODDS_MIN_PROB = 0.60  # BTTS sin cuota: prob. minima del modelo para pick modelo-only
 BTTS_NO_ODDS_STAKE_UNITS = 1.0  # stake plano (unidades) del pick BTTS sin cuota
 
@@ -948,7 +948,7 @@ GOALS_MARKETS = ("OU", "BTTS")
 RESULT_MARKETS = ("1X2", "DC", "DNB", "AH")
 
 
-PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2")
+PICK_MARKETS = ("OU", "BTTS", "DNB", "AH", "1X2", "DC")
 QUALITY_MIN_EV_PCT = 3.0        # EV neto minimo para que un candidato sea "convincing"
 QUALITY_MIN_EDGE_CONS_PP = 1.5  # ventaja conservadora minima vs Shin/Power (pp)
 TRAP_EXTREME_PP = 15.0          # friccion modelo-mercado >=15pp: partido trampa, descartar
@@ -967,9 +967,10 @@ def select_top_pick(rows: List[Dict[str, Any]],
     cuota en [1.36, max_odds=2.30] (-278..+130), accion != veto y breaker no
     pausado. Excepcion BTTS sin cuota: Ambos Marcan Si/No con prob. del
     modelo >=60%, sin EV ni cuota (nunca se inventan: ev_pct queda en None
-    y el proxy (prob-0.5)*100 solo ordena el ranking interno). Si hay
-    candidatos reales en la banda preferida (<=1.85) el pool se restringe
-    a ella (el BTTS sin cuota compite solo si no hay preferidos reales).
+    y el proxy (prob-0.5)*100 solo ordena el ranking interno). Todos los
+    candidatos aprobados compiten en un pool unico con el mismo peso de
+    mercado: sin jerarquia por cuota (1.86-2.30 y BTTS sin cuota >=60%
+    no se descartan por existir opciones <=1.85).
     Score final = score anti-correlacion x probabilidad estimada
     (solidez): edge_i - 0.45*sum_j|corr(i,j)|*max(edge_j,0), luego
     x prob_i para preferir opciones probables y contenidas sobre cuotas
@@ -1026,10 +1027,9 @@ def select_top_pick(rows: List[Dict[str, Any]],
         eligible.append(r)
     if not eligible:
         return None
-    _preferred = [r for r in eligible
-                  if r.get("odds") is not None and float(r["odds"]) <= PREFERRED_MAX_ODDS]
-    if _preferred:
-        eligible = _preferred
+    # Igualdad de prioridad: pool unico, sin exclusion por banda <=1.85.
+    # Mandan los filtros ya aplicados (trampa, anti-steam, breaker, piso/
+    # techo y BTTS >=60% sin cuota) y el score anti-correlacion x prob.
 
     def _edge(r) -> float:
         if r.get("ev_pct") is not None:

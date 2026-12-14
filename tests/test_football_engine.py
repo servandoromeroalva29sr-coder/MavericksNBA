@@ -471,7 +471,7 @@ def test_select_top_pick_odds_cap_and_solidity():
     assert pick["max_odds"] == 2.30
     # Solo cuotas largas (>2.30) -> sin pick forzado.
     assert select_top_pick([rows[0]]) is None
-    # Dentro de la banda preferida (<=1.85) manda la solidez x prob:
+    # Pool unico: manda la solidez x prob (sin jerarquia por cuota):
     # favorito probable con EV moderado gana a dog contenida con mas EV.
     rows2 = [
         {"market": "1X2", "selection": "home", "label": "Fav", "prob": 0.68, "odds": 1.45,
@@ -1602,5 +1602,41 @@ def test_analyze_match_btts_without_odds_can_be_picked():
     flat = analyze_match(1.35, 1.35, odds_map={})
     assert all(float(r["prob"]) < 0.60 for r in flat["rows"] if r["market"] == "BTTS")
     assert select_top_pick(flat["rows"]) is None
+
+
+def test_select_no_preferred_hierarchy_longer_odds_best_score_wins():
+    """Pool unico: una cuota <=1.85 ya no desplaza por jerarquia a un
+    candidato 1.86-2.30 con mejor score (antes quedaba excluido)."""
+    from football_engine import select_top_pick
+    rows = [
+        {"market": "1X2", "selection": "home", "label": "Local (1X2)", "prob": 0.68,
+         "odds": 1.50, "ev_pct": 6.0, "kelly": 0.02, "stake_factor": 1.0,
+         "action": "allow", "edge_cons_pp": 5.0},
+        {"market": "AH", "selection": "away", "label": "Visitante (+1.5 AH)", "line": 1.5,
+         "prob": 0.60, "odds": 2.10, "ev_pct": 18.0, "kelly": 0.03, "stake_factor": 1.0,
+         "action": "allow", "edge_cons_pp": 6.0},
+    ]
+    pick = select_top_pick(rows, corr_matrix={"1X2:home|AH:away": 0.0})
+    assert pick is not None and pick["market"] == "AH" and pick["odds"] == 2.10
+
+
+def test_select_btts_no_odds_competes_equal_with_preferred():
+    """Pool unico: BTTS sin cuota (>=60%) compite en igualdad con una
+    opcion real <=1.85 y gana por score, sin exclusion previa."""
+    from football_engine import select_top_pick
+    rows = [
+        {"market": "OU", "selection": "over", "label": "Más de 2.5 goles", "line": 2.5,
+         "prob": 0.60, "odds": 1.70, "ev_pct": 5.0, "kelly": 0.02, "stake_factor": 1.0,
+         "action": "allow", "edge_cons_pp": 4.0},
+        {"market": "BTTS", "selection": "yes", "label": "Ambos Marcan · Sí", "line": None,
+         "prob": 0.70, "push": 0.0, "p_model_raw": 0.70, "odds": None, "ev_pct": None,
+         "kelly": 0.0, "stake_factor": 1.0, "action": "allow",
+         "edge_cons_pp": None, "fair_shin": None, "fair_power": None,
+         "no_odds_model": True},
+    ]
+    pick = select_top_pick(rows, corr_matrix={"OU:over|BTTS:yes": 0.0})
+    assert pick is not None and pick["market"] == "BTTS" and pick["selection"] == "yes"
+    assert pick["odds"] is None and pick["ev_pct"] is None
+    assert pick["no_odds_model"] is True and pick["stake_units"] == 1.0
 
 
