@@ -31,13 +31,20 @@ shutil.copy2(src, dst)
 c = sqlite3.connect(dst)
 essential = {"games","market_lines","market_lines_history","predictions",
     "teams","team_stats","daily_top3","daily_parlay","parlays",
-    "model_weights","ruleset_versions","settings_meta"}
+    "model_weights","ruleset_versions","settings_meta",
+    "injuries_log","training_samples"}
 tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
 for t in tables:
     if t == "sqlite_sequence":
         continue
     if t not in essential:
         c.execute("DROP TABLE IF EXISTS " + t)
+# injuries_log deduplicado: ultimo snapshot por partido/jugador/equipo
+# (la tabla acumula cientos de miles de snapshots; sin esto la slim de
+# Render quedaba sin bajas y las probs/EV diferian del local).
+if "injuries_log" in tables:
+    c.execute("DELETE FROM injuries_log WHERE id NOT IN "
+              "(SELECT MAX(id) FROM injuries_log GROUP BY game_id, player_name, team_abbr)")
 c.commit()
 c.execute("VACUUM")
 print(c.execute("PRAGMA integrity_check").fetchone()[0])
