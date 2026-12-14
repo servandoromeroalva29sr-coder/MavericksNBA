@@ -2608,7 +2608,9 @@ def _game_card(
     return {
         "game_id": game["game_id"],
         "date": game.get("game_date"),
-        "time": game.get("start_time"),
+        # start_time en BD ya es ISO completo (Fase 7); la UI muestra HH:MM.
+        # _time_only tambien deja pasar registros viejos solo-hora intactos.
+        "time": _time_only(str(game.get("start_time") or "")),
         "home": game["home_abbr"],
         "away": game["away_abbr"],
         "home_name": team_name(game["home_abbr"]),

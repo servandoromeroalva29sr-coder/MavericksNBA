@@ -137,16 +137,30 @@ def _as_int(value: Any) -> Optional[int]:
         return None
 
 
-def _iso_local_time(value: Optional[str]) -> Optional[str]:
+def _iso_local_datetime(value: Optional[str]) -> Optional[str]:
+    """ISO local completo 'YYYY-MM-DDTHH:MM:SS' desde un timestamp fuente.
+
+    Fase 7: antes solo se guardaba HH:MM (perdia la fecha y rompia
+    ventanas temporales que comparan datetime(start_time)). Ahora se
+    conserva fecha+hora local naive, consistente con game_date local
+    de los parsers. Registros viejos solo-hora siguen siendo legibles
+    por los consumidores (capture_closing combina game_date+hora).
+    """
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is not None:
-            parsed = parsed.astimezone()
-        return parsed.strftime("%H:%M")
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _iso_local_time(value: Optional[str]) -> Optional[str]:
+    """Compatibilidad: solo HH:MM desde _iso_local_datetime."""
+    iso = _iso_local_datetime(value)
+    return iso[11:16] if iso else None
 
 
 def _state(status: Dict[str, Any]) -> str:
@@ -278,7 +292,7 @@ def _parse_espn_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[
         "game_id": event_id,
         "source_game_id": event_id,
         "game_date": scheduled_date,
-        "start_time": _iso_local_time(event.get("date")),
+        "start_time": _iso_local_datetime(event.get("date")),
         "season": str((event.get("season") or {}).get("year") or ""),
         "home_abbr": home_abbr,
         "away_abbr": away_abbr,
@@ -312,7 +326,7 @@ def _parse_oddsapi_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Di
         "game_id": event_id,
         "source_game_id": str(event.get("id") or ""),
         "game_date": scheduled_date,
-        "start_time": _iso_local_time(commence_time),
+        "start_time": _iso_local_datetime(commence_time),
         "season": nba_season_str(date.fromisoformat(scheduled_date)),
         "home_abbr": home_abbr,
         "away_abbr": away_abbr,
@@ -415,7 +429,7 @@ def _parse_nba_scoreboard(payload: Dict[str, Any], scheduled_date: str) -> List[
             "game_id": str(event.get("gameId") or ""),
             "source_game_id": str(event.get("gameId") or ""),
             "game_date": scheduled_date,
-            "start_time": _iso_local_time(event.get("gameTimeUTC")),
+            "start_time": _iso_local_datetime(event.get("gameTimeUTC")),
             "season": str(event.get("seasonYear") or ""),
             "home_abbr": _team_abbr(home),
             "away_abbr": _team_abbr(away),
@@ -1098,7 +1112,13 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
             if not start_time or not game_date:
                 continue
             try:
-                start_dt = datetime.fromisoformat(f"{game_date}T{start_time}")
+                raw_start = str(start_time)
+                if "T" in raw_start:  # formato nuevo ISO completo (Fase 7)
+                    start_dt = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                    if start_dt.tzinfo is not None:
+                        start_dt = start_dt.astimezone().replace(tzinfo=None)
+                else:  # formato viejo solo-hora: combinar con game_date
+                    start_dt = datetime.fromisoformat(f"{game_date}T{raw_start}")
                 time_until_start = (start_dt - now).total_seconds() / 3600
                 if 0 <= time_until_start <= 2.0:
                     self.db.freeze_market_lines(game["game_id"])
@@ -1251,14 +1271,19 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
         query_fn = getattr(self.db, "query", None)
         if not callable(query_fn):
             return {"attempted": 0, "saved": 0, "errors": ["bd sin query()"]}
+        # Elegibilidad: source_game_id presente, o game_id numerico ESPN
+        # (los finalizados historicos ESPN tienen game_id=event_id aunque
+        # source_game_id quedo NULL en merges antiguos; verificado en BD).
         base_where = (
-            "lower(status)='final' AND source_game_id IS NOT NULL "
-            "AND source_game_id != ''"
+            "lower(status)='final' AND ("
+            "(source_game_id IS NOT NULL AND source_game_id != '') "
+            "OR (game_id NOT GLOB '*[^0-9]*' AND length(game_id) >= 5))"
         )
         rows: List[Dict[str, Any]] = []
         try:
             rows = query_fn(
-                f"SELECT game_id, source_game_id FROM games WHERE {base_where} "
+                f"SELECT game_id, COALESCE(NULLIF(source_game_id,''), game_id) AS espn_id "
+                f"FROM games WHERE {base_where} "
                 "AND (boxscore_json IS NULL OR length(boxscore_json) <= 2 "
                 "OR json_extract(boxscore_json, '$.players') IS NULL) "
                 "ORDER BY game_date DESC LIMIT ?",
@@ -1266,7 +1291,8 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
             )
         except Exception:
             rows = query_fn(
-                f"SELECT game_id, source_game_id FROM games WHERE {base_where} "
+                f"SELECT game_id, COALESCE(NULLIF(source_game_id,''), game_id) AS espn_id "
+                f"FROM games WHERE {base_where} "
                 "AND (boxscore_json IS NULL OR length(boxscore_json) <= 2) "
                 "ORDER BY game_date DESC LIMIT ?",
                 (limit_n,),
@@ -1275,7 +1301,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
         errors: List[str] = []
         for row in rows:
             game_id = str(row.get("game_id") or "")
-            espn_id = str(row.get("source_game_id") or "")
+            espn_id = str(row.get("espn_id") or row.get("source_game_id") or "")
             if not game_id or not espn_id:
                 continue
             try:
