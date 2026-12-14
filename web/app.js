@@ -2555,6 +2555,8 @@
     if (idx < 0) idx = 0;
     idx = Math.max(0, Math.min(stops.length - 1, idx + step));
     footballDate = stops[idx];
+    const _td = new Date(); _td.setDate(_td.getDate() + 1);
+    footballTomorrow = footballDate === `${_td.getFullYear()}-${String(_td.getMonth()+1).padStart(2,"0")}-${String(_td.getDate()).padStart(2,"0")}`;
     footballOpenId = null;
     loadFootball();
   }
