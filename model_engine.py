@@ -995,6 +995,7 @@ def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
     off_total = 0.0
     def_total = 0.0
     uncertainty = 0.0
+    minute_share = 0.0
     details: List[Dict[str, Any]] = []
     seen = set()
     for inj in injuries or []:
@@ -1027,6 +1028,19 @@ def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
         def_total += def_impact * mult
         uncertain = impact * max(0.0, 1.0 - mult)
         uncertainty += uncertain
+        # Share de minutos perdido (ponderado por probabilidad de estatus):
+        # solo con dato real (contexto de uso o minutos/partido); sin dato
+        # aporta 0 y el pace no se ajusta (sin constante inventada).
+        _ctx = inj.get("player_context") or {}
+        _share = None
+        if _ctx.get("minutes_share_pct") is not None:
+            _share = float(_ctx["minutes_share_pct"]) / 100.0
+        elif inj.get("minutes_per_game"):
+            _share = float(inj["minutes_per_game"]) / 240.0
+        elif _ctx.get("minutes_per_game"):
+            _share = float(_ctx["minutes_per_game"]) / 240.0
+        lost_share = float(_share or 0.0) * mult
+        minute_share += lost_share
         details.append(
             {
                 "player_name": name,
@@ -1034,6 +1048,7 @@ def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
                 "impact_pts": round(applied_impact, 2),
                 "off_impact_pts": round(off_impact * mult, 2),
                 "def_impact_pts": round(def_impact * mult, 2),
+                "minutes_share": round(lost_share, 4),
                 "uncertainty_pts": round(uncertain, 2),
                 "base_impact_pts": round(impact, 2),
                 "status_multiplier": mult,
@@ -1055,9 +1070,15 @@ def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
         def_impact = float(p.get("def_impact_pts") or impact * 0.52)
         off_total += off_impact
         def_total += def_impact
+        _mctx = p.get("player_context") or {}
+        if _mctx.get("minutes_share_pct") is not None:
+            minute_share += float(_mctx["minutes_share_pct"]) / 100.0
+        elif p.get("minutes_per_game") or _mctx.get("minutes_per_game"):
+            minute_share += float(p.get("minutes_per_game") or _mctx.get("minutes_per_game")) / 240.0
         details.append({
             "player_name": name, "status": "out", "impact_pts": impact,
             "off_impact_pts": off_impact, "def_impact_pts": def_impact,
+            "minutes_share": round(float(_mctx.get("minutes_share_pct") or 0) / 100.0, 4),
             "uncertainty_pts": 0.0,
             "base_impact_pts": impact, "status_multiplier": 1.0,
             "reason": "Baja manual confirmada", "source": "manual", "manual": True,
@@ -1088,7 +1109,243 @@ def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
         "off": round(off_total * depth_factor, 2),
         "def": round(def_total * depth_factor, 2),
         "uncertainty": round(uncertainty * depth_factor, 2),
+        "minute_share": round(minute_share, 4),
         "details": details,
+    }
+
+
+# ============================================================================
+# Fase 3: agregados por jugador desde boxscore (uso/minutos as-of) e impacto
+# por reemplazo. Sin datos suficientes se devuelve None y el llamador usa
+# el fallback por estatus existente (nunca se inventan estadisticas).
+# ============================================================================
+PLAYER_USAGE_MIN_MINUTES = 60.0   # muestra minima total para impactar por uso
+PLAYER_USAGE_MIN_GAMES = 3
+
+
+def normalize_player_name(name: Any) -> str:
+    """Clave canonica de jugador: minusculas, sin sufijos jr/sr/ii/iii/iv."""
+    text = str(name or "").strip().lower()
+    for ch in (".", ",", "'", "\u2019"):
+        text = text.replace(ch, "")
+    parts = [p for p in text.split() if p not in ("jr", "sr", "ii", "iii", "iv")]
+    return " ".join(parts)
+
+
+def _parse_minutes_value(value: Any) -> Optional[float]:
+    """Minutos ESPN: '33', 33.5 o '33:24' -> minutos decimales."""
+    if value is None:
+        return None
+    if isinstance(value, str) and ":" in value:
+        mm_s, _, ss_s = value.partition(":")
+        try:
+            return float(mm_s) + float(ss_s) / 60.0
+        except ValueError:
+            return None
+    return _float_or_none(value)
+
+
+def parse_player_lines(boxscore: Any, team_abbr: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lineas por jugador desde el boxscore almacenado, sin inventar claves.
+
+    Forma A (cruda ESPN en boxscore_json): players[].statistics[0] con
+    keys [minutes, points, fieldGoalsMade-fieldGoalsAttempted,
+    threePointFieldGoalsMade-..., freeThrowsMade-..., rebounds, assists,
+    turnovers, steals, blocks, offensiveRebounds, defensiveRebounds,
+    fouls, plusMinus] y athletes[].stats alineados por indice.
+    Forma B (LiveConnector): box[].players[] con solo name/min/pts/reb/
+    ast/fg/pf/pm -> el resto queda en None (parcial explicito).
+    """
+    target = normalize_abbr(team_abbr) if team_abbr else None
+    out: List[Dict[str, Any]] = []
+    if not isinstance(boxscore, dict):
+        return out
+    blocks = boxscore.get("players") or []
+    if isinstance(blocks, dict):
+        blocks = list(blocks.values())
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        b_team = normalize_abbr(str((block.get("team") or {}).get("abbreviation") or ""))
+        if target and b_team != target:
+            continue
+        stat_block = (block.get("statistics") or [{}])[0] if block.get("statistics") else {}
+        keys = list(stat_block.get("keys") or [])
+        for athlete_row in stat_block.get("athletes") or []:
+            if not isinstance(athlete_row, dict):
+                continue
+            athlete = athlete_row.get("athlete") or {}
+            name = athlete.get("displayName") or athlete.get("fullName") or ""
+            if not name:
+                continue
+            vals = athlete_row.get("stats") or []
+            by_key = {k: (vals[i] if i < len(vals) else None) for i, k in enumerate(keys)}
+            fgm, fga = parse_made_attempted(by_key.get("fieldGoalsMade-fieldGoalsAttempted"))
+            fg3m, fg3a = parse_made_attempted(by_key.get("threePointFieldGoalsMade-threePointFieldGoalsAttempted"))
+            ftm, fta = parse_made_attempted(by_key.get("freeThrowsMade-freeThrowsAttempted"))
+            out.append({
+                "name": str(name), "team_abbr": b_team,
+                "minutes": _parse_minutes_value(by_key.get("minutes")),
+                "pts": _float_or_none(by_key.get("points")),
+                "fgm": fgm, "fga": fga, "fg3m": fg3m, "fg3a": fg3a,
+                "ftm": ftm, "fta": fta,
+                "reb": _float_or_none(by_key.get("rebounds")),
+                "ast": _float_or_none(by_key.get("assists")),
+                "tov": _float_or_none(by_key.get("turnovers")),
+                "stl": _float_or_none(by_key.get("steals")),
+                "blk": _float_or_none(by_key.get("blocks")),
+                "oreb": _float_or_none(by_key.get("offensiveRebounds")),
+                "dreb": _float_or_none(by_key.get("defensiveRebounds")),
+                "pf": _float_or_none(by_key.get("fouls")),
+                "partial": False,
+            })
+    if out:
+        return out
+    for block in boxscore.get("box") or []:
+        if not isinstance(block, dict) or not block.get("team"):
+            continue
+        b_team = normalize_abbr(str(block["team"]))
+        if target and b_team != target:
+            continue
+        for p in block.get("players") or []:
+            if not isinstance(p, dict) or not p.get("name"):
+                continue
+            fgm, fga = parse_made_attempted(p.get("fg"))
+            out.append({
+                "name": str(p["name"]), "team_abbr": b_team,
+                "minutes": _parse_minutes_value(p.get("min")),
+                "pts": _float_or_none(p.get("pts")),
+                "fgm": fgm, "fga": fga, "fg3m": None, "fg3a": None,
+                "ftm": None, "fta": None,
+                "reb": _float_or_none(p.get("reb")), "ast": _float_or_none(p.get("ast")),
+                "tov": None, "stl": None, "blk": None, "oreb": None, "dreb": None,
+                "pf": _float_or_none(p.get("pf")), "partial": True,
+            })
+    return out
+
+
+def aggregate_player_usage(games: Sequence[Dict[str, Any]], team_abbr: str,
+                           before_date: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """Acumula minutos/uso por jugador SOLO con partidos < before_date.
+
+    games: filas como las de Database.get_team_game_history (game_date,
+    home/away_abbr, boxscore decodificado). Devuelve por nombre canonico:
+    gp, minutos totales y por partido, medias (pts/ast/reb/dreb/stl/blk/
+    oreb), posesiones de jugador y shares (minutos y posesiones sobre los
+    totales del equipo en los partidos jugados por el jugador).
+    """
+    target = normalize_abbr(team_abbr)
+    acc: Dict[str, Dict[str, Any]] = {}
+    for row in games or []:
+        gdate = str(row.get("game_date") or "")
+        if before_date and gdate and gdate >= str(before_date):
+            continue  # as-of estricto: sin fuga de datos futuros
+        lines = parse_player_lines(row.get("boxscore") or {}, target)
+        if not lines:
+            continue
+        totals_by_team = team_totals_from_boxscore(row.get("boxscore") or {})
+        team_poss_g = possessions_from_totals(totals_by_team.get(target))
+        team_min_g = sum(float(l["minutes"]) for l in lines if l.get("minutes"))
+        for line in lines:
+            minutes = float(line.get("minutes") or 0.0)
+            if minutes <= 0:
+                continue
+            key = normalize_player_name(line.get("name"))
+            if not key:
+                continue
+            a = acc.setdefault(key, {
+                "name": line["name"], "team_abbr": target, "gp": 0,
+                "minutes": 0.0, "pts": 0.0, "ast": 0.0, "reb": 0.0, "dreb": 0.0,
+                "oreb": 0.0, "stl": 0.0, "blk": 0.0, "poss": 0.0, "poss_games": 0,
+                "team_min_games": 0.0, "team_poss_games": 0.0,
+            })
+            a["name"] = line["name"]
+            a["gp"] += 1
+            a["minutes"] += minutes
+            for src, dst in (("pts", "pts"), ("ast", "ast"), ("reb", "reb"),
+                             ("dreb", "dreb"), ("oreb", "oreb"), ("stl", "stl"), ("blk", "blk")):
+                v = _float_or_none(line.get(src))
+                if v is not None:
+                    a[dst] += v
+            poss_line = possessions_from_totals({
+                "fga": line.get("fga"), "fta": line.get("fta"),
+                "oreb": line.get("oreb"), "tov": line.get("tov"),
+            })
+            if poss_line is not None:
+                a["poss"] += float(poss_line)
+                a["poss_games"] += 1
+            if team_min_g > 0:
+                a["team_min_games"] += float(team_min_g)
+            if team_poss_g is not None:
+                a["team_poss_games"] += float(team_poss_g)
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, a in acc.items():
+        gp = max(int(a["gp"]), 1)
+        minutes_share = (a["minutes"] / a["team_min_games"]) if a["team_min_games"] > 0 else None
+        poss_share = (a["poss"] / a["team_poss_games"]) if a["poss_games"] and a["team_poss_games"] > 0 else None
+        usage_est = None
+        if a["poss_games"] and a["minutes"] > 0 and a["team_min_games"] > 0 and a["team_poss_games"] > 0:
+            # Uso proxy: posesiones por minuto del jugador vs. jugador medio
+            # (media = 20%). Solo ordena el factor de uso de estimate_*.
+            ratio = (a["poss"] / a["minutes"]) / (a["team_poss_games"] / a["team_min_games"])
+            usage_est = clamp(20.0 * ratio, 0.0, 45.0)
+        out[key] = {
+            "name": a["name"], "team_abbr": target, "gp": int(a["gp"]),
+            "minutes_total": round(float(a["minutes"]), 1),
+            "mpg": round(float(a["minutes"]) / gp, 2),
+            "pts_pg": round(float(a["pts"]) / gp, 2),
+            "ast_pg": round(float(a["ast"]) / gp, 2),
+            "reb_pg": round(float(a["reb"]) / gp, 2),
+            "dreb_pg": round(float(a["dreb"]) / gp, 2),
+            "oreb_pg": round(float(a["oreb"]) / gp, 2),
+            "stl_pg": round(float(a["stl"]) / gp, 2),
+            "blk_pg": round(float(a["blk"]) / gp, 2),
+            "poss_pg": round(float(a["poss"]) / gp, 2) if a["poss_games"] else None,
+            "minutes_share": minutes_share,
+            "poss_share": poss_share,
+            "usage_est": usage_est,
+        }
+    return out
+
+
+def usage_injury_profile(agg: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Perfil de baja desde agregados reales de uso (o None -> fallback).
+
+    Reutiliza estimate_injury_profile (aporte vs. nivel de reemplazo
+    -2.0 pts/100, factor de minutos) alimentado con medias reales por
+    partido. Exige muestra minima (minutos/partidos): sin ella devuelve
+    None y el llamador conserva la estimacion por estatus existente.
+    """
+    if not agg:
+        return None
+    if float(agg.get("minutes_total") or 0) < PLAYER_USAGE_MIN_MINUTES:
+        return None
+    if int(agg.get("gp") or 0) < PLAYER_USAGE_MIN_GAMES:
+        return None
+    player = {
+        "pts": agg.get("pts_pg"), "ast": agg.get("ast_pg"), "reb": agg.get("reb_pg"),
+        "dreb": agg.get("dreb_pg"), "stl": agg.get("stl_pg"), "blk": agg.get("blk_pg"),
+        "min": agg.get("mpg"), "gp": agg.get("gp"),
+        "usg": agg.get("usage_est") or 0.0, "source": "boxscore_history",
+    }
+    prof = estimate_injury_profile(player)
+    ctx = dict(prof.get("player_context") or {})
+    ctx.update({
+        "gp_sample": int(agg.get("gp") or 0),
+        "minutes_total": float(agg.get("minutes_total") or 0.0),
+        "minutes_share_pct": (round(100.0 * float(agg["minutes_share"]), 2)
+                              if agg.get("minutes_share") is not None else None),
+        "poss_share_pct": (round(100.0 * float(agg["poss_share"]), 2)
+                           if agg.get("poss_share") is not None else None),
+        "poss_per_game": agg.get("poss_pg"),
+        "usage_source": "boxscore_history",
+    })
+    return {
+        "impact_pts": prof["impact_pts"],
+        "off_impact_pts": prof["off_impact_pts"],
+        "def_impact_pts": prof["def_impact_pts"],
+        "player_context": ctx,
+        "minutes_share": agg.get("minutes_share"),
     }
 
 
@@ -1611,11 +1868,13 @@ def build_features(
     h["inj_def_pts"] = hi["def"]
     h["inj_total"] = hi["total"]
     h["inj_uncertainty"] = hi["uncertainty"]
+    h["inj_minute_share"] = hi.get("minute_share", 0.0)
     h["injuries"] = hi["details"]
     a["inj_off_pts"] = ai["off"]
     a["inj_def_pts"] = ai["def"]
     a["inj_total"] = ai["total"]
     a["inj_uncertainty"] = ai["uncertainty"]
+    a["inj_minute_share"] = ai.get("minute_share", 0.0)
     a["injuries"] = ai["details"]
 
     # Four Factors: capa UNICA en project() (matchup asimetrico). Aqui solo
@@ -1960,8 +2219,16 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     ft_adjustment = 1.0 - (FT_FACTOR - 0.44) * 0.5  # ~0.99
     poss = base_poss * ft_adjustment
     
-    # Ajuste por bajas (reduce ritmo ligeramente)
-    poss -= 0.04 * (float(h.get("inj_total") or 0) + float(a.get("inj_total") or 0))
+    # Ritmo y bajas (Fase 3): sin share de minutos perdido el ritmo no se
+    # toca (sin dato no se inventa efecto). Con dato: poss *= 1 - f*share,
+    # f=pace_injury_factor (default 0.10, calibrable): perder el 13% de
+    # los minutos en iniciadores baja ~1.3% el ritmo (~1.3 posesiones).
+    _inj_share = clamp(
+        float(h.get("inj_minute_share") or 0.0) + float(a.get("inj_minute_share") or 0.0),
+        0.0, 0.60,
+    )
+    _pace_inj_factor = clamp(float(w.get("pace_injury_factor", 0.10)), 0.0, 0.30)
+    poss *= (1.0 - _pace_inj_factor * _inj_share)
     poss = clamp(poss, 92.0, 108.0)
 
     injury_factor = float(w.get("injury_factor", DEFAULT_WEIGHTS["injury_factor"]))
@@ -2008,20 +2275,15 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
         is_b2b_away_return=is_b2b_away_return,
     )
     
-    # Rotation adjustments from injuries
-    injuries_list = []
-    for inj in h.get("injuries", []):
-        injuries_list.append({**inj, "team_abbr": h.get("abbr", "")})
-    for inj in a.get("injuries", []):
-        injuries_list.append({**inj, "team_abbr": a.get("abbr", "")})
-    
-    rotation_home = rotation_adjustment(injuries_list, h.get("abbr", ""))
-    rotation_away = rotation_adjustment(injuries_list, a.get("abbr", ""))
-    
-    # Apply situational and rotation adjustments to efficiencies
+    # Bajas: UNA sola capa (Fase 3). El impacto ya entro en las bases
+    # (h_off_base/a_def_base de arriba, con injury_factor). La antigua
+    # segunda pasada por rotation_adjustment volvia a restar el mismo
+    # impacto (mas penalizacion plana por jugador): eliminada de aqui.
+    # calculate_situational_efficiencies conserva sus parametros de
+    # rotacion por compatibilidad de API, pero project ya no los alimenta.
     h_off, h_def, a_off, a_def = calculate_situational_efficiencies(
         h_off_base, h_def_base, a_off_base, a_def_base,
-        situational_adj, rotation_home, rotation_away,
+        situational_adj, {}, {},
     )
     
     # Eficiencia esperada centrada en liga: PPP = o_A + d_B - L

@@ -33,6 +33,9 @@ from model_engine import (
     team_totals_from_boxscore,
     game_minutes,
     possessions_from_totals,
+    aggregate_player_usage,
+    usage_injury_profile,
+    normalize_player_name,
 )
 
 # Estados en los que todavía no ha empezado el partido. Fuera de esta lista la
@@ -1334,6 +1337,51 @@ def _overlay_boxscore_history(db: Any, stats: Dict[str, Any], abbr: str,
     return merged
 
 
+def _enrich_injuries_with_usage(db: Any, injuries: List[Dict[str, Any]],
+                                game_date: Optional[str]) -> List[Dict[str, Any]]:
+    """Impacto por uso real cuando hay historial as-of del jugador.
+
+    Por equipo se agrega el historial finalizado previo (get_team_game_
+    history, game_date < fecha del partido: sin fuga) una sola vez. Si el
+    agregado alcanza la muestra minima, se reemplazan impact/off/def por
+    el perfil por uso (vs. reemplazo) y el contexto queda marcado
+    usage_source=boxscore_history. Sin historial suficiente se conserva
+    tal cual la estimacion por estatus del registro (fallback explicito).
+    No escribe en injuries_log: solo enriquece la lista en memoria.
+    """
+    getter = getattr(db, "get_team_game_history", None)
+    if not callable(getter):
+        return injuries
+    cache: Dict[str, Dict[str, Any]] = {}
+    out: List[Dict[str, Any]] = []
+    for inj in list(injuries or []):
+        abbr = normalize_abbr(str(inj.get("team_abbr") or ""))
+        if not abbr:
+            out.append(inj)
+            continue
+        if abbr not in cache:
+            try:
+                rows = getter(abbr, game_date, 82)
+            except Exception:
+                rows = []
+            cache[abbr] = aggregate_player_usage(rows or [], abbr, before_date=game_date)
+        agg = cache[abbr].get(normalize_player_name(inj.get("player_name")))
+        prof = usage_injury_profile(agg) if agg else None
+        if not prof:
+            out.append(inj)
+            continue
+        ctx = {**(inj.get("player_context") or {}), **(prof.get("player_context") or {})}
+        out.append({
+            **inj,
+            "impact_pts": prof["impact_pts"],
+            "off_impact_pts": prof["off_impact_pts"],
+            "def_impact_pts": prof["def_impact_pts"],
+            "minutes_per_game": ctx.get("minutes_per_game"),
+            "player_context": ctx,
+        })
+    return out
+
+
 def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter] = None) -> Dict[str, Any]:
     """Analiza un partido y devuelve predicciones, probabilidades, picks y explicación."""
     if ro_adapter is not None:
@@ -1359,6 +1407,9 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         injury for injury in db.get_latest_injuries(str(game["game_id"]))
         if normalize_abbr(injury.get("team_abbr")) in participating_teams
     ]
+    # Impacto por uso/minutos reales cuando el historial as-of lo permite;
+    # sin muestra se mantiene la estimacion por estatus del registro.
+    injuries = _enrich_injuries_with_usage(db, injuries, game.get("game_date"))
     raw_lines = db.get_market_lines(str(game["game_id"]))
     lines, odds = _market_inputs(raw_lines)
     
