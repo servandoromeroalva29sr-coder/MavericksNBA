@@ -112,7 +112,10 @@ def maintain(db) -> Dict[str, Any]:
     except Exception as exc:
         actions["settle_error"] = str(exc)
     try:
-        actions["closing"] = (db.capture_closing_for_scheduled() or {}).get("updated")
+        # capture_closing_for_scheduled devuelve int (lineas copiadas);
+        # se acepta tambien dict legacy con clave "updated".
+        _closed = db.capture_closing_for_scheduled()
+        actions["closing"] = _closed if isinstance(_closed, int) else (_closed or {}).get("updated")
     except Exception as exc:
         actions["closing_error"] = str(exc)
     rep = master_agent(db)

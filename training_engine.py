@@ -1562,6 +1562,263 @@ def performance_report(db) -> Dict[str, Any]:
     }
 
 
+def shadow_roi_report(db) -> Dict[str, Any]:
+    """ROI/CLV en sombra por mercado desde predicciones liquidadas.
+
+    Solo lectura. Definicion (sin inventar cuotas): apuesta flat 1u al
+    lado de mayor prob. almacenada por mercado, con la cuota decimal de
+    odds_json de esa prediccion; profit win=odds-1, loss=-1, push=0
+    (res_* ya liquidados en la BD: 1 gana el lado elegido, 0 pierde,
+    -1 push). Sin cuota o sin res se cuenta como omitido, nunca se
+    rellena. El subconjunto EV>0 usa EV sin termino push (las probs
+    guardadas no traen push por separado). CLV primario: recomputado
+    contra cierres REALES de market_lines (*_closing con odds decimales
+    >1 en ambos lados); sin cierre real no hay CLV (a diferencia del
+    fallback -110 historico de settle_predictions).
+    """
+    if not hasattr(db, "query"):
+        return {"available": False, "reason": "db sin query()"}
+    try:
+        rows = db.query(
+            "SELECT * FROM predictions WHERE settled=1 ORDER BY game_id"
+        )
+    except Exception as exc:
+        return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+    specs = [
+        ("ml", "prob_home_ml", "prob_away_ml", "res_ml", "ml:home", "ml:away", None),
+        ("spread", "prob_home_spread", "prob_away_spread", "res_spread",
+         "spread:home", "spread:away", "spread_line"),
+        ("total", "prob_over", "prob_under", "res_total",
+         "total:over", "total:under", "total_line"),
+        ("tt_home", "prob_home_tt_over", "prob_home_tt_under", "res_home_tt",
+         "tt_home:over", "tt_home:under", "home_tt_line"),
+        ("tt_away", "prob_away_tt_over", "prob_away_tt_under", "res_away_tt",
+         "tt_away:over", "tt_away:under", "away_tt_line"),
+    ]
+    # Cierres reales por partido (solo lectura de market_lines)
+    closing_by_game: Dict[str, Dict[str, float]] = {}
+    get_lines = getattr(db, "get_market_lines", None)
+    if callable(get_lines):
+        for r in rows:
+            gid = str(r.get("game_id") or "")
+            try:
+                lines = get_lines(gid) or {}
+            except Exception:
+                lines = {}
+            cmap: Dict[str, float] = {}
+            for key, v in lines.items():
+                sel = str(key).partition(":")[2]
+                if sel.endswith("_closing") and v.get("odds") is not None:
+                    try:
+                        ov = float(v["odds"])
+                    except (TypeError, ValueError):
+                        continue
+                    if 1.0 < ov <= 20.0:  # decimal real plausible; americano (+130) se descarta
+                        cmap[sel] = ov
+            if cmap:
+                closing_by_game[gid] = cmap
+
+    markets: Dict[str, Any] = {}
+    for market, pk_home, pk_away, rk, ok_home, ok_away, line_key in specs:
+        agg = {"bets": 0, "wins": 0, "losses": 0, "pushes": 0, "profit": 0.0,
+               "skipped_no_odds": 0, "skipped_no_res": 0, "skipped_no_line": 0,
+               "ev_bets": 0, "ev_profit": 0.0,
+               "clv_n_real": 0, "clv_pct_sum": 0.0, "clv_beat": 0}
+        for r in rows:
+            if line_key is not None and r.get(line_key) is None:
+                agg["skipped_no_line"] += 1
+                continue
+            res = r.get(rk)
+            if res is None:
+                agg["skipped_no_res"] += 1
+                continue
+            try:
+                odds_map = json.loads(r.get("odds_json") or "{}")
+            except Exception:
+                odds_map = {}
+            if not isinstance(odds_map, dict):
+                odds_map = {}
+            p_home = _safe_float(r.get(pk_home), 0.5)
+            p_away = _safe_float(r.get(pk_away), 1.0 - p_home)
+            side_home = p_home >= p_away
+            prob = p_home if side_home else p_away
+            odds_key = ok_home if side_home else ok_away
+            dec = (odds_map.get(odds_key) or {}).get("odds")
+            try:
+                dec_f = float(dec) if dec is not None else None
+            except (TypeError, ValueError):
+                dec_f = None
+            if dec_f is None or dec_f <= 1.0:
+                agg["skipped_no_odds"] += 1
+                continue
+            res_i = int(res)
+            profit = (dec_f - 1.0) if res_i == 1 else (-1.0 if res_i == 0 else 0.0)
+            agg["bets"] += 1
+            if res_i == 1:
+                agg["wins"] += 1
+            elif res_i == 0:
+                agg["losses"] += 1
+            else:
+                agg["pushes"] += 1
+            agg["profit"] += profit
+            ev_approx = prob * (dec_f - 1.0) - (1.0 - prob)
+            if ev_approx > 0:
+                agg["ev_bets"] += 1
+                agg["ev_profit"] += profit
+            # CLV recomputado solo con cierre realdecimal de ambos lados
+            cmap = closing_by_game.get(str(r.get("game_id") or ""), {})
+            sel_name = ok_home.split(":")[1] if side_home else ok_away.split(":")[1]
+            opp_name = ok_away.split(":")[1] if side_home else ok_home.split(":")[1]
+            closing_odds = cmap.get(f"{sel_name}_closing")
+            opp_odds = cmap.get(f"{opp_name}_closing")
+            if closing_odds and opp_odds:
+                if market == "ml":
+                    lines_map = {"ml_home": cmap.get("home_closing"), "ml_away": cmap.get("away_closing")}
+                elif market == "spread":
+                    lines_map = {"spread_home": cmap.get("home_closing"), "spread_away": cmap.get("away_closing")}
+                elif market == "total":
+                    lines_map = {"total_over": cmap.get("over_closing"), "total_under": cmap.get("under_closing")}
+                else:
+                    lines_map = {odds_key: closing_odds}
+                lines_map = {k: v for k, v in lines_map.items() if v is not None}
+                clv = calculate_clv_from_market(
+                    pick_key=odds_key, pick_odds=dec_f, pick_prob=prob,
+                    closing_lines=lines_map, market=market,
+                )
+                if clv:
+                    agg["clv_n_real"] += 1
+                    agg["clv_pct_sum"] += float(clv.get("clv_pct") or 0.0)
+                    if clv.get("beat_closing"):
+                        agg["clv_beat"] += 1
+        decided = agg["bets"] - agg["pushes"]
+        agg["profit"] = round(agg["profit"], 4)
+        agg["roi_pct"] = round(100.0 * agg["profit"] / decided, 2) if decided > 0 else None
+        agg["ev_profit"] = round(agg["ev_profit"], 4)
+        agg["ev_roi_pct"] = (
+            round(100.0 * agg["ev_profit"] / agg["ev_bets"], 2) if agg["ev_bets"] > 0 else None
+        )
+        agg["avg_clv_pct"] = (
+            round(agg["clv_pct_sum"] / agg["clv_n_real"], 3) if agg["clv_n_real"] else None
+        )
+        agg["clv_beat_pct"] = (
+            round(100.0 * agg["clv_beat"] / agg["clv_n_real"], 1) if agg["clv_n_real"] else None
+        )
+        agg.pop("clv_pct_sum", None)
+        markets[market] = agg
+    return {
+        "available": True,
+        "n_predictions": len(rows),
+        "markets": markets,
+        "definitions": {
+            "bet": "flat 1u lado de mayor prob. almacenada; cuota de odds_json",
+            "roi": "profit/(bets-pushes); sin cuota/res/line se omite y se cuenta",
+            "clv": "recomputado solo con cierres decimales reales de market_lines (*_closing)",
+        },
+    }
+
+
+def shadow_calibration_diagnostics(db) -> Dict[str, Any]:
+    """Diagnostico de calibracion (solo lectura) para explicar sobreconfianza.
+
+    Bins de prob. ML local en deciles, ECE por mercado (lado canonico:
+    local en ML/spread, over en total), residuos de margen/total frente
+    a las sigmas activas, y metricas por version de modelo.
+    """
+    if not hasattr(db, "query"):
+        return {"available": False, "reason": "db sin query()"}
+    try:
+        rows = db.query(
+            "SELECT model_version, prob_home_ml, prob_home_spread, prob_over, "
+            "res_ml, actual_margin, actual_total, spread_line, total_line, "
+            "err_margin, err_total, log_loss, brier_ml FROM predictions "
+            "WHERE settled=1 AND prob_home_ml IS NOT NULL AND actual_margin IS NOT NULL"
+        )
+    except Exception as exc:
+        return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+    def _ece(pairs):
+        if not pairs:
+            return None
+        bins: Dict[int, List[Tuple[float, int]]] = {}
+        for p, y in pairs:
+            bins.setdefault(min(9, max(0, int(float(p) * 10))), []).append((float(p), int(y)))
+        total = len(pairs)
+        return round(sum(len(v) * abs(
+            sum(x[0] for x in v) / len(v) - sum(x[1] for x in v) / len(v)
+        ) for v in bins.values()) / total, 4)
+
+    ml_pairs, spread_pairs, total_pairs = [], [], []
+    bins: Dict[int, List[Tuple[float, int]]] = {}
+    by_version: Dict[Any, Dict[str, Any]] = {}
+    err_m: List[float] = []
+    err_t: List[float] = []
+    for r in rows:
+        am = _safe_float(r.get("actual_margin"))
+        y_ml = 1 if am > 0 else 0
+        p_ml = _safe_float(r.get("prob_home_ml"), 0.5)
+        ml_pairs.append((p_ml, y_ml))
+        bins.setdefault(min(9, max(0, int(p_ml * 10))), []).append((p_ml, y_ml))
+        if r.get("spread_line") is not None and r.get("prob_home_spread") is not None:
+            d = am + float(r["spread_line"])
+            if abs(d) > 1e-9:
+                spread_pairs.append((float(r["prob_home_spread"]), 1 if d > 0 else 0))
+        if r.get("total_line") is not None and r.get("prob_over") is not None and r.get("actual_total") is not None:
+            d = float(r["actual_total"]) - float(r["total_line"])
+            if abs(d) > 1e-9:
+                total_pairs.append((float(r["prob_over"]), 1 if d > 0 else 0))
+        if r.get("err_margin") is not None:
+            err_m.append(float(r["err_margin"]))
+        if r.get("err_total") is not None:
+            err_t.append(float(r["err_total"]))
+        v = r.get("model_version")
+        a = by_version.setdefault(v, {"n": 0, "ll": 0.0, "ll_n": 0, "brier": 0.0,
+                                      "hits": 0, "prob_sum": 0.0, "y_sum": 0})
+        a["n"] += 1
+        a["prob_sum"] += p_ml
+        a["y_sum"] += y_ml
+        if (p_ml >= 0.5) == (y_ml == 1):
+            a["hits"] += 1
+        if r.get("log_loss") is not None:
+            a["ll"] += float(r["log_loss"]); a["ll_n"] += 1
+        if r.get("brier_ml") is not None:
+            a["brier"] += float(r["brier_ml"])
+    bin_rows = []
+    for i in range(10):
+        vals = bins.get(i, [])
+        bin_rows.append({
+            "bin": f"{i/10:.1f}-{(i+1)/10:.1f}", "n": len(vals),
+            "mean_pred": round(sum(x[0] for x in vals) / len(vals), 4) if vals else None,
+            "actual_rate": round(sum(x[1] for x in vals) / len(vals), 4) if vals else None,
+        })
+    versions = {}
+    for v, a in by_version.items():
+        versions[str(v)] = {
+            "n": a["n"], "mean_prob_home": round(a["prob_sum"] / a["n"], 4) if a["n"] else None,
+            "actual_rate": round(a["y_sum"] / a["n"], 4) if a["n"] else None,
+            "acc_ml": round(a["hits"] / a["n"], 4) if a["n"] else None,
+            "log_loss": round(a["ll"] / a["ll_n"], 4) if a["ll_n"] else None,
+            "brier": round(a["brier"] / a["n"], 4) if a["n"] else None,
+        }
+    weights: Dict[str, Any] = {}
+    try:
+        weights = dict(db.get_active_weights() or {})
+    except Exception:
+        weights = {}
+    return {
+        "available": True,
+        "n": len(rows),
+        "active_weights": {k: weights.get(k) for k in ("version", "margin_sd", "total_sd", "team_total_sd")},
+        "residual_sd": {
+            "margin": round(statistics.pstdev(err_m), 3) if len(err_m) >= 5 else None,
+            "total": round(statistics.pstdev(err_t), 3) if len(err_t) >= 5 else None,
+            "n_margin": len(err_m), "n_total": len(err_t),
+        },
+        "ece": {"ml": _ece(ml_pairs), "spread_home": _ece(spread_pairs), "total_over": _ece(total_pairs)},
+        "bins_ml": bin_rows,
+        "by_version": versions,
+    }
+
+
 if __name__ == "__main__":
     from database import get_db
 

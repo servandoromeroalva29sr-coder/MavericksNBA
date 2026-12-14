@@ -226,6 +226,7 @@ CREATE TABLE IF NOT EXISTS predictions (
     res_home_tt        INTEGER,
     res_away_tt        INTEGER,
     brier_ml           REAL,
+    log_loss           REAL,
     err_margin         REAL,
     err_total          REAL,
     settled_at         TEXT,
@@ -389,6 +390,7 @@ class Database:
         """Migraciones ligeras para bases de datos creadas por versiones previas."""
         migrations = {
             "predictions": {
+                "log_loss": "REAL",
                 "closing_spread": "REAL", "closing_total": "REAL",
                 "closing_ml_home": "REAL", "closing_ml_away": "REAL",
                 "clv_spread": "REAL", "clv_total": "REAL", "clv_ml": "REAL",
@@ -1233,18 +1235,59 @@ class Database:
         Fuente marcada con sufijo +closing_capture (verificado en el
         instante de captura, ventana [now-30min, now+2h] hasta el tip-off).
         """
-        from datetime import datetime, timedelta
+        from datetime import datetime, timedelta, time as dtime
         from config import local_now
         now = local_now()
         soon = now + timedelta(hours=2)
         past = now - timedelta(minutes=30)
 
-        games = self.query(
-            "SELECT game_id FROM games WHERE status IN ('Scheduled','Pre','Pregame') "
-            "AND datetime(start_time) >= datetime(?) "
-            "AND datetime(start_time) <= datetime(?)",
-            (past.isoformat(), soon.isoformat()),
+        def _start_datetime(game_date: Any, start_time: Any):
+            """Combina game_date + start_time en aware local; None si no parsea.
+
+            start_time real en BD puede ser ISO completo ('2026-12-14T22:00')
+            o solo-hora ('22:00', formato ESPN del scoreboard): en el segundo
+            caso se combina con game_date (fallback: fecha local de hoy) y
+            la zona de local_now(). Sin hora legible devuelve None y el
+            partido queda fuera de la ventana (no se inventa tip-off).
+            """
+            raw = str(start_time or "").strip()
+            if not raw or raw.upper() in ("TBD", "TBA", "NONE"):
+                return None
+            if "T" in raw or (len(raw) > 10 and raw[4:5] == "-"):
+                try:
+                    parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                except ValueError:
+                    return None
+                return parsed if parsed.tzinfo else parsed.replace(tzinfo=now.tzinfo)
+            # Solo-hora HH:MM[:SS]
+            bits = raw.split(":")
+            try:
+                hh, mm = int(bits[0]), int(bits[1][:2])
+                ss = int(bits[2][:2]) if len(bits) > 2 else 0
+                d = datetime.fromisoformat(str(game_date or "")[:10]).date()
+            except (TypeError, ValueError, IndexError):
+                try:
+                    d = now.date()
+                except Exception:
+                    return None
+            try:
+                return datetime.combine(d, dtime(hh, mm, ss), tzinfo=now.tzinfo)
+            except ValueError:
+                return None
+
+        day_min = (now - timedelta(days=1)).date().isoformat()
+        day_max = (now + timedelta(days=1)).date().isoformat()
+        candidates = self.query(
+            "SELECT game_id, game_date, start_time FROM games "
+            "WHERE status IN ('Scheduled','Pre','Pregame') "
+            "AND game_date BETWEEN ? AND ?",
+            (day_min, day_max),
         )
+        games = [
+            g for g in candidates
+            if (s := _start_datetime(g.get("game_date"), g.get("start_time"))) is not None
+            and past <= s <= soon
+        ]
         captured = 0
         for g in games:
             game_id = g["game_id"]
