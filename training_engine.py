@@ -722,6 +722,26 @@ def _fit_sigmas(samples: Sequence[Dict[str, Any]], weights: Dict[str, float]) ->
     )
 
 
+# Grid de calibracion SIN rating_shrink (Fase 6): esa dimension quedo
+# inerte en Fase 2 (el shrinkage vive en _blend_team por muestra n/(n+k));
+# buscarla solo gastaba evaluaciones y podia distorsionar la seleccion.
+# La clave sigue existiendo en DEFAULT_WEIGHTS/model_weights por
+# compatibilidad, pero calibrate ya no la optimiza ni la mezcla.
+CALIBRATION_GRIDS: Dict[str, List[float]] = {
+    "season_weight": [round(0.20 + 0.05 * i, 2) for i in range(15)],
+    "home_court": [round(0.0 + 0.25 * i, 2) for i in range(13)],
+    "b2b_penalty": [round(0.0 + 0.25 * i, 2) for i in range(13)],
+    "rest_bonus": [round(0.0 + 0.25 * i, 2) for i in range(7)],
+    "injury_factor": [round(0.20 + 0.10 * i, 2) for i in range(13)],
+    "pace_blend": [round(0.55 + 0.05 * i, 2) for i in range(10)],
+    "ff_weight": [round(0.0 + 0.1 * i, 2) for i in range(11)],
+}
+CALIBRATION_BLEND_KEYS = (
+    "season_weight", "home_court", "b2b_penalty", "rest_bonus",
+    "injury_factor", "pace_blend", "ff_weight",
+)
+
+
 def calibrate(db, progress: ProgressFn = None, force: bool = False) -> Dict[str, Any]:
     """
     Optimizacion por coordenadas con validacion temporal y versionado.
@@ -765,16 +785,7 @@ def calibrate(db, progress: ProgressFn = None, force: bool = False) -> Dict[str,
     old_score = _objective(old_metrics)
 
     current = dict(old)
-    grids = {
-        "season_weight": [round(0.20 + 0.05 * i, 2) for i in range(15)],
-        "home_court": [round(0.0 + 0.25 * i, 2) for i in range(13)],
-        "b2b_penalty": [round(0.0 + 0.25 * i, 2) for i in range(13)],
-        "rest_bonus": [round(0.0 + 0.25 * i, 2) for i in range(7)],
-        "injury_factor": [round(0.20 + 0.10 * i, 2) for i in range(13)],
-        "pace_blend": [round(0.55 + 0.05 * i, 2) for i in range(10)],
-        "rating_shrink": [round(0.75 + 0.05 * i, 2) for i in range(6)],
-        "ff_weight": [round(0.0 + 0.1 * i, 2) for i in range(11)],
-    }
+    grids = CALIBRATION_GRIDS
     best_score = _objective(old_train_metrics)
     best = dict(current)
     passes = 2
@@ -805,8 +816,7 @@ def calibrate(db, progress: ProgressFn = None, force: bool = False) -> Dict[str,
     # calibracion controlada: acercarse al optimo sin saltos bruscos
     shrink = 0.70
     final = dict(old)
-    for key in ("season_weight", "home_court", "b2b_penalty", "rest_bonus",
-                "injury_factor", "pace_blend", "rating_shrink", "ff_weight"):
+    for key in CALIBRATION_BLEND_KEYS:
         ov = _safe_float(old.get(key), DEFAULT_WEIGHTS[key])
         bv = _safe_float(best.get(key), ov)
         lo, hi = WEIGHT_BOUNDS.get(key, (None, None))
@@ -1199,6 +1209,86 @@ def _count_col(db, col: str) -> int:
         return 0
 
 
+def _fit_platt(pairs: Sequence[Tuple[float, int]]) -> Tuple[float, float]:
+    """Ajusta Platt (a,b) por gradiente sobre SOLO los pares dados (train)."""
+    a, b = 1.0, 0.0
+    if not pairs:
+        return a, b
+    lr = 0.1
+    for _ in range(200):
+        ga = gb = 0.0
+        for p, y in pairs:
+            lp = _logit(float(p))
+            pr = 1.0 / (1.0 + math.exp(-(a * lp + b)))
+            err = pr - float(y)
+            ga += err * lp
+            gb += err
+        a -= lr * ga / len(pairs)
+        b -= lr * gb / len(pairs)
+    return a, b
+
+
+def _apply_platt(p: float, a: float, b: float) -> float:
+    z = float(a) * _logit(float(p)) + float(b)
+    return min(max(1.0 / (1.0 + math.exp(-z)), 1e-9), 1.0 - 1e-9)
+
+
+def _canonical_home_outcome(row: Dict[str, Any]) -> Optional[int]:
+    """1 si gano el local, 0 si perdio, None si no evaluable.
+
+    OJO: res_ml guardado es el resultado del lado ELEGIDO por el modelo
+    (1 = acierto del lado), no del local. Para emparejar con
+    prob_home_ml hay que usar el signo de actual_margin; solo si falta
+    se deriva de res_ml invirtiendo cuando prob_home_ml < 0.5.
+    """
+    am = row.get("actual_margin")
+    if am is not None:
+        try:
+            am_f = float(am)
+        except (TypeError, ValueError):
+            am_f = None
+        if am_f is not None:
+            return 1 if am_f > 0 else 0
+    res = row.get("res_ml")
+    p = row.get("prob_home_ml")
+    if res is None or p is None:
+        return None
+    try:
+        chosen_won = int(res) == 1
+        p_f = float(p)
+    except (TypeError, ValueError):
+        return None
+    if p_f >= 0.5:
+        return 1 if chosen_won else 0
+    return 0 if chosen_won else 1
+
+
+def _ece_pairs(pairs: Sequence[Tuple[float, int]]) -> Optional[float]:
+    """ECE en deciles ponderado por n (misma definicion que diagnosticos)."""
+    if not pairs:
+        return None
+    bins: Dict[int, List[Tuple[float, int]]] = {}
+    for p, y in pairs:
+        bins.setdefault(min(9, max(0, int(float(p) * 10))), []).append((float(p), int(y)))
+    total = len(pairs)
+    return round(sum(len(v) * abs(
+        sum(x[0] for x in v) / len(v) - sum(x[1] for x in v) / len(v)
+    ) for v in bins.values()) / total, 4)
+
+
+def _logloss_brier(pairs: Sequence[Tuple[float, int]]) -> Dict[str, Any]:
+    if not pairs:
+        return {"log_loss": None, "brier": None, "ece": None, "n": 0}
+    ll = br = 0.0
+    for p, y in pairs:
+        pc = min(max(float(p), 1e-9), 1.0 - 1e-9)
+        ll += -(y * math.log(pc) + (1 - y) * math.log(1.0 - pc))
+        br += (pc - float(y)) ** 2
+    m = len(pairs)
+    return {"log_loss": round(ll / m, 4), "brier": round(br / m, 4),
+            "ece": _ece_pairs(pairs), "n": m}
+
+
 def walk_forward_eval(db) -> Dict[str, Any]:
     """
     Evaluación walk-forward: split cronológico 70/30 (pasado→futuro). Ajusta la
@@ -1206,17 +1296,19 @@ def walk_forward_eval(db) -> Dict[str, Any]:
     futuro (sin usar datos posteriores al corte).
     """
     rows = db.query(
-        "SELECT prob_home_ml, res_ml FROM predictions "
+        "SELECT prob_home_ml, res_ml, actual_margin FROM predictions "
         "WHERE settled=1 AND prob_home_ml IS NOT NULL AND res_ml IS NOT NULL "
-        "ORDER BY settled_at ASC"
+        "ORDER BY settled_at ASC, game_id ASC"
     ) if hasattr(db, "query") else []
     pairs: List[Tuple[float, int]] = []
     for r in rows:
-        p, y = r.get("prob_home_ml"), r.get("res_ml")
-        if p is None or y is None:
+        # Outcome CANONICO del local (actual_margin): res_ml solo es el
+        # acierto del lado elegido e invertiría los underdogs al emparejar.
+        y = _canonical_home_outcome(r)
+        if r.get("prob_home_ml") is None or y is None:
             continue
         try:
-            pairs.append((float(p), int(y)))
+            pairs.append((float(r["prob_home_ml"]), int(y)))
         except (TypeError, ValueError):
             continue
     n = len(pairs)
@@ -1226,31 +1318,15 @@ def walk_forward_eval(db) -> Dict[str, Any]:
 
     cut = int(n * 0.7)
     train, test = pairs[:cut], pairs[cut:]
-    # Calibración Platt simple sobre el pasado (logística 1-D por gradiente).
-    a, b = 1.0, 0.0
-    lr = 0.1
-    for _ in range(200):
-        ga = gb = 0.0
-        for p, y in train:
-            z = a * _logit(p) + b
-            pr = 1 / (1 + math.exp(-z))
-            err = pr - y
-            ga += err * _logit(p)
-            gb += err
-        a -= lr * ga / len(train)
-        b -= lr * gb / len(train)
+    # Calibración Platt solo sobre el pasado (train); test queda intacto.
+    a, b = _fit_platt(train)
 
     def _metrics(pairs2):
         if not pairs2:
             return {"log_loss": None, "brier": None, "ece": None, "n": 0}
-        ll = br = 0.0
-        for p, y in pairs2:
-            z = a * _logit(p) + b
-            pc = min(max(1 / (1 + math.exp(-z)), 1e-9), 1 - 1e-9)
-            ll += -(y * math.log(pc) + (1 - y) * math.log(1 - pc))
-            br += (pc - y) ** 2
-        m = len(pairs2)
-        return {"log_loss": round(ll / m, 4), "brier": round(br / m, 4), "n": m}
+        calibrated = [(_apply_platt(p, a, b), y) for p, y in pairs2]
+        m = _logloss_brier(calibrated)
+        return {"log_loss": m["log_loss"], "brier": m["brier"], "ece": m["ece"], "n": m["n"]}
 
     return {
         "n": n, "eligible": True,
@@ -1265,6 +1341,125 @@ def walk_forward_eval(db) -> Dict[str, Any]:
 def _logit(p: float) -> float:
     p = min(max(p, 1e-9), 1 - 1e-9)
     return math.log(p / (1 - p))
+
+
+def shadow_platt_report(db) -> Dict[str, Any]:
+    """Platt walk-forward en shadow: pre vs post en el split de test.
+
+    Solo lectura. Split cronologico 70/30 sobre liquidadas (orden
+    settled_at); Platt se ajusta SOLO en train. Compara log-loss/Brier/
+    ECE de la prob. ML local cruda vs calibrada en test y el ROI ML flat
+    1u (cuotas de odds_json, lado segun prob. de cada variante; EV>0
+    sin termino push, ML no tiene push). Outcome canonico del local
+    desde actual_margin (ver _canonical_home_outcome).
+    """
+    if not hasattr(db, "query"):
+        return {"available": False, "reason": "db sin query()"}
+    try:
+        rows = db.query(
+            "SELECT game_id, prob_home_ml, res_ml, actual_margin, odds_json "
+            "FROM predictions WHERE settled=1 AND prob_home_ml IS NOT NULL "
+            "ORDER BY settled_at ASC, game_id ASC"
+        )
+    except Exception as exc:
+        return {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        y = _canonical_home_outcome(r)
+        if y is None or r.get("prob_home_ml") is None:
+            continue
+        try:
+            odds_map = json.loads(r.get("odds_json") or "{}")
+        except Exception:
+            odds_map = {}
+        items.append({"game_id": r.get("game_id"), "p": float(r["prob_home_ml"]),
+                      "y": int(y), "odds": odds_map if isinstance(odds_map, dict) else {}})
+    n = len(items)
+    if n < 20:
+        return {"available": False, "n": n, "reason": "muestras insuficientes (<20)"}
+    cut = int(n * 0.7)
+    train = [(it["p"], it["y"]) for it in items[:cut]]
+    test = items[cut:]
+    a, b = _fit_platt(train)
+
+    def _roi(variant_pairs):
+        bets = wins = 0
+        profit = 0.0
+        ev_bets = 0
+        ev_profit = 0.0
+        for it, p in variant_pairs:
+            side_home = p >= 0.5
+            dec = ((it["odds"].get("ml:home") if side_home else it["odds"].get("ml:away")) or {}).get("odds")
+            try:
+                dec_f = float(dec) if dec is not None else None
+            except (TypeError, ValueError):
+                dec_f = None
+            if dec_f is None or dec_f <= 1.0:
+                continue
+            won = (it["y"] == 1) if side_home else (it["y"] == 0)
+            pr = (dec_f - 1.0) if won else -1.0
+            bets += 1
+            wins += 1 if won else 0
+            profit += pr
+            if p * (dec_f - 1.0) - (1.0 - p) > 0:
+                ev_bets += 1
+                ev_profit += pr
+        return {"bets": bets, "wins": wins, "profit": round(profit, 4),
+                "roi_pct": round(100.0 * profit / bets, 2) if bets else None,
+                "ev_bets": ev_bets, "ev_profit": round(ev_profit, 4),
+                "ev_roi_pct": round(100.0 * ev_profit / ev_bets, 2) if ev_bets else None}
+
+    pre_pairs = [(it["p"], it["y"]) for it in test]
+    post_pairs = [(_apply_platt(it["p"], a, b), it["y"]) for it in test]
+    return {
+        "available": True, "n": n, "train_n": len(train), "test_n": len(test),
+        "platt_a": round(a, 4), "platt_b": round(b, 4),
+        "pre": _logloss_brier(pre_pairs),
+        "post": _logloss_brier(post_pairs),
+        "roi_ml_pre": _roi(list(zip(test, [it["p"] for it in test]))),
+        "roi_ml_post": _roi([(it, _apply_platt(it["p"], a, b)) for it in test]),
+        "note": "Platt de ML local; spread/total sin capa Platt en este shadow",
+    }
+
+
+def promotion_gate(*, n_samples: int, baseline: Dict[str, Any], candidate: Dict[str, Any],
+                   roi_baseline: Optional[float] = None, roi_candidate: Optional[float] = None,
+                   clv_baseline: Optional[float] = None, clv_candidate: Optional[float] = None,
+                   clv_n_candidate: int = 0, min_samples: int = 300,
+                   min_clv_n: int = 10) -> Dict[str, Any]:
+    """Puerta auditable de promocion (fail-closed). Ninguna version nueva
+    se activa salvo que se cumplan TODOS los criterios:
+      - n_samples >= min_samples (300)
+      - log_loss_ml, brier_ml, mae_margin y mae_total del candidato
+        estrictamente mejores que el baseline en validacion OOS
+      - ROI y CLV medio del candidato no peores que el baseline, y con
+        CLV real evaluable (n>=min_clv_n); sin CLV evaluable no promueve.
+    Devuelve {eligible, reasons[], criteria{}} para registrar en shadow.
+    """
+    reasons: List[str] = []
+    criteria: Dict[str, Any] = {"min_samples": int(min_samples), "min_clv_n": int(min_clv_n)}
+    if int(n_samples or 0) < int(min_samples):
+        reasons.append(f"muestras {int(n_samples or 0)} < {int(min_samples)}")
+    for key in ("log_loss_ml", "brier_ml", "mae_margin", "mae_total"):
+        bv, cv = baseline.get(key), candidate.get(key)
+        criteria[key] = {"baseline": bv, "candidate": cv}
+        if bv is None or cv is None:
+            reasons.append(f"{key}: metrica ausente (baseline={bv}, candidate={cv})")
+        elif not (float(cv) < float(bv)):
+            reasons.append(f"{key} no mejora: {cv} !< {bv}")
+    criteria["roi"] = {"baseline": roi_baseline, "candidate": roi_candidate}
+    if roi_baseline is None or roi_candidate is None:
+        reasons.append("ROI no evaluable en shadow (faltan cuotas guardadas)")
+    elif float(roi_candidate) < float(roi_baseline):
+        reasons.append(f"ROI degrada: {roi_candidate} < {roi_baseline}")
+    criteria["clv"] = {"baseline": clv_baseline, "candidate": clv_candidate,
+                        "n_candidate": int(clv_n_candidate or 0)}
+    if clv_baseline is None or clv_candidate is None or int(clv_n_candidate or 0) < int(min_clv_n):
+        reasons.append(
+            f"CLV no evaluable suficiente (n_real={int(clv_n_candidate or 0)} < {int(min_clv_n)})")
+    elif float(clv_candidate) < float(clv_baseline):
+        reasons.append(f"CLV degrada: {clv_candidate} < {clv_baseline}")
+    return {"eligible": not reasons, "reasons": reasons, "criteria": criteria}
 
 
 def market_confidence_factors(db, n_min: int = 20) -> Dict[str, Any]:
