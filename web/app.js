@@ -2645,52 +2645,24 @@
     return p.label || sel;
   }
 
-  // Etiqueta de mercado legible.
-  function footballMarketLabel(market) {
-    const m = String(market || "");
-    if (m === "1X2") return "1X2";
-    if (m === "DC") return "Doble Oportunidad";
-    if (m === "DNB") return "Sin Empate · DNB";
-    if (m === "AH") return "Handicap Asiático";
-    if (m === "OU") return "Total Goles";
-    if (m === "BTTS") return "Ambos Marcan";
-    return m;
-  }
-
   function footballDetailHtml(a) {
-    const bestPick = a.pick || a.reanalysis || null;
-    const rows = a.rows || [];
-
-    // Desglose de mercados evaluados (solo los que tienen cuota real).
-    const evaluated = rows.filter((r) => r.odds != null && r.odds > 0);
-    const rowsHtml = evaluated.map((r) => {
-      const ev = r.ev_pct == null ? "—" : `${r.ev_pct > 0 ? "+" : ""}${Number(r.ev_pct).toFixed(1)}%`;
-      const cls = r.ev_pct != null && r.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";
-      const edge = r.edge_cons_pp != null ? ` · Edge ${r.edge_cons_pp.toFixed(1)}pp` : "";
-      const blocked = r.action === "veto" ? " · bloqueado" : (r.action === "reduce" ? " · reducido" : "");
-      const isBest = bestPick && r.market === bestPick.market && r.selection === bestPick.selection;
-      const border = isBest ? "football-row-best" : "";
-      const pickTag = isBest ? `<span class="football-row-best-tag">MEJOR PICK</span>` : "";
-      return `<div class="football-market-row ${border}"><div class="football-market-cell">${pickTag}${esc(footballMarketLabel(r.market))} · ${esc(footballPickLabel(r, a))}</div><div class="football-market-cell">${esc(r.line != null ? r.line : "—")}</div><div class="football-market-cell">${esc(r.odds != null ? r.odds : "—")}</div><div class="football-market-cell ${cls}">${ev}</div><div class="football-market-cell">${esc(r.action || "")}${blocked}</div></div>`;
-    }).join("") || `<div class="football-market-row"><div class="football-market-cell" colspan="5">Sin cuotas reales de mercado para este partido.</div></div>`;
-
-    const bestCard = bestPick ? (() => {
-      const ev = bestPick.ev_pct == null ? "—" : `${bestPick.ev_pct > 0 ? "+" : ""}${Number(bestPick.ev_pct).toFixed(1)}%`;
-      const cls = bestPick.ev_pct != null && bestPick.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";
-      const poolBase = bestPick.pool === "goles" ? "GOLES" : "RESULTADO";
+    const picks = a.pick ? [a.pick] : (a.reanalysis ? [a.reanalysis] : (a.picks2 || []).slice(0, 1));
+    const cards = picks.length ? picks.map((p) => {
+      const ev = p.ev_pct == null ? "—" : `${p.ev_pct > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%`;
+      const cls = p.ev_pct != null && p.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";
+      const poolBase = p.pool === "goles" ? "GOLES" : "RESULTADO";
       const pool = (!a.pick && a.reanalysis) ? `Reevaluación · ${poolBase}` : `${poolBase}${a.pick_frozen ? " · Congelado" : ""}`;
-      const stake = bestPick.stake_units ? ` · Stake ${Number(bestPick.stake_units).toFixed(2)}u` : "";
-      const reasonsHtml = (bestPick.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
-      return `<div class="football-pick-card-best"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(bestPick, a))}</div><div class="football-pick-meta">Prob. ${(Number(bestPick.prob || 0) * 100).toFixed(1)}% · Cuota ${bestPick.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(bestPick.action || "")}${stake}</div>${reasonsHtml}</div>`;
-    })() : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.40 / −250 y EV).</div>`;
-
+      const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
+      const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
+      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${p.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
+    }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.40 / −250 y EV).</div>`;
     const p1x2 = (a.markets && a.markets["1X2"]) || {};
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
     const stTxt = a.match.status && String(a.match.status).toLowerCase().includes("final") ? "Final"
       : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
     const audit = a.audit || {};
     const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
-    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo, a.match.home_team_id)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo, a.match.away_team_id)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-markets"><div class="football-markets-title">Mercados evaluados (cuota real)</div><div class="footmarkets-head"><div>Mercado · Selección</div><div>Línea</div><div>Cuota</div><div>EV</div><div>Estado</div></div>${rowsHtml}</div>${bestCard}${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo, a.match.home_team_id)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo, a.match.away_team_id)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
   }
 
 
