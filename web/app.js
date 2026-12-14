@@ -2517,18 +2517,6 @@
       prev.addEventListener("click", () => stepFootballDate(-1));
       next.addEventListener("click", () => stepFootballDate(1));
       today.addEventListener("click", () => { footballDate = dateKey(); footballTomorrow = false; footballOpenId = null; loadFootball(); });
-      const tomorrowBtn = document.getElementById("football-tomorrow");
-      if (tomorrowBtn && !tomorrowBtn.dataset.bound) {
-        tomorrowBtn.dataset.bound = "1";
-        tomorrowBtn.addEventListener("click", () => {
-          const d = new Date();
-          d.setDate(d.getDate() + 1);
-          footballDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
-          footballTomorrow = true;
-          footballOpenId = null;
-          loadFootball();
-        });
-      }
       liveBtn.addEventListener("click", () => {
         footballLiveOnly = !footballLiveOnly;
         liveBtn.classList.toggle("active", footballLiveOnly);
