@@ -2792,6 +2792,11 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
     p_home_ml = clamp(normal_cdf(margin / margin_sd), 0.001, 0.999)
     p_away_ml = clamp(1.0 - p_home_ml, 0.001, 0.999)
 
+    # Prob. cruda pre-shrink (Fase 4): el EV se calcula sobre la cruda
+    # calibrada; la encogida hacia mercado solo alimenta Kelly/tamano.
+    _ml_home_raw_pre = p_home_ml
+    _ml_away_raw_pre = p_away_ml
+
     # If market ML odds exist, apply market-aware shrinkage for close games
     # to prevent model noise from creating false edges on coin-flip games.
     ml_odds_exist = (
@@ -2830,6 +2835,9 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
     p_over = clamp((1.0 - _p_ot) * _over_reg + _p_ot * _over_ot, 0.001, 0.998)
     push_total = clamp((1.0 - _p_ot) * _push_reg + _p_ot * _push_ot, 0.0, 0.08)
     p_under = clamp(1.0 - p_over - push_total, 0.001, 0.998)
+
+    _over_raw_pre = p_over
+    _under_raw_pre = p_under
 
     # Total: market-aware shrinkage for large model-market discrepancies
     # to prevent overconfident projections on totals
@@ -2906,6 +2914,14 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
     p_home_tt_over, p_home_tt_under = calibrate_probability_pair(p_home_tt_over, push_htt)
     p_away_tt_over, p_away_tt_under = calibrate_probability_pair(p_away_tt_over, push_att)
 
+    # Versiones CRUDAS calibradas (pre-shrink de mercado) para EV; las
+    # claves historicas (ml_home, over, ...) conservan el valor encogido
+    # calibrado de siempre para Kelly/UI/parleys (compatibilidad).
+    _ml_home_raw, _ml_away_raw = calibrate_probability_pair(
+        apply_calibration(_ml_home_raw_pre, platt_a, platt_b, isotonic_map), 0.0)
+    _over_raw, _under_raw = calibrate_probability_pair(
+        apply_calibration(_over_raw_pre, platt_a, platt_b, isotonic_map), push_total)
+
     return {
         "lines": {
             "spread_home": spread_home,
@@ -2942,6 +2958,18 @@ def market_probabilities(proj: Dict[str, float], lines: Optional[Dict[str, float
         "home_tt_under": p_home_tt_under,
         "away_tt_over": p_away_tt_over,
         "away_tt_under": p_away_tt_under,
+        # Crudas calibradas pre-shrink (EV); spread/TT no tienen shrink
+        # interno en esta funcion, su cruda coincide con la final.
+        "ml_home_raw": _ml_home_raw,
+        "ml_away_raw": _ml_away_raw,
+        "spread_home_raw": p_home_spread,
+        "spread_away_raw": p_away_spread,
+        "over_raw": _over_raw,
+        "under_raw": _under_raw,
+        "home_tt_over_raw": p_home_tt_over,
+        "home_tt_under_raw": p_home_tt_under,
+        "away_tt_over_raw": p_away_tt_over,
+        "away_tt_under_raw": p_away_tt_under,
     }
 
 
@@ -2986,6 +3014,15 @@ def build_market_rows(
     home_tt = float(lines.get("home_tt") or 0)
     away_tt = float(lines.get("away_tt") or 0)
     market_lines = probs.get("market_lines") or {}
+    # Prob. cruda calibrada por clave (Fase 4): si market_probabilities no
+    # la trae (llamadores manuales), se usa la prob. recibida tal cual.
+    raw_by_key = {
+        "ml:home": probs.get("ml_home_raw"), "ml:away": probs.get("ml_away_raw"),
+        "spread:home": probs.get("spread_home_raw"), "spread:away": probs.get("spread_away_raw"),
+        "total:over": probs.get("over_raw"), "total:under": probs.get("under_raw"),
+        "tt_home:over": probs.get("home_tt_over_raw"), "tt_home:under": probs.get("home_tt_under_raw"),
+        "tt_away:over": probs.get("away_tt_over_raw"), "tt_away:under": probs.get("away_tt_under_raw"),
+    }
 
     specs = [
         ("ml:home", "ml", "home", "Local ML", None, probs.get("ml_home"), 0.0, probs.get("ml_home")),
@@ -3071,7 +3108,15 @@ def build_market_rows(
         # decidir el lado coherente con la proyección (favorito/perro, over/
         # under) y evitar que el shrinkage invierta el lado del pick.
         p_model = float(prob or 0.0)
-        # Aplicar calibración Platt/Isotónica
+        # Prob. CRUDA calibrada (para EV): viene pre-shrink desde
+        # market_probabilities (*_raw); si no, la recibida tal cual.
+        _raw_src = raw_by_key.get(key)
+        p_raw_cal = clamp(
+            apply_calibration(float(_raw_src if _raw_src is not None else p_model),
+                              platt_a, platt_b, isotonic_map),
+            PROBABILITY_FLOOR, PROBABILITY_CEILING,
+        )
+        # Aplicar calibración Platt/Isotónica (entrada historica encogida)
         p = apply_calibration(p_model, platt_a, platt_b, isotonic_map)
         imp = implied_probability(dec)
         # De-vigging worst-case: probabilidad justa del mercado sin margen,
@@ -3083,21 +3128,25 @@ def build_market_rows(
             devig = devig_worst_case_2way(dec, opp_dec)
             if devig is not None:
                 p_mkt_novig = devig[0] if devig[0] is not None else imp
-        # Shrinkage bayesiano dinámico en espacio logit hacia el mercado sin vig.
+        # Shrinkage bayesiano dinámico en espacio logit HACIA mercado sin
+        # vig, aplicado UNA vez desde la cruda calibrada. Esta encogida
+        # manda en Kelly/tamano; el EV de abajo usa la cruda (sin circular).
         w_model = dynamic_w_model(dec, base_w_model, market)
-        p_shrunk = p
+        p_shrunk = p_raw_cal
         if p_mkt_novig is not None and 0.0 < p_mkt_novig < 1.0:
-            p_shrunk = shrink_to_market(p, p_mkt_novig, w_model)
+            p_shrunk = shrink_to_market(p_raw_cal, p_mkt_novig, w_model)
         p = clamp(p_shrunk, PROBABILITY_FLOOR, PROBABILITY_CEILING)
         edge_novig = (p - p_mkt_novig) if p_mkt_novig is not None else None
-        
+        edge_raw = (p_raw_cal - p_mkt_novig) if p_mkt_novig is not None else None
+
         # Cap de EV dinámico
         ev_cap = dynamic_ev_cap(dec, base_ev_cap)
-        
-        ev = ev_per_unit(p, dec, push_p)
+
+        # EV sobre la prob. CRUDA calibrada (nunca sobre la encogida).
+        ev = ev_per_unit(p_raw_cal, dec, push_p)
         # Exigir probabilidad mínima calibrada para EV válido (evita +EV inflado en long-shots)
         if ev is not None:
-            if p < MIN_PROB_FOR_EV:
+            if p_raw_cal < MIN_PROB_FOR_EV:
                 ev = None  # No mostrar EV si probabilidad calibrada es muy baja
             else:
                 ev = min(ev, ev_cap)
@@ -3106,7 +3155,7 @@ def build_market_rows(
         # Moneyline underdogs (+120+): edge_novig > 2pp (0.02)
         # Moneyline favoritos: edge_novig > 1pp
         # Spread/Total: edge_novig > 1.5pp
-        if ev is not None and edge_novig is not None:
+        if ev is not None and edge_raw is not None:
             min_edge = 0.0
             if market == "ml":
                 imp = implied_probability(dec)
@@ -3116,7 +3165,7 @@ def build_market_rows(
                     min_edge = 0.01  # 1pp para favoritos
             elif market in ("spread", "total"):
                 min_edge = 0.015  # 1.5pp
-            if edge_novig < min_edge:
+            if edge_raw < min_edge:
                 ev = None
                 ev_cap = 0.0  # para que kelly también sea 0
         model_value = float(model_values.get(key) or 0)
@@ -3166,6 +3215,8 @@ def build_market_rows(
                 "model_delta": round(model_delta, 2) if model_delta is not None else None,
                 "market_line": market_line,
                 "prob": p,
+                "prob_raw": round(p_raw_cal, 4),
+                "prob_shrunk": round(p, 4),
                 "p_model": p_model,
                 "push": push_p,
                 "odds": dec,
@@ -3174,6 +3225,7 @@ def build_market_rows(
                 "p_mkt_novig": (round(p_mkt_novig, 4) if p_mkt_novig is not None else None),
                 "edge": (p - imp) if imp is not None else None,
                 "edge_novig": (round(edge_novig, 4) if edge_novig is not None else None),
+                "edge_raw": (round(edge_raw, 4) if edge_raw is not None else None),
                 "ev": ev,
                 "ev_pct": (ev * 100.0) if ev is not None else None,
                 "kelly": kelly_fraction(p, dec, push_p),

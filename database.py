@@ -197,6 +197,22 @@ CREATE TABLE IF NOT EXISTS predictions (
     total_line         REAL,
     home_tt_line       REAL,
     away_tt_line       REAL,
+    closing_spread     REAL,
+    closing_total      REAL,
+    closing_ml_home    REAL,
+    closing_ml_away    REAL,
+    clv_spread         REAL,
+    clv_total          REAL,
+    clv_ml             REAL,
+    clv_spread_pct     REAL,
+    clv_total_pct      REAL,
+    clv_ml_pct         REAL,
+    clv_spread_fair_prob REAL,
+    clv_total_fair_prob REAL,
+    clv_ml_fair_prob   REAL,
+    clv_spread_beat    INTEGER,
+    clv_total_beat     INTEGER,
+    clv_ml_beat        INTEGER,
     odds_json          TEXT,
     ev_json            TEXT,
     settled            INTEGER DEFAULT 0,
@@ -231,6 +247,8 @@ CREATE TABLE IF NOT EXISTS market_lines (
     is_opening INTEGER DEFAULT 0,
     is_closing INTEGER DEFAULT 0,
     is_frozen INTEGER DEFAULT 0,
+    frozen INTEGER DEFAULT 0,
+    frozen_at TEXT,
     PRIMARY KEY(game_id, market, selection)
 );
 
@@ -370,6 +388,16 @@ class Database:
     def _migrate(self) -> None:
         """Migraciones ligeras para bases de datos creadas por versiones previas."""
         migrations = {
+            "predictions": {
+                "closing_spread": "REAL", "closing_total": "REAL",
+                "closing_ml_home": "REAL", "closing_ml_away": "REAL",
+                "clv_spread": "REAL", "clv_total": "REAL", "clv_ml": "REAL",
+                "clv_spread_pct": "REAL", "clv_total_pct": "REAL", "clv_ml_pct": "REAL",
+                "clv_spread_fair_prob": "REAL", "clv_total_fair_prob": "REAL",
+                "clv_ml_fair_prob": "REAL",
+                "clv_spread_beat": "INTEGER", "clv_total_beat": "INTEGER",
+                "clv_ml_beat": "INTEGER",
+            },
             "team_stats": {"threep_ar": "REAL", "opp_threep_ar": "REAL"},
             "model_weights": {"rating_shrink": "REAL"},
             "games": {
@@ -396,6 +424,8 @@ class Database:
                 "is_opening": "INTEGER DEFAULT 0",
                 "is_closing": "INTEGER DEFAULT 0",
                 "is_frozen": "INTEGER DEFAULT 0",
+                "frozen": "INTEGER DEFAULT 0",
+                "frozen_at": "TEXT",
             },
         }
         for table, columns in migrations.items():
@@ -1194,53 +1224,65 @@ class Database:
             )
 
     def capture_closing_for_scheduled(self) -> int:
-        """Capture current lines as closing lines for scheduled games about to start."""
+        """Capture current lines as closing lines for scheduled games about to start.
+
+        Guarda copias con seleccion *_closing (mismo patron que ESPN Core)
+        y rellena predictions.closing_*: la version anterior guardaba la
+        misma seleccion y buscaba sufijos *_closing sobre la linea
+        original, por lo que nunca poblaba predictions.closing_*.
+        Fuente marcada con sufijo +closing_capture (verificado en el
+        instante de captura, ventana [now-30min, now+2h] hasta el tip-off).
+        """
         from datetime import datetime, timedelta
         from config import local_now
         now = local_now()
         soon = now + timedelta(hours=2)
-        
-        # Find scheduled games starting within 2 hours
+        past = now - timedelta(minutes=30)
+
         games = self.query(
             "SELECT game_id FROM games WHERE status IN ('Scheduled','Pre','Pregame') "
+            "AND datetime(start_time) >= datetime(?) "
             "AND datetime(start_time) <= datetime(?)",
-            (soon.isoformat(),),
+            (past.isoformat(), soon.isoformat()),
         )
         captured = 0
         for g in games:
             game_id = g["game_id"]
             lines = self.get_market_lines(game_id)
-            
-            # Extract closing lines for the prediction update
+
             closing_spread = None
             closing_total = None
             closing_ml_home = None
             closing_ml_away = None
-            
-            for key, line in lines.items():
+
+            for key, line in list(lines.items()):
                 if line.get("is_closing"):
                     continue  # Already captured
                 market, _, selection = key.partition(":")
-                # Save as closing line in market_lines
+                if selection.endswith("_closing"):
+                    continue
+                closing_key = f"{market}:{selection}_closing"
+                if closing_key in lines:
+                    continue  # Ya existe copia de cierre para esta seleccion
                 self.save_market_line(
-                    game_id, market, selection,
+                    game_id, market, f"{selection}_closing",
                     line.get("line"), line.get("odds"),
                     line.get("odds_input"),
-                    source=line.get("source", "espn_core"),
+                    source=f"{line.get('source') or 'espn_core'}+closing_capture",
                     bookmaker=line.get("bookmaker"),
                     is_closing=True,
                     respect_frozen=True,
                 )
                 captured += 1
-                
-                # Extract closing values for prediction update
-                if market == "spread" and selection == "home_closing":
+
+                # Valores de cierre para predictions (selecciones planas)
+                if market == "spread" and selection == "home":
                     closing_spread = line.get("line")
-                elif market == "total" and selection == "over_closing":
+                elif market == "total" and selection in ("over", "under"):
                     closing_total = line.get("line")
-                elif market == "ml" and selection == "home_closing":
+                elif market == "ml" and selection == "home":
                     closing_ml_home = line.get("odds")
-                elif market == "ml" and selection == "away_closing":
+                elif market == "ml" and selection == "away":
                     closing_ml_away = line.get("odds")
             
             # Update prediction with closing lines

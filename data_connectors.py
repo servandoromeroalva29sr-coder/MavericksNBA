@@ -786,12 +786,25 @@ class DataConnector:
                 away_spread_current = get_line(away_odds.get("current", {}).get("spread"), "alternateDisplayValue") or get_line(away_odds.get("current", {}).get("spread"), "american")
             away_ml_current = get_odds(away_odds.get("current", {}).get("moneyLine"), "value") or get_odds(away_odds.get("current", {}).get("moneyLine"), "decimal")
             
-            # For closing, use current as approximation (ESPN Core doesn't always have explicit closing)
-            home_spread_close = home_spread_current
-            away_spread_close = away_spread_current
-            total_close = total_current
-            home_ml_close = home_ml_current
-            away_ml_close = away_ml_current
+            # Cierre: verificado SOLO si el payload trae bloque closing
+            # explicito (raiz o por equipo); si no, current como aproximado
+            # y queda marcado closing_verified=False para no fingir cierre.
+            _close_root = offer.get("closing") or {}
+            _close_home = home_odds.get("closing") or {}
+            _close_away = away_odds.get("closing") or {}
+            _exp_total = get_line(_close_root.get("total"), "alternateDisplayValue") or get_line(_close_root.get("over"), "alternateDisplayValue")
+            _exp_h_spread = get_line(_close_home.get("pointSpread"), "alternateDisplayValue") or get_line(_close_home.get("pointSpread"), "american") or get_line(_close_home.get("spread"), "alternateDisplayValue")
+            _exp_a_spread = get_line(_close_away.get("pointSpread"), "alternateDisplayValue") or get_line(_close_away.get("pointSpread"), "american") or get_line(_close_away.get("spread"), "alternateDisplayValue")
+            _exp_h_ml = get_odds(_close_home.get("moneyLine"), "value") or get_odds(_close_home.get("moneyLine"), "decimal")
+            _exp_a_ml = get_odds(_close_away.get("moneyLine"), "value") or get_odds(_close_away.get("moneyLine"), "decimal")
+            closing_verified = any(
+                v is not None for v in (_exp_total, _exp_h_spread, _exp_a_spread, _exp_h_ml, _exp_a_ml)
+            )
+            home_spread_close = _exp_h_spread if _exp_h_spread is not None else home_spread_current
+            away_spread_close = _exp_a_spread if _exp_a_spread is not None else away_spread_current
+            total_close = _exp_total if _exp_total is not None else total_current
+            home_ml_close = _exp_h_ml if _exp_h_ml is not None else home_ml_current
+            away_ml_close = _exp_a_ml if _exp_a_ml is not None else away_ml_current
             
             # Prioritize DraftKings (provider_id=100)
             priority = 0 if provider_id == "100" else 1
@@ -800,6 +813,7 @@ class DataConnector:
                 "bookmaker": book,
                 "provider_id": provider_id,
                 "priority": priority,
+                "closing_verified": bool(closing_verified),
                 "opening": {
                     "spread_home": home_spread_open,
                     "spread_away": away_spread_open,
@@ -993,42 +1007,43 @@ class DataConnector:
                                 )
                         
                         # Save closing lines for final evaluation (use _closing suffix for selection)
-                        # Save closing lines for final evaluation (use _closing suffix for selection)
+                        # Fuente marcada: verificado solo con bloque closing explicito del payload.
+                        _closing_source = "espn_core_verified" if best.get("closing_verified") else "espn_core_approx"
                         if closing.get("spread_home") is not None:
                             self.db.save_market_line(
                                 game_id, "spread", "home_closing", closing["spread_home"], None, None,
-                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
-                                is_closing=True
+source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_closing=True
                             )
                         if closing.get("spread_away") is not None:
                             self.db.save_market_line(
                                 game_id, "spread", "away_closing", closing["spread_away"], None, None,
-                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
-                                is_closing=True
+source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_closing=True
                             )
                         if closing.get("total") is not None:
                             self.db.save_market_line(
                                 game_id, "total", "over_closing", closing["total"], None, None,
-                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
-                                is_closing=True
+source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_closing=True
                             )
                         if closing.get("total") is not None:
                             self.db.save_market_line(
                                 game_id, "total", "under_closing", closing["total"], None, None,
-                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
-                                is_closing=True
+source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_closing=True
                             )
                         if closing.get("ml_home") is not None:
                             self.db.save_market_line(
                                 game_id, "ml", "home_closing", None, closing["ml_home"], None,
-                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
-                                is_closing=True
+source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_closing=True
                             )
                         if closing.get("ml_away") is not None:
                             self.db.save_market_line(
                                 game_id, "ml", "away_closing", None, closing["ml_away"], None,
-                                source="espn_core", respect_frozen=True, bookmaker=best["bookmaker"],
-                                is_closing=True
+source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
+                                    is_closing=True
                             )
                 except Exception as exc:
                     LOG.debug("ESPN Core odds fetch failed for %s: %s", game_id, exc)
@@ -1211,12 +1226,75 @@ class DataConnector:
             try:
                 summary = LiveConnector().summary(espn_id)
                 totals = summary.get("team_totals") or []
-                if totals:
-                    self.db.save_game_boxscore(game_id, {"teams": totals})
+                players_raw = summary.get("players_raw") or []
+                if totals or players_raw:
+                    payload: Dict[str, Any] = {}
+                    if totals:
+                        payload["teams"] = totals
+                    if players_raw:
+                        payload["players"] = players_raw
+                    self.db.save_game_boxscore(game_id, payload)
                     saved += 1
             except Exception as exc:  # un partido malo no tumba el sync
                 LOG.debug("boxscore final %s: %s", game_id, exc)
         return saved
+
+    def backfill_final_boxscores(self, limit: int = 20) -> Dict[str, Any]:
+        """Backfill ACOTADO de boxscores de finalizados sin bloque completo.
+
+        Selecciona como maximo ``limit`` partidos finalizados cuyo
+        boxscore_json este vacio o sin clave players (registros antiguos
+        solo-teams incluidos), descarga su summary ESPN ($0, endpoint ya
+        existente) y persiste teams+players. Errores aislados por partido;
+        nunca barrido total. Devuelve contadores para auditoria."""
+        limit_n = max(1, int(limit or 20))
+        query_fn = getattr(self.db, "query", None)
+        if not callable(query_fn):
+            return {"attempted": 0, "saved": 0, "errors": ["bd sin query()"]}
+        base_where = (
+            "lower(status)='final' AND source_game_id IS NOT NULL "
+            "AND source_game_id != ''"
+        )
+        rows: List[Dict[str, Any]] = []
+        try:
+            rows = query_fn(
+                f"SELECT game_id, source_game_id FROM games WHERE {base_where} "
+                "AND (boxscore_json IS NULL OR length(boxscore_json) <= 2 "
+                "OR json_extract(boxscore_json, '$.players') IS NULL) "
+                "ORDER BY game_date DESC LIMIT ?",
+                (limit_n,),
+            )
+        except Exception:
+            rows = query_fn(
+                f"SELECT game_id, source_game_id FROM games WHERE {base_where} "
+                "AND (boxscore_json IS NULL OR length(boxscore_json) <= 2) "
+                "ORDER BY game_date DESC LIMIT ?",
+                (limit_n,),
+            )
+        saved = 0
+        errors: List[str] = []
+        for row in rows:
+            game_id = str(row.get("game_id") or "")
+            espn_id = str(row.get("source_game_id") or "")
+            if not game_id or not espn_id:
+                continue
+            try:
+                summary = LiveConnector().summary(espn_id)
+                totals = summary.get("team_totals") or []
+                players_raw = summary.get("players_raw") or []
+                if totals or players_raw:
+                    payload = {}
+                    if totals:
+                        payload["teams"] = totals
+                    if players_raw:
+                        payload["players"] = players_raw
+                    self.db.save_game_boxscore(game_id, payload)
+                    saved += 1
+                else:
+                    errors.append(f"{game_id}: summary sin boxscore")
+            except Exception as exc:
+                errors.append(f"{game_id}: {type(exc).__name__}: {exc}")
+        return {"attempted": len(rows), "saved": saved, "errors": errors[:20]}
 
 
 def _parse_injuries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1565,7 +1643,7 @@ class LiveConnector:
         )
         if not isinstance(data, dict):
             return {}
-        out: Dict[str, Any] = {"leaders": [], "plays": [], "box": [], "status": {}, "teams": [], "linescores": {}, "team_totals": []}
+        out: Dict[str, Any] = {"leaders": [], "plays": [], "box": [], "status": {}, "teams": [], "linescores": {}, "team_totals": [], "players_raw": []}
         header = data.get("header", {}) if isinstance(data.get("header"), dict) else {}
         comps = (header.get("competitions") or [{}])[0] if header else {}
         st = comps.get("status", {}) if isinstance(comps, dict) else {}
@@ -1651,6 +1729,12 @@ class LiveConnector:
                     "team": {"abbreviation": team_obj.get("abbreviation")},
                     "statistics": stats_list,
                 })
+        # Bloque players CRUDO tal cual viene en el summary (misma forma que
+        # ya existe en boxscore_json historicos): lo consume el parser de
+        # uso por jugador de Fase 3 sin rehacer el fetch.
+        _raw_players = (data.get("boxscore", {}) or {}).get("players") or []
+        if _raw_players:
+            out["players_raw"] = _raw_players
         # Jugadas recientes
         for p in (data.get("plays") or [])[:12]:
             out["plays"].append({
