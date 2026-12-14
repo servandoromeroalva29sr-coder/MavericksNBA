@@ -1347,7 +1347,18 @@ def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, fo
 
 
 def _oddsapi_key() -> Optional[str]:
-    return os.environ.get("THE_ODDS_API_KEY") or os.environ.get("ODDS_API_KEY") or None
+    """Clave Odds API segura: env (THE_ODDS_API_KEY/ODDS_API_KEY, incl. .env
+    via dotenv en config) y, como respaldo, SETTINGS.odds_key (settings.json).
+    Sin clave en ninguna fuente -> None (el fallback no gasta creditos)."""
+    env_key = (os.environ.get("THE_ODDS_API_KEY") or os.environ.get("ODDS_API_KEY") or "").strip()
+    if env_key:
+        return env_key
+    try:
+        from config import SETTINGS
+        key = (SETTINGS.odds_key or "").strip()
+        return key or None
+    except Exception:
+        return None
 
 
 def _normalize_team(name: str) -> str:
