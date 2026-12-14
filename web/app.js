@@ -2625,6 +2625,48 @@
         footballDetailCache.set(m.id, a);
       }
       panel.innerHTML = a.error ? `<div class="football-detail-lambda">${esc(a.error)}</div>` : footballDetailHtml(a);
+      // Listener del botón de cuota manual (si existe).
+      const btn = panel.querySelector(`#manual-save-${m.id}`);
+      if (btn && !btn.dataset.bound) {
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", async () => {
+          const marketEl = panel.querySelector(`#manual-market-${m.id}`);
+          const selEl = panel.querySelector(`#manual-selection-${m.id}`);
+          const lineEl = panel.querySelector(`#manual-line-${m.id}`);
+          const oddsEl = panel.querySelector(`#manual-odds-${m.id}`);
+          const msgEl = panel.querySelector(`#manual-msg-${m.id}`);
+          if (!marketEl || !selEl || !oddsEl) return;
+          const market = marketEl.value.trim();
+          const selection = selEl.value.trim();
+          const line = lineEl.value.trim() === "" ? null : parseFloat(lineEl.value);
+          const odds = parseFloat(oddsEl.value);
+          if (!market || !selection || isNaN(odds) || odds <= 1) {
+            msgEl.textContent = "Rellena mercado, selección y cuota válida (>1).";
+            msgEl.style.color = "#ff6b6b";
+            return;
+          }
+          try {
+            const resp = await fetch("/api/football/odds/manual", {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({match_id: m.id, market, selection, odds_decimal: odds, line, bookmaker: "manual_house"})
+            });
+            const result = await resp.json();
+            if (resp.ok) {
+              msgEl.textContent = "Cuota guardada. Recargando análisis…";
+              msgEl.style.color = "#00e676";
+              footballDetailCache.delete(m.id);
+              setTimeout(() => toggleFootballPanel(m, row, panel), 800);
+            } else {
+              msgEl.textContent = result.error || "Error guardando cuota.";
+              msgEl.style.color = "#ff6b6b";
+            }
+          } catch (e) {
+            msgEl.textContent = "Error de red.";
+            msgEl.style.color = "#ff6b6b";
+          }
+        });
+      }
     } catch (e) {
       panel.innerHTML = `<div class="football-detail-lambda">Detalle no disponible.</div>`;
     }
@@ -2656,13 +2698,26 @@
       const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
       return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${p.odds ?? "—"} · <span class="${cls}">EV ${ev}</span></div><div class="football-pick-action">${esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
     }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.40 / −250 y EV).</div>`;
+    const manualHtml = `
+      <div class="football-manual-odds" style="margin-top:12px;padding:10px;border:1px solid #1f4d33;background:#0e1512;border-radius:12px;max-width:560px;margin-left:auto;margin-right:auto;">
+        <div style="color:#8fd6ab;font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px;">Añadir cuota real (manual)</div>
+        <div style="display:grid;grid-template-columns:1fr 80px 80px 80px 80px;gap:8px;align-items:center;font-size:12px;">
+          <div><input type="text" id="manual-market-${a.match.id}" placeholder="mercado (1X2/AH/OU/BTTS/DNB/DC)" style="width:100%;padding:4px;background:#0a100d;border:1px solid #1c2b23;color:#f2faf4;border-radius:4px;font-family:inherit;"></div>
+          <div><input type="text" id="manual-selection-${a.match.id}" placeholder="selección" style="width:100%;padding:4px;background:#0a100d;border:1px solid #1c2b23;color:#f2faf4;border-radius:4px;font-family:inherit;"></div>
+          <div><input type="number" id="manual-line-${a.match.id}" placeholder="línea (opcional)" step="0.25" style="width:100%;padding:4px;background:#0a100d;border:1px solid #1c2b23;color:#f2faf4;border-radius:4px;font-family:inherit;"></div>
+          <div><input type="number" id="manual-odds-${a.match.id}" placeholder="cuota decimal" step="0.01" style="width:100%;padding:4px;background:#0a100d;border:1px solid #1c2b23;color:#f2faf4;border-radius:4px;font-family:inherit;"></div>
+          <div><button id="manual-save-${a.match.id}" style="padding:4px 8px;background:#00c853;color:#04150b;border:none;border-radius:4px;font-weight:800;font-size:11px;cursor:pointer;">Guardar</button></div>
+        </div>
+        <div id="manual-msg-${a.match.id}" style="color:#b9cfc0;font-size:11px;margin-top:6px;"></div>
+      </div>
+    `;
     const p1x2 = (a.markets && a.markets["1X2"]) || {};
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
     const stTxt = a.match.status && String(a.match.status).toLowerCase().includes("final") ? "Final"
       : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
     const audit = a.audit || {};
     const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
-    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo, a.match.home_team_id)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo, a.match.away_team_id)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo, a.match.home_team_id)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo, a.match.away_team_id)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${manualHtml}${auditLine}`;
   }
 
 

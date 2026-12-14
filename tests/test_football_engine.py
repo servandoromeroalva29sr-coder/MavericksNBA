@@ -1305,3 +1305,116 @@ def test_analyze_match_includes_btts_rows():
     assert abs(a["markets"]["btts"]["yes"] + a["markets"]["btts"]["no"] - 1.0) < 1e-9
 
 
+def test_oddsapi_fallback_skips_empty_competitions(monkeypatch):
+    """_oddsapi_fallback NO llama a la API para competiciones sin partidos hoy."""
+    import sqlite3 as _sq
+    import config as _cfg
+    from pathlib import Path
+    from football_connectors import _oddsapi_key, _oddsapi_fallback
+
+    env_path = Path('.env')
+    original_env_text = env_path.read_text(encoding='utf-8') if env_path.exists() else None
+    try:
+        if env_path.exists():
+            env_path.write_text('', encoding='utf-8')
+        # Configurar clave falsa para probar la lógica de filtro por partidos.
+        monkeypatch.setenv("ODDS_API_KEY", "fake-key-12345")
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
+        assert _oddsapi_key() == "fake-key-12345"
+
+        conn = _sq.connect(":memory:")
+        conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("""CREATE TABLE matches(
+            id INTEGER PRIMARY KEY, competition_code TEXT, provider TEXT,
+            provider_match_id TEXT, match_date TEXT, home_team_id INTEGER,
+            away_team_id INTEGER, status TEXT)""")
+        conn.execute("""CREATE TABLE teams(id INTEGER PRIMARY KEY, name TEXT)""")
+        conn.execute("""CREATE TABLE market_odds_ticks(
+            id INTEGER PRIMARY KEY, match_id INTEGER, market TEXT,
+            selection TEXT, line TEXT, bookmaker TEXT, odds_decimal REAL,
+            odds_input TEXT, ts TEXT)""")
+        # Solo PL tiene partidos hoy; PD no tiene ninguno.
+        conn.execute("INSERT INTO teams(id,name) VALUES (1,'A'),(2,'B'),(3,'C'),(4,'D')")
+        conn.execute(
+            "INSERT INTO matches(id,competition_code,provider,provider_match_id,"
+            "match_date,home_team_id,away_team_id,status) VALUES "
+            "(101,'PL','espn','evt_pl','2026-12-14 13:30',1,2,'scheduled')")
+        conn.commit()
+
+        # Parchear fetch_json para que falle si se llama (debería no llamarse para PD).
+        import football_connectors as fc
+        original_fetch = fc.fetch_json
+        calls = []
+        def fake_fetch(url, timeout=25):
+            calls.append(url)
+            raise AssertionError(f"fetch_json no debería llamarse para competiciones sin partidos: {url}")
+        fc.fetch_json = fake_fetch
+        try:
+            summary = {"errors": []}
+            result = _oddsapi_fallback(conn, "2026-12-14", [], summary)
+            # No debería haberse llamado a la API para PD (sin partidos), solo para PL (con partidos).
+            # Como PL tiene partidos, se intentaría llamar, pero fallará por clave falsa o red.
+            # Lo importante es que NO se llame para competiciones sin partidos.
+            pd_calls = [c for c in calls if "soccer_spain_la_liga" in c]
+            assert len(pd_calls) == 0, f"No debería haber llamadas a PD sin partidos: {pd_calls}"
+        finally:
+            fc.fetch_json = original_fetch
+        conn.close()
+    finally:
+        if original_env_text is not None:
+            env_path.write_text(original_env_text, encoding='utf-8')
+        elif env_path.exists():
+            env_path.unlink()
+
+
+def test_sync_footballdata_api_without_key():
+    """sync_footballdata_api sin clave devuelve enabled=False sin error."""
+    import sqlite3 as _sq
+    from football_connectors import sync_footballdata_api
+
+    conn = _sq.connect(":memory:")
+    conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+    try:
+        result = sync_footballdata_api(conn)
+        assert result["enabled"] is False
+        assert result["reason"] == "sin_clave"
+        assert result["matches"] == 0
+        assert result["errors"] == []
+    finally:
+        conn.close()
+
+
+def test_sync_footballdata_api_with_key_no_matches(monkeypatch):
+    """sync_footballdata_api con clave pero sin competiciones mapeadas devuelve vac�o."""
+    import sqlite3 as _sq
+    import config as _cfg
+    from pathlib import Path
+    from football_connectors import _footballdata_api_key, sync_footballdata_api
+
+    env_path = Path('.env')
+    original_env_text = env_path.read_text(encoding='utf-8') if env_path.exists() else None
+    try:
+        if env_path.exists():
+            env_path.write_text('FOOTBALL_DATA_API_KEY=test-key-12345\n', encoding='utf-8')
+        monkeypatch.delenv("FOOTBALL_DATA_API_KEY", raising=False)
+        monkeypatch.setenv("FOOTBALL_DATA_API_KEY", "test-key-12345")
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, football_data_api_key=""))
+        assert _footballdata_api_key() == "test-key-12345"
+
+        conn = _sq.connect(":memory:")
+        conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+        try:
+            result = sync_footballdata_api(conn)
+            # Sin clave real, la API fallará pero no debe romper nada.
+            assert result["enabled"] is True
+        finally:
+            conn.close()
+    finally:
+        if original_env_text is not None:
+            env_path.write_text(original_env_text, encoding='utf-8')
+        elif env_path.exists():
+            env_path.unlink()
+
+

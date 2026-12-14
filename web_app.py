@@ -3288,6 +3288,45 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 except Exception as exc:
                     self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
+            if parsed.path == "/api/football/odds/manual":
+                if READ_ONLY:
+                    self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    match_id = int(body.get("match_id"))
+                    market = str(body.get("market", "")).strip()
+                    selection = str(body.get("selection", "")).strip()
+                    odds_decimal = float(body.get("odds_decimal"))
+                    line = body.get("line")
+                    line = float(line) if line is not None and line != "" else None
+                    bookmaker = str(body.get("bookmaker", "manual_house")).strip() or "manual_house"
+                    if market not in ("1X2", "AH", "OU", "BTTS", "DNB", "DC"):
+                        self._json(400, {"error": "mercado invalido"})
+                        return
+                    if selection not in ("home", "draw", "away", "yes", "no", "over", "under", "1X", "12", "X2"):
+                        self._json(400, {"error": "seleccion invalida"})
+                        return
+                    from football_db import connect as football_connect, match_analysis
+                    _conn = football_connect(readonly=False)
+                    try:
+                        _conn.execute(
+                            "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
+                            " VALUES (?,?,?,?,?,?,?,?)",
+                            (match_id, market, selection, line, bookmaker, odds_decimal, "manual",
+                             datetime.now(timezone.utc).isoformat()))
+                        _conn.commit()
+                        # Recalcular análisis del partido.
+                        _analysis = match_analysis(_conn, match_id)
+                    finally:
+                        _conn.close()
+                    self._json(200, {"ok": True, "match_id": match_id, "market": market,
+                                     "selection": selection, "odds_decimal": odds_decimal,
+                                     "bookmaker": bookmaker, "analysis": _analysis})
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
             if parsed.path == "/api/football/audit":
                 try:
                     from football_db import audit_summary, connect as football_connect, settle_finished_picks

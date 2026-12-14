@@ -664,6 +664,13 @@ def sync_football_date(conn: sqlite3.Connection, date_iso: str, force: bool = Fa
     conn.commit()
     summary["odds_inserted"] = inserted
 
+    # Cuotas BTTS desde Flashscore (gratis, sin clave API, sin gastar creditos de Odds API).
+    try:
+        _fs_summary = sync_flashscore_btts(_conn, _date)
+        summary["flashscore_btts"] = _fs_summary
+    except Exception as _fsexc:
+        summary["flashscore_btts"] = {"error": f"{type(_fsexc).__name__}: {_fsexc}"}
+
     summary["oddsapi"] = _oddsapi_fallback(conn, date_iso, pending_odds, summary)
     return summary
 
@@ -1167,6 +1174,22 @@ def _compute_script_gate(conn: sqlite3.Connection) -> Dict[str, Any]:
 
 FDATA_DIV = {"PL": "E0", "PD": "SP1", "SA": "I1", "BL1": "D1", "FL1": "F1"}
 FDATA_TTL_S = 3 * 24 * 3600
+FDATA_API_BASE = "https://api.football-data.org/v4"
+
+
+def _footballdata_api_key() -> Optional[str]:
+    """Clave opcional de api.football-data.org (gratis con registro, con rate limits).
+    Lee .env/excedente luego settings.json. Sin clave -> None (solo CSV gratuito)."""
+    _load_dotenv_file()
+    env_key = (os.environ.get("FOOTBALL_DATA_API_KEY") or "").strip()
+    if env_key:
+        return env_key
+    try:
+        from config import SETTINGS
+        key = (getattr(SETTINGS, "football_data_api_key", None) or "").strip()
+        return key or None
+    except Exception:
+        return None
 
 
 def _fetch_text(url: str, timeout: int = 40) -> str:
@@ -1269,6 +1292,100 @@ def sync_footballdata(conn: sqlite3.Connection, season_year: Optional[int] = Non
                 continue
         _meta_set(conn, key, _now().isoformat())
         summary["leagues"][code] = len(team_rows)
+    conn.commit()
+    return summary
+
+
+def sync_footballdata_api(conn: sqlite3.Connection, force: bool = False) -> Dict[str, Any]:
+    """api.football-data.org v4: competiciones y partidos (opcional, requiere FOOTBALL_DATA_API_KEY).
+    
+    Solo se llama si hay clave configurada. Respeta rate limits de la API gratuita
+    (10 peticiones/minuto, 10000/dia). Nunca rompe si no hay clave.
+    """
+    key = _footballdata_api_key()
+    if not key:
+        return {"enabled": False, "reason": "sin_clave", "competitions": {}, "matches": 0, "errors": []}
+
+    summary: Dict[str, Any] = {"enabled": True, "competitions": {}, "matches": 0, "errors": []}
+    headers = {"X-Auth-Token": key, "User-Agent": "MAVERICKS football connector"}
+
+    # Competiciones disponibles (solo las 8 que seguimos).
+    comp_key = "fb_fdata_api_competitions"
+    if not force and _fresh(conn, comp_key, FDATA_TTL_S):
+        comps_cached = True
+    else:
+        try:
+            req = urllib.request.Request(f"{FDATA_API_BASE}/competitions", headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "replace"))
+            _meta_set(conn, comp_key, _now().isoformat())
+            comps_cached = False
+        except Exception as exc:
+            summary["errors"].append(f"competitions: {type(exc).__name__}: {exc}")
+            return summary
+
+    # Mapear codigo MAVERICKS -> id de football-data.org
+    fd_code_map = {"PL": "PL", "PD": "PD", "SA": "SA", "BL1": "BL1", "FL1": "FL1",
+                   "CL": "CL", "EL": "EL", "ECL": "ECL"}
+
+    if not comps_cached:
+        for comp in payload.get("competitions", []):
+            code = comp.get("code")
+            if code in fd_code_map:
+                summary["competitions"][code] = {
+                    "id": comp.get("id"), "name": comp.get("name"), "area": comp.get("area", {}).get("name")
+                }
+
+    # Partidos de hoy y mañana para cada competicion mapeada.
+    from datetime import timedelta as _td
+    from config import local_today as _ltoday
+    today = _ltoday()
+    for delta in (0, 1):
+        target = (today + _td(days=delta)).strftime("%Y-%m-%d")
+        for code, comp_info in summary["competitions"].items():
+            comp_id = comp_info.get("id")
+            if not comp_id:
+                continue
+            mkey = f"fb_fdata_api_matches_{code}_{target}"
+            if not force and _fresh(conn, mkey, FDATA_TTL_S):
+                continue
+            try:
+                req = urllib.request.Request(
+                    f"{FDATA_API_BASE}/competitions/{comp_id}/matches?dateFrom={target}&dateTo={target}",
+                    headers=headers)
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    mpayload = json.loads(resp.read().decode("utf-8", "replace"))
+                _meta_set(conn, mkey, _now().isoformat())
+            except Exception as exc:
+                summary["errors"].append(f"matches {code} {target}: {type(exc).__name__}: {exc}")
+                continue
+
+            for ev in mpayload.get("matches", []):
+                home = (ev.get("homeTeam") or {}).get("name", "")
+                away = (ev.get("awayTeam") or {}).get("name", "")
+                utc_date = ev.get("utcDate", "")
+                if not home or not away or not utc_date:
+                    continue
+                try:
+                    iso = utc_date[:10]
+                except Exception:
+                    continue
+                # Upsert partido si no existe.
+                hid = _team_id(conn, home, "")
+                aid = _team_id(conn, away, "")
+                existing = conn.execute(
+                    "SELECT id FROM matches WHERE competition_code=? AND home_team_id=? AND away_team_id=? "
+                    "AND substr(match_date,1,10)=?", (code, hid, aid, iso)).fetchone()
+                if not existing:
+                    try:
+                        conn.execute(
+                            "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,"
+                            "home_team_id,away_team_id,status) VALUES (?,?,?,?,?,?,'scheduled')",
+                            (code, "footballdata", str(ev.get("id")), iso, hid, aid))
+                        summary["matches"] += 1
+                    except Exception:
+                        continue
+
     conn.commit()
     return summary
 
@@ -1403,13 +1520,23 @@ def _normalize_team(name: str) -> str:
 def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
                       pending_odds: List[Tuple[int, str, str]], summary: Dict[str, Any]) -> str:
     """Respaldo con The Odds API solo si hay clave, throttle 4h por deporte
-    y creditos restantes suficientes. Sin clave: no gasta nada."""
+    y creditos restantes suficientes. Sin clave: no gasta nada.
+
+    Solo consulta ligas de las 8 competiciones que tengan partidos programados
+    para date_iso, evitando llamadas innecesarias en ligas vacias.
+    """
     key = _oddsapi_key()
     if not key:
         return "sin_clave"
     inserted_total = 0
     ev_matches: List[Tuple[str, str, str, int]] = []
     for code, sport in ODDSAPI_SPORT.items():
+        # Solo llamar a la API si hay partidos de esta competicion hoy/mañana.
+        rows_check = conn.execute(
+            "SELECT COUNT(*) FROM matches m "
+            "WHERE m.competition_code=? AND substr(m.match_date,1,10)=?", (code, date_iso)).fetchone()
+        if not rows_check or int(rows_check[0]) == 0:
+            continue
         fkey = f"fb_oddsapi_{sport}"
         if _fresh(conn, fkey, ODDSAPI_TTL_S):
             continue
