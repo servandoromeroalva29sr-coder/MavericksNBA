@@ -1435,11 +1435,11 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
             "SELECT m.id, ht.name AS hn, at.name AS an FROM matches m "
             "JOIN teams ht ON ht.id=m.home_team_id JOIN teams at ON at.id=m.away_team_id "
             "WHERE m.competition_code=? AND substr(m.match_date,1,10)=?", (code, date_iso)).fetchall()
-        by_pair = {(_normalize_team(r["hn"]), _normalize_team(r["an"])): int(r["id"]) for r in rows}
+        by_pair = {(_normalize_team_name(r["hn"]), _normalize_team_name(r["an"])): int(r["id"]) for r in rows}
         if isinstance(payload, dict) or not isinstance(payload, list):
             continue
         for event in payload:
-            pair = (_normalize_team(event.get("home_team")), _normalize_team(event.get("away_team")))
+            pair = (_normalize_team_name(event.get("home_team")), _normalize_team_name(event.get("away_team")))
             mid = by_pair.get(pair)
             if not mid:
                 continue
@@ -1459,7 +1459,7 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
                         except Exception:
                             continue
                         if mkey == "h2h":
-                            nm = _normalize_team(oc.get("name"))
+                            nm = _normalize_team_name(oc.get("name"))
                             sel = "home" if nm == pair[0] else "away" if nm == pair[1] else "draw"
                             conn.execute(
                                 "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"
@@ -1474,7 +1474,7 @@ def _oddsapi_fallback(conn: sqlite3.Connection, date_iso: str,
                                 (mid, "OU", sel, oc.get("point"), bname, dec, "", _now().isoformat()))
                             inserted_total += 1
                         elif mkey == "spreads":
-                            nm = _normalize_team(oc.get("name"))
+                            nm = _normalize_team_name(oc.get("name"))
                             sel = "home" if nm == pair[0] else "away"
                             conn.execute(
                                 "INSERT INTO market_odds_ticks(match_id,market,selection,line,bookmaker,odds_decimal,odds_input,ts)"

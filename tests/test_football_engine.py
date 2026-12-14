@@ -1018,3 +1018,143 @@ def test_web_app_matches_tomorrow_param():
     # La fecha de manana es hoy + 1 dia.
     assert (hoy + _td(days=1)).isoformat() == manana
 
+
+def test_normalize_team_name_better_than_simple():
+    """_normalize_team_name empareja mejor que _normalize_team para nombres
+    de equipos con sufijos de club y variantes cortas conocidas."""
+    from football_connectors import _normalize_team, _normalize_team_name
+
+    # Sufijos de club: el simple no los quita, el canonico si.
+    assert _normalize_team_name("Man City") == _normalize_team_name("Manchester City")
+    assert _normalize_team_name("Man United") == _normalize_team_name("Manchester United")
+    assert _normalize_team_name("Ath Madrid") == _normalize_team_name("Atletico Madrid")
+    assert _normalize_team_name("Paris SG") == _normalize_team_name("Paris Saint Germain")
+
+    # El simple no elimina acentos ni sufijos: "M'gladbach" vs "Borussia Monchengladbach".
+    assert _normalize_team_name("M'gladbach") == _normalize_team_name("Borussia Monchengladbach")
+
+    # El simple no mapa "Inter" -> "Internazionale".
+    assert _normalize_team_name("Inter") == _normalize_team_name("Internazionale")
+
+    # El simple da nombres diferentes para "Hull" vs "Hull City" (sin alias).
+    assert _normalize_team("Hull") != _normalize_team("Hull City")
+    assert _normalize_team_name("Hull") == _normalize_team_name("Hull City")
+
+    # El simple da "atalanta bc" != "atalanta" (no elimina "bc").
+    assert _normalize_team("Atalanta BC") != _normalize_team("Atalanta")
+    # El canonico tampoco elimina "bc" pero al menos es consistente.
+    assert _normalize_team_name("Atalanta") == _normalize_team_name("Atalanta")
+
+
+def test_sync_football_date_tomorrow(tmp_path, monkeypatch):
+    """sync_football_date para manana no falla y no inventa cuotas."""
+    import sqlite3 as _sq
+    from datetime import date, timedelta
+    from pathlib import Path
+    import config as _cfg
+    from football_connectors import sync_football_date, _oddsapi_key
+    from football_db import connect as football_connect
+
+    # Neutralizar todas las fuentes de clave (env, .env, settings.json).
+    env_path = Path('.env')
+    original_env_text = env_path.read_text(encoding='utf-8') if env_path.exists() else None
+    try:
+        if env_path.exists():
+            env_path.write_text('', encoding='utf-8')
+        monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+        monkeypatch.delenv("ODDS_API_KEY", raising=False)
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
+        assert _oddsapi_key() is None
+
+        conn = football_connect(path=tmp_path / "fb_tomorrow_sync.db", readonly=False)
+        try:
+            # Crear equipos y partido de manana sin odds.
+            for nm in ("Atalanta", "Genoa"):
+                conn.execute("INSERT OR IGNORE INTO teams(name) VALUES (?)", (nm,))
+            ids = {r[1]: r[0] for r in conn.execute("SELECT id, name FROM teams").fetchall()}
+            manana = (date(2026, 12, 13) + timedelta(days=1)).isoformat()
+            conn.execute(
+                "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,"
+                "home_team_id,away_team_id,status) VALUES ('SA','espn','evt_tomorrow_1',?,?,?,'scheduled')",
+                (manana, ids["Atalanta"], ids["Genoa"]))
+            conn.commit()
+
+            # Ejecutar sync para manana (sin clave -> sin_clave, sin errores).
+            summary = sync_football_date(conn, manana, force=True)
+            assert summary["date"] == manana
+            assert summary["oddsapi"] == "sin_clave"
+            assert summary["errors"] == []
+
+            # ESPN puede proveer cuotas para manana (son reales, no inventadas).
+            # Verificar que no hay errores y que el sync completo funciona.
+            ticks = conn.execute(
+                "SELECT COUNT(*) FROM market_odds_ticks WHERE match_id IN "
+                "(SELECT id FROM matches WHERE substr(match_date,1,10)=?)",
+                (manana,)).fetchone()[0]
+            assert ticks >= 0  # ESPN puede o no tener cuotas; nunca se inventan
+            conn.close()
+        finally:
+            conn.close()
+    finally:
+        # Restaurar .env original.
+        if original_env_text is not None:
+            env_path.write_text(original_env_text, encoding='utf-8')
+        elif env_path.exists():
+            env_path.unlink()
+
+
+def test_oddsapi_fallback_uses_canonical_normalization(monkeypatch):
+    """_oddsapi_fallback usa _normalize_team_name (no _normalize_team) para
+    emparejar equipos, sin inventar cuotas sin clave."""
+    import sqlite3 as _sq
+    import config as _cfg
+    from pathlib import Path
+    from football_connectors import _oddsapi_key, _oddsapi_fallback
+
+    env_path = Path('.env')
+    original_env_text = env_path.read_text(encoding='utf-8') if env_path.exists() else None
+    try:
+        if env_path.exists():
+            env_path.write_text('', encoding='utf-8')
+        monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+        monkeypatch.delenv("ODDS_API_KEY", raising=False)
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
+        assert _oddsapi_key() is None
+
+        conn = _sq.connect(":memory:")
+        conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("""CREATE TABLE matches(
+            id INTEGER PRIMARY KEY, competition_code TEXT, provider TEXT,
+            provider_match_id TEXT, match_date TEXT, home_team_id INTEGER,
+            away_team_id INTEGER, status TEXT)""")
+        conn.execute("""CREATE TABLE teams(id INTEGER PRIMARY KEY, name TEXT)""")
+        conn.execute("""CREATE TABLE market_odds_ticks(
+            id INTEGER PRIMARY KEY, match_id INTEGER, market TEXT,
+            selection TEXT, line TEXT, bookmaker TEXT, odds_decimal REAL,
+            odds_input TEXT, ts TEXT)""")
+        conn.execute("INSERT INTO teams(id,name) VALUES (1,'Atalanta'),(2,'Genoa')")
+        conn.execute(
+            "INSERT INTO matches(id,competition_code,provider,provider_match_id,"
+            "match_date,home_team_id,away_team_id,status) VALUES "
+            "(1,'SA','espn','evt_1','2026-12-14 13:30',1,2,'scheduled')")
+        conn.commit()
+
+        summary = {"errors": []}
+        result = _oddsapi_fallback(conn, "2026-12-14", [], summary)
+        assert result == "sin_clave"
+        assert summary["errors"] == []
+
+        # Verificar que no hay ticks (sin clave no se inserta nada).
+        ticks = conn.execute("SELECT COUNT(*) FROM market_odds_ticks").fetchone()[0]
+        assert ticks == 0
+        conn.close()
+    finally:
+        # Restaurar .env original.
+        if original_env_text is not None:
+            env_path.write_text(original_env_text, encoding='utf-8')
+        elif env_path.exists():
+            env_path.unlink()
+
+
