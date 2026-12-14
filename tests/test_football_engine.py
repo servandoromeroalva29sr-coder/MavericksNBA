@@ -1158,3 +1158,150 @@ def test_oddsapi_fallback_uses_canonical_normalization(monkeypatch):
             env_path.unlink()
 
 
+def test_fs_gql_hash_constant_used():
+    """FS_GQL_HASH esta definido y se usa en la URL de GraphQL de Flashscore."""
+    import inspect
+    import football_connectors as fc
+    assert hasattr(fc, "FS_GQL_HASH")
+    assert fc.FS_GQL_HASH == "oce"
+    src = inspect.getsource(fc.sync_flashscore_btts)
+    assert fc.FS_GQL_HASH in src
+
+
+def test_parse_flashscore_odds_btts_real():
+    """parse_flashscore_odds extrae cuotas BTTS Yes/No reales del payload GraphQL."""
+    from football_connectors import parse_flashscore_odds
+    payload = {
+        "data": {
+            "findOddsByEventId": {
+                "odds": [
+                    {
+                        "bettingType": "BOTH_TEAMS_TO_SCORE",
+                        "bettingScope": "FULL_TIME",
+                        "bookmakerId": 1,
+                        "odds": [
+                            {"name": "Yes", "value": "1.85"},
+                            {"name": "No", "value": "2.05"},
+                        ],
+                    }
+                ],
+                "settings": {
+                    "bookmakers": [
+                        {"bookmaker": {"id": 1, "name": "Bet365"}},
+                    ],
+                },
+            },
+        },
+    }
+    ticks = parse_flashscore_odds(payload)
+    assert len(ticks) == 2
+    yes = next(t for t in ticks if t["selection"] == "yes")
+    no = next(t for t in ticks if t["selection"] == "no")
+    assert yes["market"] == "BTTS"
+    assert yes["odds_decimal"] == 1.85
+    assert no["market"] == "BTTS"
+    assert no["odds_decimal"] == 2.05
+    assert yes["bookmaker"] == "flashscore:Bet365"
+    assert no["bookmaker"] == "flashscore:Bet365"
+
+
+def test_parse_flashscore_odds_empty_payload():
+    """parse_flashscore_odds devuelve lista vacia con payload invalido."""
+    from football_connectors import parse_flashscore_odds
+    assert parse_flashscore_odds({}) == []
+    assert parse_flashscore_odds(None) == []
+    assert parse_flashscore_odds({"data": {}}) == []
+
+
+def test_parse_flashscore_odds_booksum_rejected():
+    """parse_flashscore_odds rechaza grupos con booksum fuera de 1.00-1.20."""
+    from football_connectors import parse_flashscore_odds
+    payload = {
+        "data": {
+            "findOddsByEventId": {
+                "odds": [
+                    {
+                        "bettingType": "BOTH_TEAMS_TO_SCORE",
+                        "bettingScope": "FULL_TIME",
+                        "bookmakerId": 1,
+                        "odds": [
+                            {"name": "Yes", "value": "1.50"},
+                            {"name": "No", "value": "1.50"},  # booksum = 1.33, rechazado
+                        ],
+                    }
+                ],
+                "settings": {
+                    "bookmakers": [
+                        {"bookmaker": {"id": 1, "name": "Bet365"}},
+                    ],
+                },
+            },
+        },
+    }
+    ticks = parse_flashscore_odds(payload)
+    assert ticks == []
+
+
+def test_select_top_pick_includes_btts_when_odds_exist():
+    """select_top_pick evalua BTTS Yes/No como candidatos cuando tienen cuota
+    real y pasan todos los filtros (1.40-2.30, EV >= 3%, edge >= 1.5pp)."""
+    from football_engine import select_top_pick
+    rows = [
+        {
+            "market": "BTTS", "selection": "yes", "label": "Ambos Marcan · Sí",
+            "line": None, "prob": 0.62, "push": 0.0,
+            "p_model_raw": 0.60, "odds": 1.75, "ev_pct": 8.5,
+            "kelly": 0.04, "stake_factor": 1.0, "action": "allow",
+            "filter_reasons": [], "fair_shin": 0.57, "fair_power": 0.58,
+            "edge_cons_pp": 5.0,
+        },
+        {
+            "market": "BTTS", "selection": "no", "label": "Ambos Marcan · No",
+            "line": None, "prob": 0.38, "push": 0.0,
+            "p_model_raw": 0.40, "odds": 2.05, "ev_pct": -22.0,
+            "kelly": 0.0, "stake_factor": 1.0, "action": "veto",
+            "filter_reasons": ["EV negativo"], "fair_shin": 0.48, "fair_power": 0.47,
+            "edge_cons_pp": -10.0,
+        },
+    ]
+    pick = select_top_pick(rows)
+    assert pick is not None
+    assert pick["market"] == "BTTS"
+    assert pick["selection"] == "yes"
+    assert pick["odds"] == 1.75
+    assert pick["ev_pct"] == 8.5
+
+
+def test_select_top_pick_no_btts_without_odds():
+    """select_top_pick descarta BTTS sin cuota real (odds None -> veto)."""
+    from football_engine import select_top_pick
+    rows = [
+        {
+            "market": "BTTS", "selection": "yes", "label": "Ambos Marcan · Sí",
+            "line": None, "prob": 0.62, "push": 0.0,
+            "p_model_raw": 0.60, "odds": None, "ev_pct": None,
+            "kelly": 0.0, "stake_factor": 1.0, "action": "veto",
+            "filter_reasons": ["sin EV calculable (faltan cuotas)"],
+            "fair_shin": None, "fair_power": None, "edge_cons_pp": None,
+        },
+    ]
+    pick = select_top_pick(rows)
+    assert pick is None
+
+
+def test_analyze_match_includes_btts_rows():
+    """analyze_match genera filas BTTS cuando hay cuotas en odds_map."""
+    from football_engine import analyze_match
+    odds_map = {"BTTS": {"yes": 1.85, "no": 2.05}}
+    a = analyze_match(1.8, 1.4, odds_map=odds_map)
+    btts_rows = [r for r in a["rows"] if r["market"] == "BTTS"]
+    assert len(btts_rows) == 2
+    yes = next(r for r in btts_rows if r["selection"] == "yes")
+    no = next(r for r in btts_rows if r["selection"] == "no")
+    assert yes["odds"] == 1.85
+    assert no["odds"] == 2.05
+    assert a["markets"]["btts"]["yes"] > 0
+    assert a["markets"]["btts"]["no"] > 0
+    assert abs(a["markets"]["btts"]["yes"] + a["markets"]["btts"]["no"] - 1.0) < 1e-9
+
+

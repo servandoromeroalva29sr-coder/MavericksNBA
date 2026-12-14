@@ -445,6 +445,9 @@ def fetch_live_scores(date_iso: str) -> Dict[str, Dict[str, Any]]:
 
 FS_FEED_URL = "https://global.flashscore.ninja/2/x/feed/f_1_{offset}_3_en_1"
 FS_GQL_URL = "https://global.ds.lsapp.eu/odds/pq_graphql"
+# Hash de consulta Flashscore GraphQL (findOddsByEventId). Puede requerir
+# actualizacion periodica si Flashscore cambia su endpoint publico.
+FS_GQL_HASH = "oce"
 FS_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
     "x-fsign": "SW9D1eZo", "Referer": "https://www.flashscore.com/",
@@ -592,7 +595,7 @@ def sync_flashscore_btts(conn: sqlite3.Connection, date_iso: str, limit: int = F
             continue
         summary["matched"] += 1
         done += 1
-        gurl = (f"{FS_GQL_URL}?_hash=oce&eventId={ev['event_id']}&projectId=2&geoIpCode=GB")
+        gurl = (f"{FS_GQL_URL}?_hash={FS_GQL_HASH}&eventId={ev['event_id']}&projectId=2&geoIpCode=GB")
         try:
             greq = urllib.request.Request(gurl, headers=FS_HEADERS)
             with opener.open(greq, timeout=25) as gresp:
