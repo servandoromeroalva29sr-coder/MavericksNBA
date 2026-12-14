@@ -35,9 +35,11 @@ LEAGUE_AVG_HOME_GOALS = 1.55
 LEAGUE_AVG_AWAY_GOALS = 1.25
 KELLY_CAP = 0.03          # fraccion maxima de banca
 KELLY_FRACTION = 0.25     # quarter-Kelly
-MAX_FAVORITE_DECIMAL = 1.40  # tope de favoritismo -250: nada por debajo de 1.40
+MAX_FAVORITE_DECIMAL = 1.36  # piso de cuota -278: nada por debajo de 1.36 (mercados con cuota real)
 MAX_PICK_ODDS = 2.30         # techo del pick unico: nada especulativo sobre 2.30
 PREFERRED_MAX_ODDS = 1.85    # banda preferida (probable/contenida) si hay candidatos ahi
+BTTS_NO_ODDS_MIN_PROB = 0.60  # BTTS sin cuota: prob. minima del modelo para pick modelo-only
+BTTS_NO_ODDS_STAKE_UNITS = 1.0  # stake plano (unidades) del pick BTTS sin cuota
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
@@ -519,7 +521,8 @@ def clamped_technical_adjustment(value: float) -> Tuple[float, bool]:
 def operational_filter(market: str, ev_pct: Optional[float], frozen: bool = True,
                        adverse_move_pct: float = 0.0,
                        technical_adjustment: float = 0.0,
-                       odds_decimal: Optional[float] = None) -> Dict[str, Any]:
+                       odds_decimal: Optional[float] = None,
+                       prob: Optional[float] = None) -> Dict[str, Any]:
     """Filtro de disciplina: inmutabilidad FROZEN, umbrales EV escalonados,
     veto/reduccion ante movimiento agudo en contra y tope tecnico del 20%."""
     adj, adj_clamped = clamped_technical_adjustment(technical_adjustment)
@@ -532,11 +535,17 @@ def operational_filter(market: str, ev_pct: Optional[float], frozen: bool = True
                 "reasons": reasons + ["snapshot no sellado FROZEN"]}
     if odds_decimal is not None and float(odds_decimal) < MAX_FAVORITE_DECIMAL:
         return {"action": "veto", "stake_factor": 0.0, "technical_adjustment": adj,
-                "reasons": reasons + [f"cuota {float(odds_decimal):g} < 1.40 (-250): veto por tope de favoritismo"]}
+                "reasons": reasons + [f"cuota {float(odds_decimal):g} < 1.36 (-278): veto por piso de cuota"]}
     if abs(float(adverse_move_pct or 0.0)) >= ADVERSE_MOVE_VETO_PCT:
         return {"action": "veto", "stake_factor": 0.0, "technical_adjustment": adj,
                 "reasons": reasons + [f"movimiento agudo en contra ({adverse_move_pct:+.1f}%)"]}
     if ev_pct is None:
+        # BTTS sin cuota de mercado: se evalua solo por la prob. del modelo
+        # (sin EV inventado). Resto de mercados sin cuota real -> veto.
+        if (str(market or "") == "BTTS" and odds_decimal is None and prob is not None
+                and float(prob) >= BTTS_NO_ODDS_MIN_PROB):
+            return {"action": "allow", "stake_factor": 1.0, "technical_adjustment": adj,
+                    "reasons": reasons + [f"BTTS sin cuota: analisis del modelo (prob {float(prob):.1%} >= 60%)"]}
         return {"action": "veto", "stake_factor": 0.0, "technical_adjustment": adj,
                 "reasons": reasons + ["sin EV calculable (faltan cuotas)"]}
     ev = float(ev_pct)
@@ -955,10 +964,14 @@ def select_top_pick(rows: List[Dict[str, Any]],
     """Maximo 1 solo pick por partido, anti-correlacion y solidez de cuota.
 
     Candidatos validos: EV neto (Shin, control Power via edge_cons_pp>=0.5),
-    cuota en [1.40, max_odds=2.30] (-250..+130), accion != veto y breaker no
-    pausado. Si hay candidatos en la banda preferida (<=1.85) el pool se
-    restringe a ella. Score final = score anti-correlacion x probabilidad
-    estimada (solidez): edge_i - 0.45*sum_j|corr(i,j)|*max(edge_j,0), luego
+    cuota en [1.36, max_odds=2.30] (-278..+130), accion != veto y breaker no
+    pausado. Excepcion BTTS sin cuota: Ambos Marcan Si/No con prob. del
+    modelo >=60%, sin EV ni cuota (nunca se inventan: ev_pct queda en None
+    y el proxy (prob-0.5)*100 solo ordena el ranking interno). Si hay
+    candidatos reales en la banda preferida (<=1.85) el pool se restringe
+    a ella (el BTTS sin cuota compite solo si no hay preferidos reales).
+    Score final = score anti-correlacion x probabilidad estimada
+    (solidez): edge_i - 0.45*sum_j|corr(i,j)|*max(edge_j,0), luego
     x prob_i para preferir opciones probables y contenidas sobre cuotas
     largas de baja probabilidad. Sin candidatos -> None (sin forzar)."""
     def _breaker_for(market: str) -> Dict[str, Any]:
@@ -974,11 +987,17 @@ def select_top_pick(rows: List[Dict[str, Any]],
 
     eligible = []
     for r in rows:
-        # Gate de calidad: EV convincente y ventaja consistente minima.
-        if r.get("ev_pct") is None or float(r.get("ev_pct") or 0.0) < QUALITY_MIN_EV_PCT:
-            continue
-        if r.get("odds") is None or not (MAX_FAVORITE_DECIMAL <= float(r["odds"]) <= float(max_odds)):
-            continue
+        _no_odds_btts = (r.get("market") == "BTTS" and r.get("odds") is None)
+        if not _no_odds_btts:
+            # Gate de calidad: EV convincente y ventaja consistente minima.
+            if r.get("ev_pct") is None or float(r.get("ev_pct") or 0.0) < QUALITY_MIN_EV_PCT:
+                continue
+            if r.get("odds") is None or not (MAX_FAVORITE_DECIMAL <= float(r["odds"]) <= float(max_odds)):
+                continue
+        else:
+            # BTTS modelo-only: sin cuota ni EV; respaldo = prob. del modelo.
+            if float(r.get("prob") or 0.0) < BTTS_NO_ODDS_MIN_PROB:
+                continue
         if r.get("market") not in PICK_MARKETS or r.get("action") == "veto":
             continue
         if r.get("edge_cons_pp") is not None and float(r["edge_cons_pp"]) < QUALITY_MIN_EDGE_CONS_PP:
@@ -990,7 +1009,7 @@ def select_top_pick(rows: List[Dict[str, Any]],
             continue
         # Anti-steam: caida >=8% desde la apertura -> descartar; subida >5% -> cautela.
         _open = (steam_map or {}).get(f"{r.get('market')}:{r.get('selection')}")
-        if _open:
+        if _open and r.get("odds") is not None:
             try:
                 _delta = (float(r["odds"]) - float(_open)) / float(_open)
             except Exception:
@@ -1007,12 +1026,19 @@ def select_top_pick(rows: List[Dict[str, Any]],
         eligible.append(r)
     if not eligible:
         return None
-    _preferred = [r for r in eligible if float(r["odds"]) <= PREFERRED_MAX_ODDS]
+    _preferred = [r for r in eligible
+                  if r.get("odds") is not None and float(r["odds"]) <= PREFERRED_MAX_ODDS]
     if _preferred:
         eligible = _preferred
 
     def _edge(r) -> float:
-        return float(r.get("ev_pct") or 0.0)
+        if r.get("ev_pct") is not None:
+            return float(r.get("ev_pct") or 0.0)
+        # Solo BTTS sin cuota llega aqui con ev None: proxy de ranking
+        # (pp sobre 50%), nunca el EV publicado del pick.
+        if r.get("market") == "BTTS" and r.get("odds") is None:
+            return max(0.0, (float(r.get("prob") or 0.5) - 0.5) * 100.0)
+        return 0.0
 
     def _corr_score(i: int) -> float:
         ri = eligible[i]
@@ -1051,7 +1077,7 @@ def select_top_pick(rows: List[Dict[str, Any]],
     out["breaker_status"] = _b.get("status")
     _steam_factor = 1.0
     _open_best = (steam_map or {}).get(f"{best.get('market')}:{best.get('selection')}")
-    if _open_best:
+    if _open_best and best.get("odds") is not None:
         try:
             _delta = (float(best["odds"]) - float(_open_best)) / float(_open_best)
         except Exception:
@@ -1070,7 +1096,15 @@ def select_top_pick(rows: List[Dict[str, Any]],
         if _fric >= TRAP_CAUTION_PP:
             _trap_factor = 0.5
             out["trap_caution"] = True
-    out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * _steam_factor * _trap_factor * 100.0, 2)
+    _no_odds_model = (best.get("market") == "BTTS" and best.get("odds") is None)
+    out["no_odds_model"] = bool(_no_odds_model)
+    out["odds_required"] = not _no_odds_model
+    if _no_odds_model:
+        # Sin cuota no hay Kelly: stake plano de 1 unidad, modulado por
+        # breaker/stake_factor (steam/trap no aplican sin mercado).
+        out["stake_units"] = round(BTTS_NO_ODDS_STAKE_UNITS * float(best.get("stake_factor") or 0.0) * _bf, 2)
+    else:
+        out["stake_units"] = round(float(best.get("kelly") or 0.0) * float(best.get("stake_factor") or 0.0) * _bf * _steam_factor * _trap_factor * 100.0, 2)
     out["reasons"] = pick_reasons(best, ctx)
     return out
 
@@ -1722,6 +1756,8 @@ def pick_reasons(row: Dict[str, Any], ctx: Optional[Dict[str, Any]] = None) -> L
     """2-3 razones legibles por pick segun datos del contexto (sin inventar)."""
     ctx = ctx or {}
     reasons: List[str] = []
+    if str(row.get("market") or "") == "BTTS" and row.get("odds") is None:
+        reasons.append("BTTS por análisis del modelo (sin cuota requerida)")
     _profile_r = ctx.get("script_profile") if isinstance(ctx, dict) else None
     if _profile_r and script_coherence_adj(row, _profile_r, ctx.get("lam_diff")) > 0:
         _phrase = {"open_exchange": "Guion de partido abierto con volumen ofensivo",
@@ -1956,11 +1992,12 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
         filt = operational_filter(market, (ev * 100.0 if ev is not None else None),
                                   frozen=frozen,
                                   adverse_move_pct=float(adverse_moves.get(f"{market}:{selection}", 0.0) or 0.0),
-                                  odds_decimal=odds)
+                                  odds_decimal=odds, prob=float(p_win))
         rows.append({
             "market": market, "selection": selection, "label": label, "line": line,
             "prob": round(float(p_win), 4), "push": round(float(p_push), 4),
             "p_model_raw": round(float(_raw_map.get(f"{market}:{selection}", p_win)), 4),
+            "no_odds_model": bool(market == "BTTS" and odds is None),
             "odds": odds, "ev_pct": (round(ev * 100.0, 1) if ev is not None else None),
             "kelly": round(kelly, 4),
             "stake_factor": filt["stake_factor"], "action": filt["action"],

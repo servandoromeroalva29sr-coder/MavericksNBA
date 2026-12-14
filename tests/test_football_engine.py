@@ -163,7 +163,7 @@ def test_select_top_pick_max_one_and_odds_cap():
     assert pick is not None and pick["market"] == "BTTS" and pick["pool"] == "goles"
     assert pick["corr_score"] < pick["ev_pct"]
     assert len(select_two_picks(rows)) == 1
-    # Cuota < 1.40 (-250) queda excluida aunque tenga el mejor EV.
+    # Cuota < 1.36 (-278) queda excluida aunque tenga el mejor EV.
     rows_cap = [
         {"market": "1X2", "selection": "home", "label": "1X2 home corto", "prob": 0.80, "odds": 1.30, "ev_pct": 25.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
         {"market": "OU", "selection": "under", "label": "UNDER 3.5", "line": 3.5, "prob": 0.55, "odds": 2.00, "ev_pct": 10.0, "kelly": 0.02, "stake_factor": 1.0, "action": "allow"},
@@ -174,6 +174,7 @@ def test_select_top_pick_max_one_and_odds_cap():
     assert select_top_pick(rows_veto) is None
     assert select_top_pick([{"market": "1X2", "selection": "home", "prob": 0.5, "odds": None, "ev_pct": None}]) is None
     assert operational_filter("1X2", 10.0, odds_decimal=1.35)["action"] == "veto"
+    assert operational_filter("1X2", 10.0, odds_decimal=1.36)["action"] == "allow"
     assert operational_filter("1X2", 10.0, odds_decimal=1.40)["action"] == "allow"
 
 
@@ -604,7 +605,7 @@ def test_boxscore_sot_parser():
     assert (sa, swa) == (3.0, 9.0)
 
 
-def test_btts_pick_only_with_real_odds():
+def test_btts_pick_with_or_without_real_odds():
     from football_engine import select_top_pick
     # Con cuota BTTS real y buen fundamento: BTTS gana como pick principal.
     base_odds = {
@@ -616,15 +617,17 @@ def test_btts_pick_only_with_real_odds():
     pick = select_top_pick(a["rows"])
     assert pick is not None and pick["market"] == "BTTS"
     assert pick["label"] == "Ambos Marcan · Sí"
-    assert 1.40 <= float(pick["odds"]) <= 2.30
-    # Sin cuota BTTS en el feed: prohibido inventarla -> BTTS nunca elegido.
+    assert 1.36 <= float(pick["odds"]) <= 2.30
+    # Sin cuota BTTS en el feed: prohibido inventarla, pero el modelo si
+    # puede elegir BTTS por prob. >=60% (sin cuota requerida, EV sigue None).
     b = analyze_match(1.9, 1.5, odds_map=dict(base_odds),
                       home_name="Lazio", away_name="AS Roma")
     btts_rows = [r for r in b["rows"] if r["market"] == "BTTS"]
     assert all(r["odds"] is None and r["ev_pct"] is None for r in btts_rows)
     pick2 = select_top_pick(b["rows"])
-    assert pick2 is None or pick2["market"] != "BTTS"
-    # Las probabilidades BTTS siguen calculadas (solo visualizacion).
+    assert pick2 is not None and pick2["market"] == "BTTS" and pick2["selection"] == "yes"
+    assert pick2["odds"] is None and pick2["no_odds_model"] is True
+    # Las probabilidades BTTS siguen calculadas.
     assert b["markets"]["btts"]["yes"] > 0.5
 
 
@@ -1244,7 +1247,7 @@ def test_parse_flashscore_odds_booksum_rejected():
 
 def test_select_top_pick_includes_btts_when_odds_exist():
     """select_top_pick evalua BTTS Yes/No como candidatos cuando tienen cuota
-    real y pasan todos los filtros (1.40-2.30, EV >= 3%, edge >= 1.5pp)."""
+    real y pasan todos los filtros (1.36-2.30, EV >= 3%, edge >= 1.5pp)."""
     from football_engine import select_top_pick
     rows = [
         {
@@ -1272,21 +1275,38 @@ def test_select_top_pick_includes_btts_when_odds_exist():
     assert pick["ev_pct"] == 8.5
 
 
-def test_select_top_pick_no_btts_without_odds():
-    """select_top_pick descarta BTTS sin cuota real (odds None -> veto)."""
+def test_select_top_pick_btts_without_odds_model_only():
+    """BTTS sin cuota: prob. modelo >=60% selecciona sin EV inventado.
+
+    odds/ev quedan en None, stake plano 1.0u y marcas no_odds_model.
+    Por debajo del 60% (o con action veto) no hay pick forzado."""
     from football_engine import select_top_pick
     rows = [
         {
             "market": "BTTS", "selection": "yes", "label": "Ambos Marcan · Sí",
             "line": None, "prob": 0.62, "push": 0.0,
-            "p_model_raw": 0.60, "odds": None, "ev_pct": None,
-            "kelly": 0.0, "stake_factor": 1.0, "action": "veto",
-            "filter_reasons": ["sin EV calculable (faltan cuotas)"],
+            "p_model_raw": 0.62, "odds": None, "ev_pct": None,
+            "kelly": 0.0, "stake_factor": 1.0, "action": "allow",
+            "filter_reasons": ["BTTS sin cuota: analisis del modelo (prob 62.0% >= 60%)"],
             "fair_shin": None, "fair_power": None, "edge_cons_pp": None,
+            "no_odds_model": True,
         },
     ]
     pick = select_top_pick(rows)
-    assert pick is None
+    assert pick is not None
+    assert pick["market"] == "BTTS" and pick["selection"] == "yes"
+    assert pick["odds"] is None and pick["ev_pct"] is None
+    assert pick["no_odds_model"] is True and pick["odds_required"] is False
+    assert pick["stake_units"] == 1.0
+    assert any("sin cuota requerida" in r for r in pick["reasons"])
+    # Sin respaldo del modelo (<60%) -> None.
+    weak = [dict(rows[0], prob=0.55, p_model_raw=0.55)]
+    assert select_top_pick(weak) is None
+    # Otro mercado sin cuota real sigue vetado (no hay pick sin cuota fuera de BTTS).
+    other = [{"market": "1X2", "selection": "home", "label": "Local (1X2)",
+              "prob": 0.80, "odds": None, "ev_pct": None, "kelly": 0.0,
+              "stake_factor": 1.0, "action": "allow", "edge_cons_pp": None}]
+    assert select_top_pick(other) is None
 
 
 def test_analyze_match_includes_btts_rows():
@@ -1478,11 +1498,10 @@ def _oddsapi_btts_conn():
     return conn
 
 
-def test_oddsapi_btts_throttle_allows_two_events_same_sport(monkeypatch):
-    """Regresion throttle por deporte: dos partidos SA deben recibir BTTS.
-
-    Antes la clave fb_oddsapi_btts_<sport> se sellaba tras el primer evento
-    y el segundo se saltaba como 'fresh'. Solo ligas con partidos hoy."""
+def test_oddsapi_fallback_never_spends_on_btts_per_event(monkeypatch):
+    """BTTS sin gasto: el fallback solo hace la llamada base (h2h/spreads/
+    totals) de ligas con partidos hoy; cero llamadas por evento para BTTS.
+    BTTS se evalua por modelo (sin cuota) en football_engine."""
     import football_connectors as fc
 
     monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
@@ -1515,15 +1534,13 @@ def test_oddsapi_btts_throttle_allows_two_events_same_sport(monkeypatch):
         summary = {"errors": []}
         result = fc._oddsapi_fallback(conn, "2026-12-14", [], summary)
         assert summary["errors"] == []
-        assert "extra_pairs=4" in result
+        assert result == "ok_insertadas=4"  # solo base h2h: 2 eventos x 2 salidas
         per_event = [u for u in calls if "/events/" in u]
-        assert len(per_event) == 2  # ambos eventos SA, no solo el primero
+        assert per_event == []  # cero gasto por evento buscando BTTS
         assert sum(1 for u in calls if "soccer_italy_serie_a/odds" in u) == 1
         assert not any("soccer_epl" in u or "soccer_spain_la_liga" in u for u in calls)
-        for mid in (1, 2):
-            sels = {r[0] for r in conn.execute(
-                "SELECT selection FROM market_odds_ticks WHERE match_id=? AND market='BTTS'", (mid,))}
-            assert sels == {"yes", "no"}
+        assert conn.execute(
+            "SELECT COUNT(*) FROM market_odds_ticks WHERE market='BTTS'").fetchone()[0] == 0
     finally:
         conn.close()
 
@@ -1547,5 +1564,43 @@ def test_oddsapi_btts_credit_guard_blocks_calls(monkeypatch):
         assert conn.execute("SELECT COUNT(*) FROM market_odds_ticks").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_min_odds_floor_136_selection_and_ceiling():
+    """Piso 1.36: cuota 1.37 con EV entra; 1.35 fuera; techo 2.30 intacto."""
+    from football_engine import MAX_FAVORITE_DECIMAL, MAX_PICK_ODDS, select_top_pick
+    assert MAX_FAVORITE_DECIMAL == 1.36 and MAX_PICK_ODDS == 2.30
+
+    def row(odds):
+        return {"market": "1X2", "selection": "home", "label": "Local (1X2)",
+                "prob": 0.72, "odds": odds, "ev_pct": 9.0, "kelly": 0.02,
+                "stake_factor": 1.0, "action": "allow", "edge_cons_pp": 5.0}
+    assert select_top_pick([row(1.37)])["odds"] == 1.37
+    assert select_top_pick([row(1.36)])["odds"] == 1.36
+    assert select_top_pick([row(1.35)]) is None
+    assert select_top_pick([row(2.30)])["odds"] == 2.30
+    assert select_top_pick([row(2.31)]) is None
+
+
+def test_analyze_match_btts_without_odds_can_be_picked():
+    """Extremo a extremo: sin odds_map BTTS, la fila evaluable (>=60%) sale
+    como pick sin cuota; los demas mercados sin cuota siguen en veto."""
+    from football_engine import analyze_match, select_top_pick
+    a = analyze_match(2.4, 2.0, odds_map={})
+    btts = [r for r in a["rows"] if r["market"] == "BTTS"]
+    assert len(btts) == 2 and all(r["odds"] is None and r["ev_pct"] is None for r in btts)
+    yes = next(r for r in btts if r["selection"] == "yes")
+    assert yes["prob"] >= 0.60 and yes["action"] == "allow" and yes["no_odds_model"] is True
+    others = [r for r in a["rows"] if r["market"] != "BTTS" and r["odds"] is None]
+    assert others and all(r["action"] == "veto" for r in others)
+    pick = select_top_pick(a["rows"])
+    assert pick is not None and pick["market"] == "BTTS" and pick["selection"] == "yes"
+    assert pick["odds"] is None and pick["ev_pct"] is None
+    assert pick["no_odds_model"] is True and pick["odds_required"] is False
+    assert pick["stake_units"] == 1.0
+    # Partido cerrado y equilibrado: ningun lado BTTS llega al 60% -> sin pick.
+    flat = analyze_match(1.35, 1.35, odds_map={})
+    assert all(float(r["prob"]) < 0.60 for r in flat["rows"] if r["market"] == "BTTS")
+    assert select_top_pick(flat["rows"]) is None
 
 
