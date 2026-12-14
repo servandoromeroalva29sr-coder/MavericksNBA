@@ -2203,11 +2203,14 @@ def _pick_model_probability(row: Dict[str, Any]) -> float:
 
 
 def _pick_support_score(row: Dict[str, Any]) -> float:
-    """Puntúa un pick por ventaja real, no por ser favorito o perro.
+    """Puntúa un pick por ventaja real, con LA MISMA formula para todos.
 
-    El error anterior premiaba la probabilidad bruta: un hándicap positivo
-    siempre ronda 50-55% y desplazaba a favoritos y totales. Ahora manda el EV
-    y el edge contra el mercado sin vig; la probabilidad solo desempata.
+    ML, spread, total y team totals compiten con idénticos términos:
+    prob. mostrada (encogida), EV (crudo, topado) y edge vs mercado sin
+    vig. Sin bonus por mercado: el antiguo termino model_delta (en
+    puntos, solo spread/total) inflaba el spread frente al ML y sesgaba
+    el 2-picks hacia el lado; se elimino para igualar ML vs spread y que
+    decida el valor, no el tipo de mercado.
     """
     probability = _pick_probability(row)
     score = (probability - 0.5) * 3.0
@@ -2223,12 +2226,6 @@ def _pick_support_score(row: Dict[str, Any]) -> float:
     if edge is not None:
         try:
             score += float(edge) * 45.0
-        except (TypeError, ValueError):
-            pass
-    delta = row.get("model_delta")
-    if delta is not None:
-        try:
-            score += clamp(float(delta), -8.0, 8.0) * 0.45
         except (TypeError, ValueError):
             pass
     # Los long-shots con probabilidad muy baja no deben ganar por EV aparente.
@@ -2247,7 +2244,10 @@ def _primary_market_picks(
     
     Metodología moderna:
     - Un solo lado por mercado (el que favorece la proyección del modelo).
-    - Moneyline, spread, total y team totals compiten en igualdad.
+    - ML y spread comparten slot "side": son la misma vista del margen
+      (altamente correlacionados) y compiten por VALOR con la misma
+      formula de score; el ticket lleva solo al ganador, no ambos.
+    - Total y team totals tienen slot propio y compiten con el side.
     - Se ordena por EV/edge; no se premia ser favorito ni ser perro.
     - Nunca mezcla team totals de ambos equipos en el top.
     - Umbrales mínimos de divergencia: Total gap >= 3.75 pts, Spread gap >= 1.5 pts
@@ -2271,7 +2271,9 @@ def _primary_market_picks(
         market = str(row.get("market") or "")
         if market in {"tt_home", "tt_away"}:
             group = "team_totals"
-        elif market in {"ml", "spread", "total", "team_totals"}:
+        elif market in {"ml", "spread"}:
+            group = "side"  # ML y spread: un slot, decide el valor (score)
+        elif market in {"total", "team_totals"}:
             group = market
         else:
             continue
@@ -2307,7 +2309,9 @@ def _primary_market_picks(
                 continue
         
         current = grouped.get(group)
-        if current is None or _pick_model_probability(row) > _pick_model_probability(current):
+        # Dentro del grupo gana el VALOR (support score comun), no la
+        # prob. cruda: asi ML vs spread lo decide el edge/EV real.
+        if current is None or _pick_support_score(row) > _pick_support_score(current):
             grouped[group] = row
 
     candidates: List[Dict[str, Any]] = []
@@ -2331,8 +2335,10 @@ def _primary_market_picks(
                 if float(edge_novig) <= MIN_ML_EDGE:
                     continue  # underdog +120+ sin edge real > 2pp
         
-        # Para ML, exigir edge mínimo
-        if market == "ml":
+        # Edge minimo simetrico ML/spread (mismo slot side): 2pp vs mercado
+        # sin vig. Antes esta puerta solo existia para ML (y leia la
+        # variable `market` filtrada del bucle anterior, no la de la fila).
+        if str(row.get("market") or "") in ("ml", "spread"):
             edge_novig = row.get("edge_novig")
             if edge_novig is not None and float(edge_novig) < MIN_ML_EDGE:
                 continue

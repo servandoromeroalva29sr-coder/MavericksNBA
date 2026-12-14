@@ -1,0 +1,63 @@
+"""Tests Fase 8 — ML y spread con el mismo peso: decide el valor, slot side unico."""
+import sys
+from pathlib import Path
+
+import pytest
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR))
+
+from analytics_service import _primary_market_picks, _pick_support_score  # noqa: E402
+
+
+def _row(market, selection, prob, ev, edge, delta=None, line=None, odds=1.91):
+    return {
+        "market": market, "selection": selection, "key": f"{market}:{selection}",
+        "label": f"{market} {selection}", "prob": prob, "p_model": prob,
+        "ev_pct": ev, "edge_novig": edge, "model_delta": delta,
+        "line": line, "odds": odds,
+        "market_line": True if market != "ml" else None,
+    }
+
+
+class TestEqualWeight:
+    def test_support_score_ignores_model_delta(self):
+        ml = _row("ml", "home", 0.60, 10.0, 0.08)
+        spread = _row("spread", "home", 0.60, 10.0, 0.08, delta=8.0, line=-3.5)
+        # Antes el spread sumaba +3.6 por el delta; ahora puntuan igual.
+        assert _pick_support_score(ml) == pytest.approx(_pick_support_score(spread))
+
+    def test_ml_wins_side_slot_when_more_valuable(self):
+        proj = {"exp_margin": 6.0, "exp_total": 230.0}
+        rows = [
+            _row("ml", "home", 0.62, 12.0, 0.10, odds=1.95),
+            _row("spread", "home", 0.60, 8.0, 0.06, delta=5.0, line=-3.5),
+            _row("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.0),
+        ]
+        picks = _primary_market_picks(rows, proj, limit=2)
+        markets = [p["market"] for p in picks]
+        assert markets[0] == "ml" and "spread" not in markets
+        assert markets == ["ml", "total"]
+
+    def test_spread_wins_side_slot_when_more_valuable(self):
+        proj = {"exp_margin": 6.0, "exp_total": 230.0}
+        rows = [
+            _row("ml", "home", 0.58, 2.0, 0.03, odds=1.95),
+            _row("spread", "home", 0.66, 14.0, 0.12, delta=6.0, line=-2.5),
+            _row("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.0),
+        ]
+        picks = _primary_market_picks(rows, proj, limit=2)
+        markets = [p["market"] for p in picks]
+        assert markets[0] == "spread" and "ml" not in markets
+
+    def test_symmetric_min_edge_gate_for_spread(self):
+        proj = {"exp_margin": 6.0, "exp_total": 230.0}
+        rows = [
+            _row("ml", "home", 0.58, 2.0, 0.01, odds=1.95),          # edge <2pp: fuera
+            _row("spread", "home", 0.66, 14.0, 0.01, delta=6.0, line=-2.5),  # edge <2pp: fuera
+            _row("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.0),
+        ]
+        picks = _primary_market_picks(rows, proj, limit=2)
+        markets = [p["market"] for p in picks]
+        assert "ml" not in markets and "spread" not in markets
+        assert markets == ["total"]
