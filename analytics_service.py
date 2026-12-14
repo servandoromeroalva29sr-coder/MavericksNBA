@@ -29,6 +29,10 @@ from model_engine import (
     market_probabilities,
     parse_odds,
     explain_projection,
+    aggregate_team_windows,
+    team_totals_from_boxscore,
+    game_minutes,
+    possessions_from_totals,
 )
 
 # Estados en los que todavía no ha empezado el partido. Fuera de esta lista la
@@ -1281,6 +1285,55 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
     return out
 
 
+def _overlay_boxscore_history(db: Any, stats: Dict[str, Any], abbr: str,
+                              game_date: Optional[str]) -> Dict[str, Any]:
+    """Superpone splits/FF reales desde historial finalizado con boxscore.
+
+    Usa Database.get_team_game_history (as-of estricto: game_date < fecha
+    del partido) y el mismo agregador que training
+    (model_engine.aggregate_team_windows). Solo pisa las claves de la
+    ventana cuando hay >=3 partidos con posesiones calculables; en caso
+    contrario devuelve las stats cacheadas (ESPN) intactas. Nunca
+    inventa splits: sin boxscores, el fallback es el cache actual.
+    """
+    getter = getattr(db, "get_team_game_history", None)
+    if not callable(getter):
+        return stats
+    try:
+        rows = getter(abbr, game_date, 82)
+    except Exception:
+        return stats
+    target = normalize_abbr(abbr)
+    records: List[Dict[str, Any]] = []
+    for row in reversed(list(rows or [])):  # cronologico ascendente
+        totals_by_team = team_totals_from_boxscore(row.get("boxscore") or {})
+        mine = totals_by_team.get(target)
+        if not mine or possessions_from_totals(mine) is None:
+            continue
+        is_home = normalize_abbr(str(row.get("home_abbr") or "")) == target
+        opp_abbr = normalize_abbr(str(row.get("away_abbr") if is_home else row.get("home_abbr")) or "")
+        records.append({
+            "game_date": row.get("game_date"),
+            "venue": "home" if is_home else "away",
+            "points_for": row.get("home_score") if is_home else row.get("away_score"),
+            "points_against": row.get("away_score") if is_home else row.get("home_score"),
+            "totals_for": mine,
+            "totals_against": totals_by_team.get(opp_abbr),
+            "minutes": game_minutes(row),
+        })
+    if len(records) < 3:
+        return stats
+    agg = aggregate_team_windows(records)
+    if not agg or int(agg.get("poss_gp") or 0) < 3:
+        return stats
+    merged = {**stats}
+    for key, value in agg.items():
+        if value is not None:
+            merged[key] = value
+    merged["source"] = "boxscore_history"
+    return merged
+
+
 def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter] = None) -> Dict[str, Any]:
     """Analiza un partido y devuelve predicciones, probabilidades, picks y explicación."""
     if ro_adapter is not None:
@@ -1293,6 +1346,10 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         return _frozen_analysis(db, game, stored, weights)
     home_stats = db.get_team_stats(game["home_abbr"], game.get("game_date")) or {}
     away_stats = db.get_team_stats(game["away_abbr"], game.get("game_date")) or {}
+    # Splits reales as-of desde boxscores almacenados cuando haya historial
+    # (mismo agregador que training); si no, queda el cache ESPN tal cual.
+    home_stats = _overlay_boxscore_history(db, home_stats, game["home_abbr"], game.get("game_date"))
+    away_stats = _overlay_boxscore_history(db, away_stats, game["away_abbr"], game.get("game_date"))
     source_stats = {"home": home_stats, "away": away_stats}
     participating_teams = {
         normalize_abbr(game.get("home_abbr")),

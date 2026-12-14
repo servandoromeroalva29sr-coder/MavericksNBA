@@ -31,12 +31,15 @@ from config import (
 )
 from model_engine import (
     LEAGUE_DEFAULTS,
+    aggregate_team_windows,
     build_features,
     build_market_rows,
     brier_score,
+    game_minutes,
     market_probabilities,
     project,
     settle_market_result,
+    team_totals_from_boxscore,
 )
 from analytics_service import effective_prediction_lines
 from core.math_engine import (
@@ -382,83 +385,40 @@ def _historical_team_stats(
     if len(games) < minimum_games:
         return None
 
-    pace = float(league["pace"])
-
-    def average(rows: Sequence[Dict[str, Any]], key: str, fallback: float) -> float:
-        return (
-            sum(float(row[key]) for row in rows) / len(rows)
-            if rows else fallback
-        )
-
-    def wins(rows: Sequence[Dict[str, Any]]) -> int:
-        return sum(1 for row in rows if row["points_for"] > row["points_against"])
-
-    points = average(games, "points_for", float(league["ortg"]) * pace / 100.0)
-    points_allowed = average(
-        games, "points_against", float(league["drtg"]) * pace / 100.0
-    )
-    season_ortg = points / pace * 100.0
-    season_drtg = points_allowed / pace * 100.0
-
+    # Mismo agregador que el vivo (model_engine.aggregate_team_windows):
+    # con totales de boxscore usa posesiones/FF reales por ventana; con
+    # filas solo-marcador (historico sin boxscore) cae a ritmo de liga y
+    # FF de liga, marcado pace_estimated/ff_opp_estimated. Sin suavizados
+    # ad-hoc: el shrinkage por muestra vive en _blend_team para ambos.
+    records = [{
+        "game_date": g.get("game_date"), "venue": g.get("venue"),
+        "points_for": g.get("points_for"), "points_against": g.get("points_against"),
+        "totals_for": g.get("totals_for"), "totals_against": g.get("totals_against"),
+        "minutes": g.get("minutes"),
+    } for g in games]
+    agg = aggregate_team_windows(records, league=league) or {}
     stats: Dict[str, Any] = {
         "gp": len(games),
-        "wins": wins(games),
-        "losses": len(games) - wins(games),
-        "pts_pg": points,
-        "opp_pts_pg": points_allowed,
-        "pace": pace,
-        "ortg": season_ortg,
-        "drtg": season_drtg,
-        "net_rtg": season_ortg - season_drtg,
-        "efg_pct": league["efg_pct"],
-        "tov_pct": league["tov_pct"],
-        "orb_pct": league["orb_pct"],
-        "ft_rate": league["ft_rate"],
-        "opp_efg_pct": league["opp_efg_pct"],
-        "opp_tov_pct": league["opp_tov_pct"],
-        "opp_orb_pct": league["opp_orb_pct"],
-        "opp_ft_rate": league["opp_ft_rate"],
+        "wins": sum(1 for row in games if float(row["points_for"]) > float(row["points_against"])),
+        "losses": 0,
+        "pts_pg": agg.get("pts_pg"), "opp_pts_pg": agg.get("opp_pts_pg"),
+        "pace": agg.get("pace") if agg.get("pace") is not None else float(league["pace"]),
+        "ortg": agg.get("ortg"), "drtg": agg.get("drtg"), "net_rtg": agg.get("net_rtg"),
+        "efg_pct": league["efg_pct"], "tov_pct": league["tov_pct"],
+        "orb_pct": league["orb_pct"], "ft_rate": league["ft_rate"],
+        "opp_efg_pct": league["opp_efg_pct"], "opp_tov_pct": league["opp_tov_pct"],
+        "opp_orb_pct": league["opp_orb_pct"], "opp_ft_rate": league["opp_ft_rate"],
+        "threep_ar": None, "opp_threep_ar": None,
         "source": "historical_score_rollup",
         "ff_opp_estimated": 1,
         "last_game_date": games[-1]["game_date"],
     }
-
-    prior_games = 4
-    for venue in ("home", "away"):
-        venue_games = [row for row in games if row["venue"] == venue]
-        venue_points = (
-            sum(float(row["points_for"]) for row in venue_games)
-            + prior_games * points
-        ) / (len(venue_games) + prior_games)
-        venue_allowed = (
-            sum(float(row["points_against"]) for row in venue_games)
-            + prior_games * points_allowed
-        ) / (len(venue_games) + prior_games)
-        stats.update({
-            f"{venue}_gp": len(venue_games),
-            f"{venue}_wins": wins(venue_games),
-            f"{venue}_pts_pg": venue_points,
-            f"{venue}_opp_pts_pg": venue_allowed,
-            f"{venue}_pace": pace,
-            f"{venue}_ortg": venue_points / pace * 100.0,
-            f"{venue}_drtg": venue_allowed / pace * 100.0,
-        })
-
-    for window in (5, 10):
-        recent = games[-window:]
-        recent_points = average(recent, "points_for", points)
-        recent_allowed = average(recent, "points_against", points_allowed)
-        recent_wins = wins(recent)
-        stats.update({
-            f"l{window}_wins": recent_wins,
-            f"l{window}_losses": len(recent) - recent_wins,
-            f"l{window}_pts_pg": recent_points,
-            f"l{window}_opp_pts_pg": recent_allowed,
-            f"l{window}_margin": recent_points - recent_allowed,
-            f"l{window}_ortg": recent_points / pace * 100.0,
-            f"l{window}_drtg": recent_allowed / pace * 100.0,
-            f"l{window}_pace": pace,
-        })
+    stats["losses"] = stats["gp"] - stats["wins"]
+    for key, value in agg.items():
+        if value is not None:
+            stats[key] = value
+    if not agg.get("poss_gp"):
+        stats["source"] = "historical_score_rollup"
 
     try:
         days_since = (
@@ -565,13 +525,31 @@ def bootstrap_samples(db, connector=None, days: int = 45,
             away_abbr = str(game["away_abbr"])
             home_score = int(game["home_score"])
             away_score = int(game["away_score"])
+            # Totales reales si la fila trae boxscore (columna existente);
+            # si no, quedan en None y el agregador usa ritmo de liga.
+            _bs_raw = game.get("boxscore_json") or "{}"
+            try:
+                _bs = json.loads(_bs_raw) if isinstance(_bs_raw, str) else (_bs_raw or {})
+            except Exception:
+                _bs = {}
+            _totals = team_totals_from_boxscore(_bs)
+            _ps_raw = game.get("period_scores_json") or "{}"
+            try:
+                _ps = json.loads(_ps_raw) if isinstance(_ps_raw, str) else (_ps_raw or {})
+            except Exception:
+                _ps = {}
+            _minutes = game_minutes({**game, "period_scores": _ps})
             history.setdefault(home_abbr, []).append({
                 "game_date": game_day, "points_for": home_score,
                 "points_against": away_score, "venue": "home",
+                "totals_for": _totals.get(home_abbr), "totals_against": _totals.get(away_abbr),
+                "minutes": _minutes,
             })
             history.setdefault(away_abbr, []).append({
                 "game_date": game_day, "points_for": away_score,
                 "points_against": home_score, "venue": "away",
+                "totals_for": _totals.get(away_abbr), "totals_against": _totals.get(home_abbr),
+                "minutes": _minutes,
             })
     _emit(progress, f"{created} muestras historicas creadas", 100)
     if new_samples:
@@ -590,13 +568,13 @@ def bootstrap_samples(db, connector=None, days: int = 45,
             "reason": "sin muestras cronologicas nuevas; se conservaron las anteriores",
             "total": db.count_training_samples(),
         }
-    db.set_meta("training_samples_builder_version", "rolling_score_v1")
+    db.set_meta("training_samples_builder_version", "rolling_boxscore_v2")
     return {
         "ok": True,
         "rebuilt": True,
         "created": created,
         "total": db.count_training_samples(),
-        "version": "rolling_score_v1",
+        "version": "rolling_boxscore_v2",
     }
 
 
@@ -894,7 +872,7 @@ def close_and_learn(db, connector=None, progress: ProgressFn = None,
     samples = db.count_training_samples()
     bootstrap_result = {}
     if (
-        db.get_meta("training_samples_builder_version") != "rolling_score_v1"
+        db.get_meta("training_samples_builder_version") != "rolling_boxscore_v2"
         or samples < MIN_GAMES_FOR_TRAINING
     ):
         try:

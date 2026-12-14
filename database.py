@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS team_stats (
     opp_tov_pct      REAL,
     opp_orb_pct      REAL,
     opp_ft_rate      REAL,
+    threep_ar        REAL,
+    opp_threep_ar    REAL,
     home_gp          INTEGER DEFAULT 0,
     home_wins        INTEGER DEFAULT 0,
     home_pts_pg      REAL,
@@ -368,6 +370,7 @@ class Database:
     def _migrate(self) -> None:
         """Migraciones ligeras para bases de datos creadas por versiones previas."""
         migrations = {
+            "team_stats": {"threep_ar": "REAL", "opp_threep_ar": "REAL"},
             "model_weights": {"rating_shrink": "REAL"},
             "games": {
                 "period": "INTEGER",
@@ -494,6 +497,7 @@ class Database:
                 "gp", "wins", "losses", "pts_pg", "opp_pts_pg", "pace", "ortg", "drtg",
                 "net_rtg", "efg_pct", "tov_pct", "orb_pct", "ft_rate",
                 "opp_efg_pct", "opp_tov_pct", "opp_orb_pct", "opp_ft_rate",
+                "threep_ar", "opp_threep_ar",
                 "home_gp", "home_wins", "home_pts_pg", "home_opp_pts_pg", "home_pace",
                 "home_ortg", "home_drtg", "away_gp", "away_wins", "away_pts_pg",
                 "away_opp_pts_pg", "away_pace", "away_ortg", "away_drtg",
@@ -689,6 +693,35 @@ class Database:
     def get_game(self, game_id: str) -> Optional[Dict[str, Any]]:
         row = self.query_one("SELECT * FROM games WHERE game_id=?", (game_id,))
         return self._decode_game_rows([row])[0] if row else None
+
+    def save_game_boxscore(self, game_id: str, boxscore: Dict[str, Any]) -> None:
+        """Guarda el boxscore de equipo (forma cruda ESPN teams/statistics)
+        en la columna existente boxscore_json. Sin migracion nueva."""
+        self.execute(
+            "UPDATE games SET boxscore_json=?, updated_at=? WHERE game_id=?",
+            (_json_dumps(boxscore), now_iso(), str(game_id)),
+        )
+
+    def get_team_game_history(self, team_abbr: str, before_date: Optional[str] = None,
+                              limit: int = 82) -> List[Dict[str, Any]]:
+        """Partidos finalizados previos a una fecha (mas recientes primero),
+        con boxscore/periodos decodificados. Base de splits reales as-of."""
+        abbr = normalize_abbr(team_abbr)
+        if before_date:
+            rows = self.query(
+                "SELECT * FROM games WHERE (home_abbr=? OR away_abbr=?) "
+                "AND lower(status)='final' AND game_date<? "
+                "ORDER BY game_date DESC, start_time DESC LIMIT ?",
+                (abbr, abbr, str(before_date), int(limit)),
+            )
+        else:
+            rows = self.query(
+                "SELECT * FROM games WHERE (home_abbr=? OR away_abbr=?) "
+                "AND lower(status)='final' "
+                "ORDER BY game_date DESC, start_time DESC LIMIT ?",
+                (abbr, abbr, int(limit)),
+            )
+        return self._decode_game_rows(rows)
 
     def save_game_lineups(self, game_id: str, lineups: Dict[str, Any]) -> None:
         self.execute(
@@ -1925,6 +1958,25 @@ class _ROAdapter:
             row["live_plays"] = _json_loads(row.get("live_plays_json"), [])
             row["lineups"] = _json_loads(row.get("lineups_json"), {})
         return rows
+
+    def get_team_game_history(self, team_abbr: str, before_date: Optional[str] = None,
+                              limit: int = 82) -> List[Dict[str, Any]]:
+        abbr = normalize_abbr(team_abbr)
+        if before_date:
+            rows = self.query(
+                "SELECT * FROM games WHERE (home_abbr=? OR away_abbr=?) "
+                "AND lower(status)='final' AND game_date<? "
+                "ORDER BY game_date DESC, start_time DESC LIMIT ?",
+                (abbr, abbr, str(before_date), int(limit)),
+            )
+        else:
+            rows = self.query(
+                "SELECT * FROM games WHERE (home_abbr=? OR away_abbr=?) "
+                "AND lower(status)='final' "
+                "ORDER BY game_date DESC, start_time DESC LIMIT ?",
+                (abbr, abbr, int(limit)),
+            )
+        return self._decode_game_rows(rows)
 
     def get_settled_predictions_for_date(self, game_date: str) -> List[Dict[str, Any]]:
         rows = self.query(

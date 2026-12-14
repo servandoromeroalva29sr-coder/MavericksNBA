@@ -1050,6 +1050,7 @@ class DataConnector:
                     executor.submit(self._refresh_injuries, game_list),
                     executor.submit(self._refresh_lineups, game_list),
                     executor.submit(self._refresh_team_stats, game_list),
+                    executor.submit(self._capture_final_boxscores, game_list),
                 ]
                 for future in as_completed(futures):
                     try:
@@ -1189,6 +1190,33 @@ class DataConnector:
                     self.db.save_team_stats([row])
             except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
                 LOG.warning("No se pudieron actualizar estadísticas de %s: %s", abbr, exc)
+
+    def _capture_final_boxscores(self, games: Iterable[Dict[str, Any]], limit: int = 20) -> int:
+        """Guarda boxscore de equipo de partidos finalizados sin el.
+
+        Reutiliza el summary ESPN ya existente (LiveConnector): solo se
+        persiste ``team_totals`` en la forma cruda teams/statistics que
+        consume model_engine.team_totals_from_boxscore. Tope por sync y
+        errores aislados por partido (nunca rompe el refresh)."""
+        saved = 0
+        for game in games:
+            if saved >= int(limit):
+                break
+            if str(game.get("status") or "").strip().lower() != "final":
+                continue
+            espn_id = str(game.get("source_game_id") or "")
+            game_id = str(game.get("game_id") or "")
+            if not espn_id or not game_id or game.get("boxscore"):
+                continue
+            try:
+                summary = LiveConnector().summary(espn_id)
+                totals = summary.get("team_totals") or []
+                if totals:
+                    self.db.save_game_boxscore(game_id, {"teams": totals})
+                    saved += 1
+            except Exception as exc:  # un partido malo no tumba el sync
+                LOG.debug("boxscore final %s: %s", game_id, exc)
+        return saved
 
 
 def _parse_injuries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1482,6 +1510,13 @@ def _parse_espn_team_stats(payload: Dict[str, Any], abbr: str) -> Optional[Dict[
         row["efg_pct"] = 100.0 * (made + 0.5 * three_made) / fga
     if fga:
         row["ft_rate"] = 100.0 * fta / fga
+        # 3PAr propio: clave real del payload (avgThreePointFieldGoalsAttempted).
+        # OJO: este endpoint NO trae stats rivales (sin avgOpp* ni
+        # avgPointsAllowed en el payload): opp_* quedan a None -> fallback
+        # de liga en el modelo, marcado con ff_opp_estimated=1.
+        fg3a_avg = values.get("avgThreePointFieldGoalsAttempted")
+        if fg3a_avg is not None:
+            row["threep_ar"] = 100.0 * fg3a_avg / fga
     if possessions:
         row["tov_pct"] = 100.0 * turnovers / possessions
     
@@ -1530,7 +1565,7 @@ class LiveConnector:
         )
         if not isinstance(data, dict):
             return {}
-        out: Dict[str, Any] = {"leaders": [], "plays": [], "box": [], "status": {}, "teams": [], "linescores": {}}
+        out: Dict[str, Any] = {"leaders": [], "plays": [], "box": [], "status": {}, "teams": [], "linescores": {}, "team_totals": []}
         header = data.get("header", {}) if isinstance(data.get("header"), dict) else {}
         comps = (header.get("competitions") or [{}])[0] if header else {}
         st = comps.get("status", {}) if isinstance(comps, dict) else {}
@@ -1601,6 +1636,21 @@ class LiveConnector:
                     "pf": gv("foulsPersonal"), "pm": gv("plusMinusPoints"),
                 })
             out["box"].append({"team": team.get("team", {}).get("abbreviation"), "players": players})
+        # Totales de equipo (misma forma que se guarda en boxscore_json):
+        # boxscore.teams[].statistics[] con name/displayValue reales de ESPN.
+        for block in (data.get("boxscore", {}) or {}).get("teams", []) or []:
+            if not isinstance(block, dict):
+                continue
+            team_obj = block.get("team") or {}
+            stats_list = []
+            for item in block.get("statistics") or []:
+                if isinstance(item, dict) and item.get("name") is not None:
+                    stats_list.append({"name": item.get("name"), "displayValue": item.get("displayValue")})
+            if stats_list:
+                out["team_totals"].append({
+                    "team": {"abbreviation": team_obj.get("abbreviation")},
+                    "statistics": stats_list,
+                })
         # Jugadas recientes
         for p in (data.get("plays") or [])[:12]:
             out["plays"].append({

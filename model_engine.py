@@ -1133,12 +1133,333 @@ def _momentum_factor(l5_margin: float, l10_margin: float, season_margin: float) 
     return clamp(diff / 10.0, -0.15, 0.15)
 
 
+# ============================================================================
+# Fase 1/2 (Mathletics): posesiones desde boxscore, splits reales y shrinkage
+# por tamano de muestra. Todas las funciones son puras y toleran datos
+# faltantes devolviendo None (fallback explicito a priors de liga en la
+# mezcla), en vez de inventar valores.
+# ============================================================================
+TEAM_POSSESSION_FT_FACTOR = 0.44  # factor clasico de posesiones (Winston/Oliver)
+FF_MATCHUP_OFF_WEIGHTS = {"efg_pct": 0.65, "tov_pct": 0.60, "orb_pct": 0.55, "ft_rate": 0.60}
+# Asimetria ataque/defensa: el eFG% ofensivo es mas estable que el permitido
+# (la defensa de tiros es ruidosa en muestras cortas); TOV/FTR pesan algo mas
+# el lado ofensivo; ORB es el mas equilibrado.
+SHRINK_K_GAMES_DEFAULT = 10.0
+SHRINK_K_VENUE_DEFAULT = 8.0
+SHRINK_K_RECENT_DEFAULT = 8.0
+SHRINK_K_FF_DEFAULT = 12.0
+
+
+def sample_shrinkage_weight(n: float, k: float) -> float:
+    """Peso empirico-bayesiano w = n/(n+k): 0 sin muestra, 0.5 con n=k."""
+    n_f = max(0.0, float(n or 0.0))
+    k_f = max(0.0, float(k or 0.0))
+    if n_f <= 0.0:
+        return 0.0
+    return n_f / (n_f + k_f) if (n_f + k_f) > 0 else 1.0
+
+
+def shrink_to_prior(value: Optional[float], prior: float, n: float, k: float) -> float:
+    """Encoge ``value`` hacia ``prior`` con peso n/(n+k)."""
+    if value is None:
+        return float(prior)
+    w = sample_shrinkage_weight(n, k)
+    return float(prior) + w * (float(value) - float(prior))
+
+
+def parse_made_attempted(value: Any) -> Tuple[Optional[float], Optional[float]]:
+    """Acepta '48-101' (formato real displayValue de ESPN) o (made, att)."""
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            return float(value[0]), float(value[1])
+        except (TypeError, ValueError):
+            return None, None
+    if isinstance(value, str) and "-" in value:
+        made_s, _, att_s = value.partition("-")
+        try:
+            return float(made_s.strip()), float(att_s.strip())
+        except ValueError:
+            return None, None
+    return None, None
+
+
+def _float_or_none(value: Any) -> Optional[float]:
+    try:
+        if value is None or value == "":
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def team_totals_from_boxscore(boxscore: Any) -> Dict[str, Dict[str, Any]]:
+    """Totales de equipo desde el boxscore almacenado, sin inventar claves.
+
+    Formas reales soportadas:
+    A) Crudo ESPN guardado en ``games.boxscore_json``:
+       {"teams": [{"team": {"abbreviation": ...}, "statistics":
+                    [{"name": "fieldGoalsMade-fieldGoalsAttempted",
+                      "displayValue": "48-101"}, ...]}, ...]}
+       (nombres verificados en BD: fieldGoalsMade-fieldGoalsAttempted,
+        threePointFieldGoalsMade-threePointFieldGoalsAttempted,
+        freeThrowsMade-freeThrowsAttempted, offensiveRebounds,
+        defensiveRebounds, totalRebounds, turnovers, totalTurnovers).
+    B) Salida reducida de LiveConnector.summary():
+       {"box": [{"team": abbr, "players": [{"fg": "12-20", "reb": ..}]}]}
+       Solo permite sumar FG y rebotes totales -> ``partial=True`` y el
+       resto en None (posesiones no calculables: falta OREB/TOV/FTA).
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(boxscore, dict):
+        return out
+    # Forma A: teams[].statistics[]
+    for block in boxscore.get("teams") or []:
+        if not isinstance(block, dict):
+            continue
+        team = block.get("team") or {}
+        raw_abbr = team.get("abbreviation") or team.get("shortDisplayName") or ""
+        if not raw_abbr:
+            continue
+        abbr = normalize_abbr(str(raw_abbr))
+        stats = {}
+        for item in block.get("statistics") or []:
+            if isinstance(item, dict) and item.get("name") is not None:
+                stats[str(item["name"])] = item.get("displayValue")
+        fgm, fga = parse_made_attempted(stats.get("fieldGoalsMade-fieldGoalsAttempted"))
+        fg3m, fg3a = parse_made_attempted(stats.get("threePointFieldGoalsMade-threePointFieldGoalsAttempted"))
+        ftm, fta = parse_made_attempted(stats.get("freeThrowsMade-freeThrowsAttempted"))
+        tov = _float_or_none(stats.get("totalTurnovers"))
+        if tov is None:
+            tov = _float_or_none(stats.get("turnovers"))
+        out[abbr] = {
+            "fgm": fgm, "fga": fga, "fg3m": fg3m, "fg3a": fg3a,
+            "ftm": ftm, "fta": fta,
+            "oreb": _float_or_none(stats.get("offensiveRebounds")),
+            "dreb": _float_or_none(stats.get("defensiveRebounds")),
+            "reb": _float_or_none(stats.get("totalRebounds")),
+            "tov": tov, "pts": None, "partial": False,
+        }
+    if out:
+        return out
+    # Forma B (parcial): LiveConnector box por jugador.
+    for block in boxscore.get("box") or []:
+        if not isinstance(block, dict) or not block.get("team"):
+            continue
+        abbr = normalize_abbr(str(block["team"]))
+        fgm = fga = reb = pts = 0.0
+        seen = False
+        for p in block.get("players") or []:
+            if not isinstance(p, dict):
+                continue
+            m_, a_ = parse_made_attempted(p.get("fg"))
+            if m_ is not None and a_ is not None:
+                fgm += m_; fga += a_; seen = True
+            r_ = _float_or_none(p.get("reb"))
+            if r_ is not None:
+                reb += r_; seen = True
+            pts_ = _float_or_none(p.get("pts"))
+            if pts_ is not None:
+                pts += pts_; seen = True
+        if seen:
+            out[abbr] = {
+                "fgm": fgm, "fga": fga, "fg3m": None, "fg3a": None,
+                "ftm": None, "fta": None, "oreb": None, "dreb": None,
+                "reb": reb, "tov": None, "pts": pts, "partial": True,
+            }
+    return out
+
+
+def game_minutes(game: Dict[str, Any]) -> float:
+    """Minutos jugados (48 + 5 por OT) desde period_scores reales o ``period``.
+
+    period_scores decodificado en BD: {"home": [{"period":1,"score":"29"}...],
+    "away": [...]}. Sin periodos extra se devuelven 48 (fallback explicito).
+    """
+    periods = game.get("period_scores") or {}
+    max_len = 0
+    if isinstance(periods, dict):
+        for side in ("home", "away"):
+            vals = periods.get(side) or []
+            if isinstance(vals, list):
+                max_len = max(max_len, len(vals))
+    elif isinstance(periods, list):
+        max_len = len(periods)
+    if max_len > 4:
+        return 48.0 + 5.0 * float(max_len - 4)
+    period = game.get("period")
+    try:
+        p = int(period)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 48.0
+    return 48.0 + 5.0 * float(p - 4) if p > 4 else 48.0
+
+
+def possessions_from_totals(totals: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Posesiones = FGA + 0.44*FTA - OREB + TOV (None si falta algun dato)."""
+    if not totals:
+        return None
+    fga = _float_or_none(totals.get("fga"))
+    fta = _float_or_none(totals.get("fta"))
+    oreb = _float_or_none(totals.get("oreb"))
+    tov = _float_or_none(totals.get("tov"))
+    if None in (fga, fta, oreb, tov):
+        return None
+    return float(fga + TEAM_POSSESSION_FT_FACTOR * fta - oreb + tov)  # type: ignore[operator]
+
+
+def pace48_from_totals(totals: Optional[Dict[str, Any]], minutes: float) -> Optional[float]:
+    """Ritmo normalizado a 48 min: poss * 48 / minutos (el OT no lo infla)."""
+    poss = possessions_from_totals(totals)
+    if poss is None or not minutes:
+        return None
+    return poss * 48.0 / float(minutes)
+
+
+def aggregate_team_windows(records: Sequence[Dict[str, Any]],
+                           league: Optional[Dict[str, float]] = None) -> Optional[Dict[str, Any]]:
+    """Agrega ventanas reales (season/home/away/last10/last5) desde historial.
+
+    Cada registro: {venue, points_for, points_against, totals_for,
+    totals_against, minutes, game_date?} en orden cronologico. Los ratings
+    usan posesiones reales cuando hay totales; sin totales caen al ritmo de
+    liga (marcado con ``pace_estimated``) en vez de inventar ritmo. Los Four
+    Factors se calculan por sumas (no medias de porcentajes) y devuelven
+    None por metrica cuando faltan los datos necesarios.
+    """
+    if not records:
+        return None
+    lg = dict(LEAGUE_DEFAULTS)
+    if league:
+        lg.update({k: float(v) for k, v in league.items() if v is not None})
+    league_pace = float(lg.get("pace") or LEAGUE_DEFAULTS["pace"])
+
+    def _window(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        gp = len(rows)
+        wins = sum(1 for r in rows if float(r.get("points_for") or 0) > float(r.get("points_against") or 0))
+        pts_pg = sum(float(r.get("points_for") or 0) for r in rows) / gp if gp else None
+        opp_pg = sum(float(r.get("points_against") or 0) for r in rows) / gp if gp else None
+        # Ratings con posesiones reales (denominadores por equipo/rival).
+        pf_rows = [r for r in rows if possessions_from_totals(r.get("totals_for")) is not None]
+        pa_rows = [r for r in rows if possessions_from_totals(r.get("totals_against")) is not None]
+        if pf_rows:
+            poss_for = sum(float(possessions_from_totals(r["totals_for"])) for r in pf_rows)  # type: ignore[arg-type]
+            ortg = 100.0 * sum(float(r.get("points_for") or 0) for r in pf_rows) / poss_for if poss_for > 0 else None
+        else:
+            ortg = (pts_pg * 100.0 / league_pace) if pts_pg is not None else None
+        if pa_rows:
+            poss_against = sum(float(possessions_from_totals(r["totals_against"])) for r in pa_rows)  # type: ignore[arg-type]
+            drtg = 100.0 * sum(float(r.get("points_against") or 0) for r in pa_rows) / poss_against if poss_against > 0 else None
+        else:
+            drtg = (opp_pg * 100.0 / league_pace) if opp_pg is not None else None
+        paces = [p for p in (pace48_from_totals(r.get("totals_for"), float(r.get("minutes") or 48.0)) for r in rows) if p is not None]
+        pace = sum(paces) / len(paces) if paces else league_pace
+        return {"gp": gp, "wins": wins, "losses": gp - wins, "pts_pg": pts_pg,
+                "opp_pts_pg": opp_pg, "pace": pace, "ortg": ortg, "drtg": drtg,
+                "poss_gp": len(pf_rows), "pace_estimated": not bool(paces)}
+
+    def _ff(rows: List[Dict[str, Any]]) -> Dict[str, Optional[float]]:
+        def sums(side: str, keys: Tuple[str, ...]) -> Optional[Dict[str, float]]:
+            picked = [r[side] for r in rows
+                      if isinstance(r.get(side), dict) and all(r[side].get(k) is not None for k in keys)]
+            if not picked:
+                return None
+            return {k: sum(float(t[k]) for t in picked) for k in keys}
+
+        own = sums("totals_for", ("fgm", "fg3m", "fga", "fta", "fg3a"))
+        against = sums("totals_against", ("fgm", "fg3m", "fga", "fta", "fg3a"))
+        tov_own = sums("totals_for", ("tov",))
+        tov_against = sums("totals_against", ("tov",))
+        poss_for = sum(float(possessions_from_totals(r["totals_for"])) for r in rows
+                       if possessions_from_totals(r.get("totals_for")) is not None)
+        poss_against = sum(float(possessions_from_totals(r["totals_against"])) for r in rows
+                           if possessions_from_totals(r.get("totals_against")) is not None)
+
+        def efg(s: Optional[Dict[str, float]]) -> Optional[float]:
+            return 100.0 * (s["fgm"] + 0.5 * s["fg3m"]) / s["fga"] if s and s["fga"] > 0 else None
+
+        def ftr(s: Optional[Dict[str, float]]) -> Optional[float]:
+            return 100.0 * s["fta"] / s["fga"] if s and s["fga"] > 0 else None
+
+        def tpar(s: Optional[Dict[str, float]]) -> Optional[float]:
+            return 100.0 * s["fg3a"] / s["fga"] if s and s["fga"] > 0 else None
+
+        # ORB%: rebotes ofensivos propios / (propios + defensivos del rival).
+        orb_num = orb_den = 0.0
+        orb_ok = False
+        for r in rows:
+            tf, ta = r.get("totals_for") or {}, r.get("totals_against") or {}
+            if tf.get("oreb") is not None and ta.get("dreb") is not None:
+                orb_num += float(tf["oreb"]); orb_den += float(tf["oreb"]) + float(ta["dreb"]); orb_ok = True
+        orb = 100.0 * orb_num / orb_den if orb_ok and orb_den > 0 else None
+        oorb_num = oorb_den = 0.0
+        oorb_ok = False
+        for r in rows:
+            tf, ta = r.get("totals_for") or {}, r.get("totals_against") or {}
+            if ta.get("oreb") is not None and tf.get("dreb") is not None:
+                oorb_num += float(ta["oreb"]); oorb_den += float(ta["oreb"]) + float(tf["dreb"]); oorb_ok = True
+        oorb = 100.0 * oorb_num / oorb_den if oorb_ok and oorb_den > 0 else None
+        return {
+            "efg_pct": efg(own), "opp_efg_pct": efg(against),
+            "tov_pct": (100.0 * tov_own["tov"] / poss_for if tov_own and poss_for > 0 else None),
+            "opp_tov_pct": (100.0 * tov_against["tov"] / poss_against if tov_against and poss_against > 0 else None),
+            "orb_pct": orb, "opp_orb_pct": oorb,
+            "ft_rate": ftr(own), "opp_ft_rate": ftr(against),
+            "threep_ar": tpar(own), "opp_threep_ar": tpar(against),
+        }
+
+    season = _window(list(records))
+    home_rows = [r for r in records if r.get("venue") == "home"]
+    away_rows = [r for r in records if r.get("venue") == "away"]
+    home_w = _window(home_rows) if home_rows else {"gp": 0, "wins": 0, "losses": 0, "pts_pg": None, "opp_pts_pg": None, "pace": None, "ortg": None, "drtg": None, "poss_gp": 0, "pace_estimated": True}
+    away_w = _window(away_rows) if away_rows else {"gp": 0, "wins": 0, "losses": 0, "pts_pg": None, "opp_pts_pg": None, "pace": None, "ortg": None, "drtg": None, "poss_gp": 0, "pace_estimated": True}
+    l10_w = _window(list(records[-10:]))
+    l5_w = _window(list(records[-5:]))
+    ff = _ff(list(records))
+    out: Dict[str, Any] = {
+        "gp": season["gp"], "wins": season["wins"], "losses": season["losses"],
+        "pts_pg": season["pts_pg"], "opp_pts_pg": season["opp_pts_pg"],
+        "pace": season["pace"], "ortg": season["ortg"], "drtg": season["drtg"],
+        "net_rtg": (season["ortg"] - season["drtg"]) if season["ortg"] is not None and season["drtg"] is not None else None,
+        "poss_gp": season["poss_gp"], "pace_estimated": season["pace_estimated"],
+        "source": "boxscore_history" if season["poss_gp"] else "score_history",
+        "ff_opp_estimated": 0 if any(ff.get(k) is not None for k in ("opp_efg_pct", "opp_tov_pct", "opp_orb_pct", "opp_ft_rate")) else 1,
+        "last_game_date": records[-1].get("game_date"),
+    }
+    out.update(ff)
+    for prefix, w in (("home", home_w), ("away", away_w)):
+        out[f"{prefix}_gp"] = w["gp"]; out[f"{prefix}_wins"] = w["wins"]
+        out[f"{prefix}_pts_pg"] = w["pts_pg"]; out[f"{prefix}_opp_pts_pg"] = w["opp_pts_pg"]
+        out[f"{prefix}_pace"] = w["pace"]; out[f"{prefix}_ortg"] = w["ortg"]; out[f"{prefix}_drtg"] = w["drtg"]
+    for prefix, w in (("l10", l10_w), ("l5", l5_w)):
+        out[f"{prefix}_wins"] = w["wins"]; out[f"{prefix}_losses"] = w["losses"]
+        out[f"{prefix}_pts_pg"] = w["pts_pg"]; out[f"{prefix}_opp_pts_pg"] = w["opp_pts_pg"]
+        out[f"{prefix}_margin"] = (w["pts_pg"] - w["opp_pts_pg"]) if w["pts_pg"] is not None and w["opp_pts_pg"] is not None else None
+        out[f"{prefix}_ortg"] = w["ortg"]; out[f"{prefix}_drtg"] = w["drtg"]; out[f"{prefix}_pace"] = w["pace"]
+    return out
+
+
 def _blend_team(stats: Dict[str, Any], venue: str, weights: Dict[str, float]) -> Dict[str, float]:
+    """Mezcla temporada/reciente con shrinkage por tamano de muestra n/(n+k).
+
+    Jerarquia empirico-bayesiana por metrica (ORtg/DRtg/Pace):
+    liga -> temporada (n=GP, k=shrink_k_games) -> venue (n=venue_gp,
+    k=shrink_k_venue) -> reciente (L5 encogido hacia L10 con n=5, y el
+    bloque reciente encogido hacia el componente de temporada con
+    n=10/5, k=shrink_k_recent). La participacion final temporada vs
+    reciente sigue gobernada por season_weight/l10_weight calibrables
+    (compatibilidad con model_weights). Sin dato de una ventana se usa
+    el nivel superior (fallback explicito, nunca un valor inventado).
+    Los Four Factors se encogen hacia la liga con n=GP (k=shrink_k_ff).
+    """
     sw = float(weights.get("season_weight", DEFAULT_WEIGHTS["season_weight"]))
     lw = float(weights.get("l10_weight", DEFAULT_WEIGHTS["l10_weight"]))
     total_w = max(sw + lw, 1e-6)
     season_share = sw / total_w
     recent_share = 1.0 - season_share
+    k_season = float(weights.get("shrink_k_games", SHRINK_K_GAMES_DEFAULT))
+    k_venue = float(weights.get("shrink_k_venue", SHRINK_K_VENUE_DEFAULT))
+    k_recent = float(weights.get("shrink_k_recent", SHRINK_K_RECENT_DEFAULT))
+    k_ff = float(weights.get("shrink_k_ff", SHRINK_K_FF_DEFAULT))
 
     def pick(*keys, default=0.0):
         for k in keys:
@@ -1147,66 +1468,94 @@ def _blend_team(stats: Dict[str, Any], venue: str, weights: Dict[str, float]) ->
                 return float(v)
         return float(default)
 
-    ortg = pick("ortg", default=LEAGUE_DEFAULTS["ortg"])
-    drtg = pick("drtg", default=LEAGUE_DEFAULTS["drtg"])
-    pace = pick("pace", default=LEAGUE_DEFAULTS["pace"])
-    venue_ortg = pick(f"{venue}_ortg", default=ortg)
-    venue_drtg = pick(f"{venue}_drtg", default=drtg)
-    venue_pace = pick(f"{venue}_pace", default=pace)
-    l10_ortg = pick("l10_ortg", default=ortg)
-    l10_drtg = pick("l10_drtg", default=drtg)
-    l10_pace = pick("l10_pace", default=pace)
-    l5_ortg = pick("l5_ortg", default=l10_ortg)
-    l5_drtg = pick("l5_drtg", default=l10_drtg)
-    l5_pace = pick("l5_pace", default=l10_pace)
+    def present(*keys) -> bool:
+        return any(stats.get(k) not in (None, 0, 0.0) for k in keys)
 
     wins = int(stats.get("wins") or 0)
     losses = int(stats.get("losses") or 0)
-    gp = max(wins + losses, 1)
-    season_win_pct = wins / gp
-    pts_for = pick("pts_pg", default=ortg * pace / 100.0)
-    pts_against = pick("opp_pts_pg", default=drtg * pace / 100.0)
+    gp = int(stats.get("gp") or 0) or (wins + losses)
+    gp = max(gp, 1)
+    venue_gp = int(stats.get(f"{venue}_gp") or 0)
+    season_win_pct = wins / gp if (wins + losses) else 0.0
+
+    def _chain(season_raw: float, league_prior: float, venue_key: str,
+               l10_key: str, l5_key: str) -> Tuple[float, float, float]:
+        season_s = shrink_to_prior(season_raw, league_prior, gp, k_season)
+        if present(venue_key):
+            venue_s = shrink_to_prior(float(stats[venue_key]), season_s, venue_gp, k_venue)
+        else:
+            venue_s = season_s
+        has_l10, has_l5 = present(l10_key), present(l5_key)
+        if has_l10 and has_l5:
+            l5_s = shrink_to_prior(float(stats[l5_key]), float(stats[l10_key]), 5.0, k_recent)
+            recent_mix = (10.0 * float(stats[l10_key]) + 5.0 * l5_s) / 15.0
+            recent_s = shrink_to_prior(recent_mix, venue_s, 10.0, k_recent)
+        elif has_l10:
+            recent_s = shrink_to_prior(float(stats[l10_key]), venue_s, 10.0, k_recent)
+        elif has_l5:
+            recent_s = shrink_to_prior(float(stats[l5_key]), venue_s, 5.0, k_recent)
+        else:
+            recent_s = venue_s
+        blended = season_share * venue_s + recent_share * recent_s
+        return blended, venue_s, recent_s
+
+    ortg_raw = pick("ortg", default=LEAGUE_DEFAULTS["ortg"])
+    drtg_raw = pick("drtg", default=LEAGUE_DEFAULTS["drtg"])
+    pace_raw = pick("pace", default=LEAGUE_DEFAULTS["pace"])
+    pts_for = pick("pts_pg", default=ortg_raw * pace_raw / 100.0)
+    pts_against = pick("opp_pts_pg", default=drtg_raw * pace_raw / 100.0)
     pyth_exp = _pythagorean_expected_win(pts_for, pts_against)
 
-    season_ortg = 0.72 * ortg + 0.28 * venue_ortg
-    season_drtg = 0.72 * drtg + 0.28 * venue_drtg
-    season_pace = 0.72 * pace + 0.28 * venue_pace
-    recent_ortg = 0.55 * l10_ortg + 0.45 * l5_ortg
-    recent_drtg = 0.55 * l10_drtg + 0.45 * l5_drtg
-    recent_pace = 0.55 * l10_pace + 0.45 * l5_pace
-    blended_ortg = round(
-        season_share * season_ortg + recent_share * recent_ortg, 3
-    )
-    blended_drtg = round(
-        season_share * season_drtg + recent_share * recent_drtg, 3
-    )
+    blended_ortg, season_ortg, recent_ortg = _chain(
+        ortg_raw, float(LEAGUE_DEFAULTS["ortg"]), f"{venue}_ortg", "l10_ortg", "l5_ortg")
+    blended_drtg, season_drtg, recent_drtg = _chain(
+        drtg_raw, float(LEAGUE_DEFAULTS["drtg"]), f"{venue}_drtg", "l10_drtg", "l5_drtg")
+    blended_pace, season_pace, recent_pace = _chain(
+        pace_raw, float(LEAGUE_DEFAULTS["pace"]), f"{venue}_pace", "l10_pace", "l5_pace")
 
     momentum = _momentum_factor(
         float(stats.get("l5_margin") or 0.0),
         float(stats.get("l10_margin") or 0.0),
-        float(stats.get("net_rtg") or (ortg - drtg)),
+        float(stats.get("net_rtg") or (ortg_raw - drtg_raw)),
     )
 
+    def _ff_shrunk(key: str, league_key: str) -> float:
+        prior = float(LEAGUE_DEFAULTS[league_key])
+        if not present(key):
+            return prior
+        return shrink_to_prior(float(stats[key]), prior, gp, k_ff)
+
+    def _threep_shrunk(key: str) -> Optional[float]:
+        # Prior NBA ~35% de tiros de tres disponible solo como supuesto de
+        # shrinkage cuando el dato existe; sin dato se devuelve None.
+        if not present(key):
+            return None
+        return shrink_to_prior(float(stats[key]), 35.0, gp, k_ff)
+
     return {
-        "ortg": blended_ortg,
-        "drtg": blended_drtg,
+        "ortg": round(blended_ortg, 3),
+        "drtg": round(blended_drtg, 3),
         "net_rtg": round(blended_ortg - blended_drtg, 3),
-        "pace": round(season_share * season_pace + recent_share * recent_pace, 3),
+        "pace": round(blended_pace, 3),
         "season_ortg": round(season_ortg, 3),
         "recent_ortg": round(recent_ortg, 3),
         "season_drtg": round(season_drtg, 3),
         "recent_drtg": round(recent_drtg, 3),
         "season_pace": round(season_pace, 3),
         "recent_pace": round(recent_pace, 3),
-        "efg_pct": round(pick("efg_pct", default=LEAGUE_DEFAULTS["efg_pct"]), 3),
-        "tov_pct": round(pick("tov_pct", default=LEAGUE_DEFAULTS["tov_pct"]), 3),
-        "orb_pct": round(pick("orb_pct", default=LEAGUE_DEFAULTS["orb_pct"]), 3),
-        "ft_rate": round(pick("ft_rate", default=LEAGUE_DEFAULTS["ft_rate"]), 3),
-        "opp_efg_pct": round(pick("opp_efg_pct", default=LEAGUE_DEFAULTS["opp_efg_pct"]), 3),
-        "opp_tov_pct": round(pick("opp_tov_pct", default=LEAGUE_DEFAULTS["opp_tov_pct"]), 3),
-        "opp_orb_pct": round(pick("opp_orb_pct", default=LEAGUE_DEFAULTS["opp_orb_pct"]), 3),
-        "opp_ft_rate": round(pick("opp_ft_rate", default=LEAGUE_DEFAULTS["opp_ft_rate"]), 3),
+        "efg_pct": round(_ff_shrunk("efg_pct", "efg_pct"), 3),
+        "tov_pct": round(_ff_shrunk("tov_pct", "tov_pct"), 3),
+        "orb_pct": round(_ff_shrunk("orb_pct", "orb_pct"), 3),
+        "ft_rate": round(_ff_shrunk("ft_rate", "ft_rate"), 3),
+        "opp_efg_pct": round(_ff_shrunk("opp_efg_pct", "opp_efg_pct"), 3),
+        "opp_tov_pct": round(_ff_shrunk("opp_tov_pct", "opp_tov_pct"), 3),
+        "opp_orb_pct": round(_ff_shrunk("opp_orb_pct", "opp_orb_pct"), 3),
+        "opp_ft_rate": round(_ff_shrunk("opp_ft_rate", "opp_ft_rate"), 3),
+        "threep_ar": (round(v, 3) if (v := _threep_shrunk("threep_ar")) is not None else None),
+        "opp_threep_ar": (round(v, 3) if (v := _threep_shrunk("opp_threep_ar")) is not None else None),
         "gp": gp,
+        "venue_gp": venue_gp,
+        "poss_gp": int(stats.get("poss_gp") or 0),
         "wins": wins,
         "losses": losses,
         "season_win_pct": round(season_win_pct, 3),
@@ -1269,22 +1618,9 @@ def build_features(
     a["inj_uncertainty"] = ai["uncertainty"]
     a["injuries"] = ai["details"]
 
-    # Four Factors: ataque propio vs. lo que permite el rival
-    h_ff = _ff_score(
-        0.5 * (h["efg_pct"] + a["opp_efg_pct"]),
-        0.5 * (h["tov_pct"] + a["opp_tov_pct"]),
-        0.5 * (h["orb_pct"] + a["opp_orb_pct"]),
-        0.5 * (h["ft_rate"] + a["opp_ft_rate"]),
-    )
-    a_ff = _ff_score(
-        0.5 * (a["efg_pct"] + h["opp_efg_pct"]),
-        0.5 * (a["tov_pct"] + h["opp_tov_pct"]),
-        0.5 * (a["orb_pct"] + h["opp_orb_pct"]),
-        0.5 * (a["ft_rate"] + h["opp_ft_rate"]),
-    )
-    lg_ff = _ff_score(lg["efg_pct"], lg["tov_pct"], lg["orb_pct"], lg["ft_rate"])
-    h["ff_mult"] = round(clamp(1.0 + 0.012 * (h_ff - lg_ff), 0.94, 1.06), 5)
-    a["ff_mult"] = round(clamp(1.0 + 0.012 * (a_ff - lg_ff), 0.94, 1.06), 5)
+    # Four Factors: capa UNICA en project() (matchup asimetrico). Aqui solo
+    # viajan los valores propios/permitidos ya encogidos en _blend_team;
+    # el antiguo ff_mult duplicado se elimino para evitar doble conteo.
 
     return {
         "league": {
@@ -1641,12 +1977,10 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     h_def_base = clamp(h_def_base, 92.0, 132.0)
     a_def_base = clamp(a_def_base, 92.0, 132.0)
     
-    # Regresión a la media (Bayesian Padding)
-    shrink = clamp(float(w.get("rating_shrink", DEFAULT_WEIGHTS["rating_shrink"])), 0.5, 1.0)
-    h_off_base = lg_ortg + shrink * (h_off_base - lg_ortg)
-    a_off_base = lg_ortg + shrink * (a_off_base - lg_ortg)
-    h_def_base = lg_drtg + shrink * (h_def_base - lg_drtg)
-    a_def_base = lg_drtg + shrink * (a_def_base - lg_drtg)
+    # Regresion a la media: UNA sola capa, por tamano de muestra, dentro de
+    # _blend_team/build_features (Fase 2). El antiguo rating_shrink global
+    # de project() se elimino para no encoger dos veces; la clave de pesos
+    # rating_shrink se conserva por compatibilidad pero ya no se aplica.
     
     # ============================================================================
     # SITUATIONAL ADJUSTMENTS (EWMA, B2B, Altitude, Rotation)
@@ -1704,24 +2038,35 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     home_pts = per100 * home_ppp
     away_pts = per100 * away_ppp
 
-    # Four Factors modernos: eFG% 46%, TOV% 35%, ORB% 12%, FTr 7%
+    # Four Factors — CAPA UNICA (Fase 2): matchup esperado propio vs.
+    # permitido con pesos asimetricos FF_MATCHUP_OFF_WEIGHTS (el ataque
+    # pesa mas que la defensa, sobre todo en eFG% por su varianza
+    # defensiva). Pesos de contribucion modernos: eFG% 46%, TOV% 35%,
+    # ORB% 12%, FTr 7%. El 3PAr ya esta dentro del eFG% (no se doble
+    # cuenta en la media; viaja en features para varianza/explicacion).
     ff_w = float(w.get("ff_weight", DEFAULT_WEIGHTS["ff_weight"]))
-    # Aplicar pesos modernos a los multiplicadores
-    h_efg = float(h.get("efg_pct") or lg.get("efg_pct") or 54.0)
-    a_efg = float(a.get("efg_pct") or lg.get("efg_pct") or 54.0)
-    h_tov = float(h.get("tov_pct") or lg.get("tov_pct") or 12.8)
-    a_tov = float(a.get("tov_pct") or lg.get("tov_pct") or 12.8)
-    h_orb = float(h.get("orb_pct") or lg.get("orb_pct") or 27.5)
-    a_orb = float(a.get("orb_pct") or lg.get("orb_pct") or 27.5)
-    h_ftr = float(h.get("ft_rate") or lg.get("ft_rate") or 24.0)
-    a_ftr = float(a.get("ft_rate") or lg.get("ft_rate") or 24.0)
-    
-    # Calcular multiplicador Four Factors con pesos modernos
-    lg_efg = float(lg.get("efg_pct") or 54.0)
-    lg_tov = float(lg.get("tov_pct") or 12.8)
-    lg_orb = float(lg.get("orb_pct") or 27.5)
-    lg_ftr = float(lg.get("ft_rate") or 24.0)
-    
+
+    def _ff_val(team: Dict[str, Any], key: str, league_key: str) -> float:
+        return float(team.get(key) or lg.get(league_key) or LEAGUE_DEFAULTS[league_key])
+
+    def _matchup(off_v: float, allowed_v: float, key: str) -> float:
+        w_off = FF_MATCHUP_OFF_WEIGHTS[key]
+        return w_off * off_v + (1.0 - w_off) * allowed_v
+
+    h_efg = _matchup(_ff_val(h, "efg_pct", "efg_pct"), _ff_val(a, "opp_efg_pct", "opp_efg_pct"), "efg_pct")
+    a_efg = _matchup(_ff_val(a, "efg_pct", "efg_pct"), _ff_val(h, "opp_efg_pct", "opp_efg_pct"), "efg_pct")
+    h_tov = _matchup(_ff_val(h, "tov_pct", "tov_pct"), _ff_val(a, "opp_tov_pct", "opp_tov_pct"), "tov_pct")
+    a_tov = _matchup(_ff_val(a, "tov_pct", "tov_pct"), _ff_val(h, "opp_tov_pct", "opp_tov_pct"), "tov_pct")
+    h_orb = _matchup(_ff_val(h, "orb_pct", "orb_pct"), _ff_val(a, "opp_orb_pct", "opp_orb_pct"), "orb_pct")
+    a_orb = _matchup(_ff_val(a, "orb_pct", "orb_pct"), _ff_val(h, "opp_orb_pct", "opp_orb_pct"), "orb_pct")
+    h_ftr = _matchup(_ff_val(h, "ft_rate", "ft_rate"), _ff_val(a, "opp_ft_rate", "opp_ft_rate"), "ft_rate")
+    a_ftr = _matchup(_ff_val(a, "ft_rate", "ft_rate"), _ff_val(h, "opp_ft_rate", "opp_ft_rate"), "ft_rate")
+
+    lg_efg = float(lg.get("efg_pct") or LEAGUE_DEFAULTS["efg_pct"])
+    lg_tov = float(lg.get("tov_pct") or LEAGUE_DEFAULTS["tov_pct"])
+    lg_orb = float(lg.get("orb_pct") or LEAGUE_DEFAULTS["orb_pct"])
+    lg_ftr = float(lg.get("ft_rate") or LEAGUE_DEFAULTS["ft_rate"])
+
     h_ff = (FF_WEIGHTS_MODERN["efg_pct"] * (h_efg - lg_efg) / 10.0 +
             FF_WEIGHTS_MODERN["tov_pct"] * (lg_tov - h_tov) / 5.0 +
             FF_WEIGHTS_MODERN["orb_pct"] * (h_orb - lg_orb) / 10.0 +
