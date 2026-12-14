@@ -908,35 +908,48 @@ def test_recompute_elo_and_metrics_preference(tmp_path):
 
 
 def test_oddsapi_key_resolution(monkeypatch):
-    """_oddsapi_key: env (THE_/ODDS_) > SETTINGS.odds_key > None; sin clave
+    """_oddsapi_key: env (THE_/ODDS_) > .env > SETTINGS.odds_key > None; sin clave
     el fallback devuelve 'sin_clave' sin gastar creditos ni inventar cuotas."""
     import sqlite3 as _sq
     import config as _cfg
+    from pathlib import Path
     from football_connectors import _oddsapi_fallback, _oddsapi_key
 
-    monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
-    monkeypatch.delenv("ODDS_API_KEY", raising=False)
-    monkeypatch.setattr(_cfg.SETTINGS, "_data",
-                        dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
-    assert _oddsapi_key() is None
-    # Respaldo settings.json (como la NBA via SETTINGS.odds_key).
-    monkeypatch.setattr(_cfg.SETTINGS, "_data",
-                        dict(_cfg.DEFAULT_SETTINGS, odds_api_key="settings-key-1"))
-    assert _oddsapi_key() == "settings-key-1"
-    # El entorno manda sobre settings.
-    monkeypatch.setenv("ODDS_API_KEY", "env-key-2")
-    assert _oddsapi_key() == "env-key-2"
-    monkeypatch.setenv("THE_ODDS_API_KEY", "env-key-3")
-    assert _oddsapi_key() == "env-key-3"
-    # Sin clave en ninguna fuente: fallback silencioso, cero ticks.
-    monkeypatch.delenv("THE_ODDS_API_KEY")
-    monkeypatch.delenv("ODDS_API_KEY")
-    monkeypatch.setattr(_cfg.SETTINGS, "_data",
-                        dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
-    assert _oddsapi_key() is None
-    conn = _sq.connect(":memory:")
-    conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
-    summary = {"errors": []}
-    assert _oddsapi_fallback(conn, "2026-12-13", [], summary) == "sin_clave"
-    assert summary["errors"] == []
-    conn.close()
+    env_path = Path('.env')
+    original_env_text = env_path.read_text(encoding='utf-8') if env_path.exists() else None
+    try:
+        # Simular ausencia total de clave: vaciar .env y limpiar entorno/settings.
+        if env_path.exists():
+            env_path.write_text('', encoding='utf-8')
+        monkeypatch.delenv("THE_ODDS_API_KEY", raising=False)
+        monkeypatch.delenv("ODDS_API_KEY", raising=False)
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
+        assert _oddsapi_key() is None
+        # Respaldo settings.json (como la NBA via SETTINGS.odds_key).
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, odds_api_key="settings-key-1"))
+        assert _oddsapi_key() == "settings-key-1"
+        # El entorno manda sobre settings y sobre .env.
+        monkeypatch.setenv("ODDS_API_KEY", "env-key-2")
+        assert _oddsapi_key() == "env-key-2"
+        monkeypatch.setenv("THE_ODDS_API_KEY", "env-key-3")
+        assert _oddsapi_key() == "env-key-3"
+        # Sin clave en ninguna fuente: fallback silencioso, cero ticks.
+        monkeypatch.delenv("THE_ODDS_API_KEY")
+        monkeypatch.delenv("ODDS_API_KEY")
+        monkeypatch.setattr(_cfg.SETTINGS, "_data",
+                            dict(_cfg.DEFAULT_SETTINGS, odds_api_key=""))
+        assert _oddsapi_key() is None
+        conn = _sq.connect(":memory:")
+        conn.execute("CREATE TABLE rag_meta(key TEXT PRIMARY KEY, value TEXT)")
+        summary = {"errors": []}
+        assert _oddsapi_fallback(conn, "2026-12-13", [], summary) == "sin_clave"
+        assert summary["errors"] == []
+        conn.close()
+    finally:
+        # Restaurar .env original.
+        if original_env_text is not None:
+            env_path.write_text(original_env_text, encoding='utf-8')
+        elif env_path.exists():
+            env_path.unlink()
