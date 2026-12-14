@@ -2321,7 +2321,8 @@
     try {
       const params = new URLSearchParams();
       if (footballComp) params.set("competition", footballComp);
-      if (footballDate) params.set("date", footballDate);
+      if (footballTomorrow) params.set("tomorrow", "1");
+      else if (footballDate) params.set("date", footballDate);
       const qs = params.toString() ? `?${params.toString()}` : "";
       const resp = await fetch(`/api/football/matches${qs}`, { cache: "no-store" });
       const data = await resp.json();
@@ -2380,6 +2381,7 @@
   let footballMatches = [];
   let footballComp = "";
   let footballDate = dateKey();
+  let footballTomorrow = false;
   let footballLiveOnly = false;
   let footballByTime = true;
   let footballQuery = "";
@@ -2429,6 +2431,7 @@
   }
 
   function footballDateLabel() {
+    if (footballTomorrow) return "Mañana";
     if (!footballDate || footballDate === dateKey()) return "Hoy";
     const p = footballDate.split("-");
     return `${Number(p[2])} ${FOOTBALL_MONTHS[Number(p[1]) - 1] || ""} ${p[0]}`;
@@ -2483,7 +2486,13 @@
       } else {
         const params = new URLSearchParams();
         if (footballComp) params.set("competition", footballComp);
-        if (footballDate) params.set("date", footballDate);
+        if (footballTomorrow) {
+          const d = new Date();
+          d.setDate(d.getDate() + 1);
+          params.set("tomorrow", "1");
+        } else if (footballDate) {
+          params.set("date", footballDate);
+        }
         const qs = params.toString() ? `?${params.toString()}` : "";
         const mresp = await fetch(`/api/football/matches${qs}`, { cache: "no-store" });
         const mdata = await mresp.json();
@@ -2507,7 +2516,19 @@
       prev.dataset.bound = "1";
       prev.addEventListener("click", () => stepFootballDate(-1));
       next.addEventListener("click", () => stepFootballDate(1));
-      today.addEventListener("click", () => { footballDate = dateKey(); footballOpenId = null; loadFootball(); });
+      today.addEventListener("click", () => { footballDate = dateKey(); footballTomorrow = false; footballOpenId = null; loadFootball(); });
+      const tomorrowBtn = document.getElementById("football-tomorrow");
+      if (tomorrowBtn && !tomorrowBtn.dataset.bound) {
+        tomorrowBtn.dataset.bound = "1";
+        tomorrowBtn.addEventListener("click", () => {
+          const d = new Date();
+          d.setDate(d.getDate() + 1);
+          footballDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+          footballTomorrow = true;
+          footballOpenId = null;
+          loadFootball();
+        });
+      }
       liveBtn.addEventListener("click", () => {
         footballLiveOnly = !footballLiveOnly;
         liveBtn.classList.toggle("active", footballLiveOnly);

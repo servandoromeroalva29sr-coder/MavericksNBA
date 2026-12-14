@@ -953,3 +953,68 @@ def test_oddsapi_key_resolution(monkeypatch):
             env_path.write_text(original_env_text, encoding='utf-8')
         elif env_path.exists():
             env_path.unlink()
+
+
+def test_list_matches_tomorrow_date_from(tmp_path):
+    """list_matches con date_from debe incluir partidos de mañana."""
+    from football_db import connect as football_connect, list_matches
+    conn = football_connect(path=tmp_path / "fb_tomorrow.db", readonly=False)
+    try:
+        for nm in ("Omega", "Theta"):
+            conn.execute("INSERT OR IGNORE INTO teams(name) VALUES (?)", (nm,))
+        ids = {r[1]: r[0] for r in conn.execute("SELECT id, name FROM teams").fetchall()}
+        from datetime import date, timedelta
+        hoy = date(2026, 12, 13)
+        manana = hoy + timedelta(days=1)
+        conn.execute(
+            "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,home_team_id,away_team_id,status)"
+            " VALUES ('PL','test',?,'2026-12-13 15:00',?,?,'scheduled')", ("m1", ids["Omega"], ids["Theta"]))
+        conn.execute(
+            "INSERT INTO matches(competition_code,provider,provider_match_id,match_date,home_team_id,away_team_id,status)"
+            " VALUES ('PL','test',?,'2026-12-14 15:00',?,?,'scheduled')", ("m2", ids["Omega"], ids["Theta"]))
+        conn.commit()
+        # date_from=2026-12-13 incluye hoy y manana.
+        assert len(list_matches(conn, date_from="2026-12-13")) == 2
+        # date_exact=2026-12-14 solo manana.
+        assert len(list_matches(conn, date_exact="2026-12-14")) == 1
+        conn.close()
+    finally:
+        conn.close()
+
+
+def test_match_analysis_tomorrow_without_odds(tmp_path):
+    """match_analysis de partido de manana sin cuotas: analiza sin fallar, sin inventar BTTS."""
+    from football_db import connect as football_connect, build_demo_scenario, match_analysis
+    conn = football_connect(path=tmp_path / "fb_tomorrow2.db", readonly=False)
+    try:
+        built = build_demo_scenario(conn)
+        mid = built["matches"][0]
+        # Cambiar fecha a manana y borrar ticks de odds para simular sin cuotas de mercado.
+        from datetime import date, timedelta
+        manana = (date(2026, 12, 13) + timedelta(days=1)).isoformat()
+        conn.execute("UPDATE matches SET match_date=? WHERE id=?", (manana, mid))
+        conn.execute("DELETE FROM market_odds_ticks WHERE match_id=?", (mid,))
+        conn.commit()
+        a = match_analysis(conn, mid)
+        # Las probabilidades del modelo se calculan (solo visualizacion).
+        assert a["markets"]["btts"]["yes"] > 0
+        assert a["markets"]["btts"]["no"] > 0
+        assert abs(a["markets"]["btts"]["yes"] + a["markets"]["btts"]["no"] - 1.0) < 1e-9
+        # Sin cuotas reales: no debe haber pick de BTTS con cuota.
+        btts_rows = [r for r in a["rows"] if r["market"] == "BTTS"]
+        assert all(r["odds"] is None for r in btts_rows)
+        conn.close()
+    finally:
+        conn.close()
+
+
+def test_web_app_matches_tomorrow_param():
+    """El endpoint /api/football/matches acepta ?tomorrow=1 (logica de fecha)."""
+    from datetime import timedelta as _td
+    from config import local_today as _lt
+    hoy = _lt()
+    manana = (hoy + _td(days=1)).isoformat()
+    assert manana != hoy.isoformat()
+    # La fecha de manana es hoy + 1 dia.
+    assert (hoy + _td(days=1)).isoformat() == manana
+

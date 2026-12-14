@@ -3262,11 +3262,15 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
                     return
                 try:
+                    from datetime import timedelta as _td
                     from config import local_today as _fb_today
                     from football_connectors import sync_football_date
                     from football_db import connect as football_connect
                     _q = parse_qs(parsed.query)
+                    _tomorrow = _q.get("tomorrow", [None])[0]
                     _date = _q.get("date", [None])[0] or _fb_today().isoformat()
+                    if _tomorrow and str(_tomorrow).lower() in ("1", "true", "yes", "on"):
+                        _date = (_fb_today() + _td(days=1)).isoformat()
                     _conn = football_connect(readonly=False)
                     try:
                         _summary = sync_football_date(_conn, _date)
@@ -3356,6 +3360,11 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                             _sync_info = None
                             _date_exact = qq.get("date", [None])[0]
                             _date_from = qq.get("from", [None])[0]
+                            _tomorrow = qq.get("tomorrow", [None])[0]
+                            from datetime import timedelta as _td
+                            from config import local_today as _fb_today0
+                            if _tomorrow and str(_tomorrow).lower() in ("1", "true", "yes", "on"):
+                                _date_exact = (_fb_today0() + _td(days=1)).isoformat()
                             if not READ_ONLY:
                                 try:
                                     from config import local_today as _fb_today2
