@@ -1346,10 +1346,42 @@ def sync_metrics(conn: sqlite3.Connection, season_year: Optional[int] = None, fo
     }
 
 
+def _load_dotenv_file() -> None:
+    """Carga .env de la raíz del proyecto en os.environ si python-dotenv
+    no está disponible o no se ejecutó ya en config.py. Nunca sobrescribe
+    variables ya definidas en el entorno (el entorno manda sobre .env)."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    try:
+        from dotenv import load_dotenv  # type: ignore
+        load_dotenv(env_path, override=False)
+        return
+    except Exception:
+        pass
+    # Fallback manual: parser simple de KEY=VALUE (comentarios y vacíos ignorados).
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
 def _oddsapi_key() -> Optional[str]:
-    """Clave Odds API segura: env (THE_ODDS_API_KEY/ODDS_API_KEY, incl. .env
-    via dotenv en config) y, como respaldo, SETTINGS.odds_key (settings.json).
+    """Clave Odds API segura: carga .env explícitamente, luego env
+    (THE_ODDS_API_KEY/ODDS_API_KEY), luego SETTINGS.odds_key (settings.json).
     Sin clave en ninguna fuente -> None (el fallback no gasta creditos)."""
+    _load_dotenv_file()
     env_key = (os.environ.get("THE_ODDS_API_KEY") or os.environ.get("ODDS_API_KEY") or "").strip()
     if env_key:
         return env_key
