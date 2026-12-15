@@ -80,6 +80,23 @@ class TestTwoBestPicksDelegatesToPrimary:
         assert out[0]["selection"] == "home"
 
 
+class TestTwoBestRescreenStability:
+    def test_two_best_output_survives_primary_rescreen(self):
+        # _game_detail vuelve a cribar two_picks con _primary_market_picks:
+        # las filas deben traer market_line/edge/delta o el ticket queda vacio.
+        from analytics_service import _primary_market_picks
+        proj = {"exp_margin": 6.0, "exp_total": 230.0, "home_pts": 118.0, "away_pts": 112.0}
+        markets = [
+            _mrow("ml", "home", 0.68, 12.0, 0.12, odds=2.10),
+            _mrow("spread", "home", 0.58, 6.0, 0.05, delta=9.5, line=-3.5),
+            _mrow("total", "over", 0.62, 9.0, 0.08, delta=9.5, line=220.5),
+        ]
+        out = _two_best_picks({}, proj, {}, markets, {})
+        again = _primary_market_picks(out, proj, limit=2)
+        assert [p["market"] for p in again] == [p["market"] for p in out]
+        assert out and all("market_line" in p and "edge_novig" in p for p in out)
+
+
 class TestGameCardBestEvIsPrimary:
     def test_card_best_ev_matches_primary_first_pick(self):
         from web_app import _game_card

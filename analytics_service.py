@@ -1277,6 +1277,9 @@ def two_picks_from_prediction(
             "label": _match.get("label"), "prob": _match.get("prob"),
             "odds": _match.get("odds"), "line": _match.get("line"),
             "ev_pct": _match.get("ev_pct"), "result": _match.get("result"),
+            "edge_novig": _match.get("edge_novig"),
+            "model_delta": _match.get("model_delta"),
+            "market_line": _match.get("market_line"),
         })
     # Transparencia: EV del mercado de lado alternativo (ML si gano Spread
     # y viceversa) sobre el pick de lado elegido, sin cambiar el resultado.
@@ -1331,7 +1334,12 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
         out.append({"market": pick_row.get("market"), "selection": pick_row.get("selection"),
                     "label": pick_row.get("label"), "prob": pick_row.get("prob"),
                     "odds": pick_row.get("odds"), "line": pick_row.get("line"),
-                    "ev_pct": pick_row.get("ev_pct")})
+                    "ev_pct": pick_row.get("ev_pct"),
+                    # Campos que _primary_market_picks necesita si el detalle
+                    # vuelve a cribar estas filas (sin ellos el ticket quedaba vacio)
+                    "edge_novig": pick_row.get("edge_novig"),
+                    "model_delta": pick_row.get("model_delta"),
+                    "market_line": pick_row.get("market_line")})
     # Transparencia: EV crudo del mercado de lado alternativo (ML si gano
     # Spread y viceversa) sobre el pick de lado elegido.
     for entry in out:

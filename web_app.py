@@ -2760,7 +2760,12 @@ def _game_detail(
                 prediction.get("exp_margin")
                 if started and prediction
                 else (analysis.get("projection") or {}).get("exp_margin")
-            )
+            ),
+            "exp_total": (
+                prediction.get("exp_total")
+                if started and prediction
+                else (analysis.get("projection") or {}).get("exp_total")
+            ),
         },
     )
     return {
