@@ -2853,6 +2853,8 @@ img { max-width: 100%; display: block; }
 .nhl-xg { color: #7d9484; font-size: 12px; margin-bottom: 6px; }
 .nhl-lines { display: flex; flex-direction: column; gap: 2px; color: #b9cfc0; font-size: 12px; margin-bottom: 4px; }
 .nhl-settlement-note { color: #7d9484; font-size: 11px; font-style: italic; margin-bottom: 8px; }
+.nhl-context { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; text-align: center; }
+.nhl-context .nhl-goalies { align-items: center; margin-bottom: 0; }
 .nhl-goalies { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .nhl-goalie { color: #b9cfc0; font-size: 12px; }
 .nhl-goalie-confirmed { color: #00e676; font-weight: 700; }

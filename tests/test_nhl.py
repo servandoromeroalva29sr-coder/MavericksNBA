@@ -258,6 +258,22 @@ class TestNhlStateReadOnlyFallback:
         assert game["settlement"]["total_includes_ot"] is True
         assert game["settlement"]["ml_3way_regulation_only"] is True
         assert game["probabilities"]["reg_draw"] is not None  # ML 3 vías (60 min)
+        # Payload estilo tarjeta Fútbol: lambda, alias 2 vías/regulación, logos
+        assert game["expected_goals"]["lambda_home"] == pytest.approx(game["projection"]["exp_home_goals"])
+        assert game["expected_goals"]["lambda_away"] == pytest.approx(game["projection"]["exp_away_goals"])
+        assert game["prob_home"] == pytest.approx(game["probabilities"]["ml_home"])
+        assert game["prob_draw_reg"] == pytest.approx(game["probabilities"]["reg_draw"])
+        assert "espncdn.com/i/teamlogos/nhl/500/bos.png" in game["home_logo_url"]
+        # Picks enriquecidos para la caja de pick (sintetizado: no congelado)
+        pick0 = game["picks"][0]
+        assert pick0["market_label"] in ("RESULTADO", "TOTAL", "PUCK LINE", "TEAM TOTAL")
+        assert pick0["selection_label"]
+        assert pick0["prob_pct"] is not None
+        assert pick0["frozen"] is False
+        assert pick0["status"] == "En análisis"
+        assert game["goalies"]["home"]["status"] == game["goalies"]["home"]["confidence"]
+        assert game["injuries"][0]["name"] == game["injuries"][0]["player_name"]
+        assert state["audit"]["synthesized"] is True
         assert not db_path.exists()  # un GET READ_ONLY no crea ni escribe la BD
 
 
@@ -299,6 +315,26 @@ class TestNhlSyncAuth:
         assert web_app._nhl_sync_authorized({"token": ["s3cret"]}, {})[0]
         assert not web_app._nhl_sync_authorized({}, {"X-Sync-Token": "bad"})[0]
         assert not web_app._nhl_sync_authorized({}, {})[0]
+
+
+class TestNhlFootballStyleUi:
+    def test_app_js_nhl_uses_football_card_structure(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        for needle in (
+            "Goles esperados λ",
+            "football-probbar",
+            "fb-home",
+            "Ver picks",
+            "data-nhl-toggle",
+            "Auditoría NHL",
+            "Portero:",
+            "nhl-settlement-note",
+            "football-pick-card",
+            "RESULTADO",
+        ):
+            assert needle in js, needle
+        # La barra es de regulación (3 vías): local / empate / visita.
+        assert "reg_home_win" in js and "reg_draw" in js and "reg_away_win" in js
 
 
 class TestNhlSidebar:

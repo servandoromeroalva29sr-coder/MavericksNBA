@@ -1532,6 +1532,7 @@ def _nhl_connector():
 def _nhl_goalie_card(row: Optional[Dict[str, Any]], fallback_save_pct: Optional[float]) -> Dict[str, Any]:
     if not row:
         return {"name": "", "confirmed": False, "confidence": "Sin confirmar",
+                "status": "Sin confirmar",
                 "save_pct": fallback_save_pct, "updated_at": None}
     name = str(row.get("name") or row.get("player_name") or "")
     confirmed = bool(row.get("confirmed")) and bool(name)
@@ -1545,6 +1546,7 @@ def _nhl_goalie_card(row: Optional[Dict[str, Any]], fallback_save_pct: Optional[
     if save_pct is None:
         save_pct = fallback_save_pct
     return {"name": name, "confirmed": confirmed, "confidence": confidence,
+            "status": confidence,
             "save_pct": save_pct,
             "updated_at": row.get("updated_at")
             or datetime.now().astimezone().isoformat(timespec="minutes")}
@@ -1697,12 +1699,37 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 home_rest_days=_rest_days(home_abbr), away_rest_days=_rest_days(away_abbr),
             )
             probs = analysis.get("probabilities") or {}
+            _stored_pred = None
+            if not synthesized:
+                try:
+                    _stored_pred = nhl_db.get_prediction(conn, game["game_id"])
+                except Exception:
+                    _stored_pred = None
+            _frozen = _stored_pred is not None
+            _market_labels = {
+                "ml": "RESULTADO", "total": "TOTAL", "puck_line": "PUCK LINE",
+                "tt_home": "TEAM TOTAL", "tt_away": "TEAM TOTAL",
+            }
+            _picks_enriched = []
+            for _p in (analysis.get("two_picks") or []):
+                _mkt = str(_p.get("market") or "")
+                _label = str(_p.get("label") or "")
+                _suffix = {"ml": " (ML 2 vías)", "total": " (Total)"}.get(_mkt, "")
+                _picks_enriched.append({
+                    **_p,
+                    "market_label": _market_labels.get(_mkt, _mkt.upper()),
+                    "selection_label": f"{_label}{_suffix}" if _label else _label,
+                    "prob_pct": round(float(_p.get("prob")) * 100.0, 1) if _p.get("prob") is not None else None,
+                    "frozen": _frozen,
+                    "status": "Congelado" if _frozen else "En análisis",
+                })
             status_raw = str(game.get("status") or "")
             status_low = status_raw.lower()
             game_injuries = [
                 {
                     "team_abbr": str(r.get("team_abbr") or ""),
                     "player_name": str(r.get("player_name") or ""),
+                    "name": str(r.get("player_name") or ""),
                     "status": str(r.get("status") or ""),
                     "position": str(r.get("position") or ""),
                     "is_goalie": bool(r.get("is_goalie")),
@@ -1744,6 +1771,16 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     "total_over": odds.get("total:over"), "total_under": odds.get("total:under"),
                 },
                 "two_picks": analysis.get("two_picks") or [],
+                "picks": _picks_enriched,
+                "expected_goals": {
+                    "lambda_home": (analysis.get("projection") or {}).get("exp_home_goals"),
+                    "lambda_away": (analysis.get("projection") or {}).get("exp_away_goals"),
+                },
+                "prob_home": probs.get("ml_home"),
+                "prob_away": probs.get("ml_away"),
+                "prob_draw_reg": probs.get("reg_draw"),
+                "home_logo_url": f"https://a.espncdn.com/i/teamlogos/nhl/500/{home_abbr.lower()}.png" if home_abbr else "",
+                "away_logo_url": f"https://a.espncdn.com/i/teamlogos/nhl/500/{away_abbr.lower()}.png" if away_abbr else "",
                 "markets": analysis.get("markets") or [],
                 "has_edge": any(
                     m.get("ev_pct") is not None and float(m.get("ev_pct") or 0) > 0
@@ -1779,10 +1816,22 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
             for leg in parley3:
                 combined_odds *= float(leg["odds"])
                 combined_prob *= float(leg.get("prob") or 0)
+        audit = {"n_predictions": 0, "n_settled": 0, "synthesized": synthesized}
+        try:
+            _row = conn.execute("SELECT COUNT(*) AS c FROM nhl_predictions").fetchone()
+            audit["n_predictions"] = int(_row["c"]) if _row else 0
+            _row = conn.execute(
+                "SELECT COUNT(*) AS c FROM nhl_predictions p"
+                " JOIN nhl_games g ON g.game_id = p.game_id WHERE g.status = 'Final'"
+            ).fetchone()
+            audit["n_settled"] = int(_row["c"]) if _row else 0
+        except Exception:
+            pass
         return {
             "sport": "NHL",
             "date": date_str,
             "games": cards,
+            "audit": audit,
             "parley_3": {
                 "legs": parley3, "combined_odds": combined_odds,
                 "combined_prob": combined_prob, "count": len(parley3),
