@@ -1142,20 +1142,38 @@ def two_picks_from_prediction(
     picks: List[Dict[str, Any]] = []
 
     total_line = pred.get("total_line")
+    exp_total_v = float(pred.get("exp_total") or 0.0)
+    exp_margin_v = float(pred.get("exp_margin") or 0.0)
+
+    def _novig(prob_p, odds_p, odds_o):
+        if odds_p and odds_o and float(odds_p) > 1.0 and float(odds_o) > 1.0:
+            ia, ib = 1.0 / float(odds_p), 1.0 / float(odds_o)
+            return ia / (ia + ib) if (ia + ib) > 0 else None
+        if odds_p and float(odds_p) > 1.0:
+            return 1.0 / float(odds_p)
+        return None
+
+    # Candidatos para la FUENTE UNICA _primary_market_picks (misma regla
+    # que la tarjeta del dashboard desde Fase 8): slot side ML/Spread por
+    # valor + slot total/team_totals. Sin probs no se inventa pick.
+    candidates: List[Dict[str, Any]] = []
     if total_line is not None:
-        selection = "over" if (over_p or 0.0) >= (under_p or 0.0) else "under"
-        prob = over_p if selection == "over" else under_p
-        odds_total = _odds_for("total", selection)
-        picks.append({
-            "market": "total",
-            "selection": selection,
-            "label": f"{selection.upper()} {float(total_line):.1f}",
-            "prob": prob,
-            "odds": odds_total,
-            "line": float(total_line),
-            "ev_pct": _computed_ev(prob, odds_total, total_line, "total") or _ev(f"total:{selection}"),
-            "result": _pick_result_from_scores("total", selection, total_line, home_score, away_score),
-        })
+        for _sel, _p in (("over", over_p), ("under", under_p)):
+            if _p is None:
+                continue
+            _odds = _odds_for("total", _sel)
+            _opp = _odds_for("total", "under" if _sel == "over" else "over")
+            _nv = _novig(_p, _odds, _opp)
+            candidates.append({
+                "market": "total", "selection": _sel,
+                "label": f"{_sel.upper()} {float(total_line):.1f}",
+                "prob": _p, "odds": _odds, "line": float(total_line),
+                "ev_pct": _computed_ev(_p, _odds, total_line, "total") or _ev(f"total:{_sel}"),
+                "edge_novig": (_p - _nv) if _nv is not None else None,
+                "model_delta": (exp_total_v - float(total_line)) * (1.0 if _sel == "over" else -1.0),
+                "market_line": float(total_line),
+                "result": _pick_result_from_scores("total", _sel, total_line, home_score, away_score),
+            })
 
     # 2) Mejor Lado: maximo EV crudo entre los 4 candidatos de equipo
     #    (ML home/away + Spread home/away), en igualdad de condiciones.
@@ -1193,50 +1211,99 @@ def two_picks_from_prediction(
                 "result": _pick_result_from_scores("spread", _sel, _line, home_score, away_score),
             })
 
-    def _cand_key(pick: Dict[str, Any]):
-        ev = pick.get("ev_pct")
-        return (ev is not None, ev if ev is not None else float("-inf"), pick.get("prob") or 0.0)
-
-    pool = [p for p in side_candidates if p.get("prob") is not None]
-    if pool and any(p.get("ev_pct") is not None for p in pool):
-        chosen = max(pool, key=_cand_key)
-    elif pool:
-        ml_pool = [p for p in pool if p["market"] == "ml"]
-        chosen = max(ml_pool or pool, key=lambda p: p.get("prob") or 0.0)
-    else:
-        # Sin probabilidades: forma heredada (spread home si hay linea, si no ML home).
-        chosen = next(
-            (p for p in side_candidates if p["market"] == "spread" and p["selection"] == "home"),
-            side_candidates[0],
+    # Enriquecer lados con edge/delta para la fuente unica y sumar TTs.
+    for _c in side_candidates:
+        _mkt, _sel = _c.get("market"), _c.get("selection")
+        _opp_sel = "away" if _sel == "home" else "home"
+        _opp_odds = _odds_for(str(_mkt), _opp_sel)
+        _nv = _novig(_c.get("prob"), _c.get("odds"), _opp_odds)
+        _c["edge_novig"] = (_c["prob"] - _nv) if (_nv is not None and _c.get("prob") is not None) else None
+        if _mkt == "spread" and spread_line is not None:
+            _d = exp_margin_v - float(spread_line)
+            _c["model_delta"] = _d if _sel == "home" else -_d
+            _c["market_line"] = float(spread_line)
+        candidates.append(_c)
+    for _mk, _lk, _pk_o, _pk_u, _score in (
+        ("tt_home", "home_tt_line", "prob_home_tt_over", "prob_home_tt_under", home_score),
+        ("tt_away", "away_tt_line", "prob_away_tt_over", "prob_away_tt_under", away_score),
+    ):
+        _line = pred.get(_lk)
+        if _line is None:
+            continue
+        _po, _pu = _shrunk_pair(
+            _prob_r(f"{_mk}_over", _pk_o), _prob_r(f"{_mk}_under", _pk_u),
+            _odds_for(_mk, "over"), _odds_for(_mk, "under"), _mk,
         )
-    # Transparencia: mejor EV del mercado alternativo (ML si gano Spread y
-    # viceversa) para que la eleccion sea auditable sin cambiar el resultado.
-    chosen = dict(chosen)
-    _others = [p for p in pool if p.get("market") != chosen.get("market") and p.get("ev_pct") is not None]
-    chosen["alt_market"] = _others[0]["market"] if _others else None
-    chosen["alt_market_ev_pct"] = round(max(float(p["ev_pct"]) for p in _others), 1) if _others else None
-    picks.append(chosen)
-    return picks
+        _exp_team = float(pred.get("home_pts") or 0.0) if _mk == "tt_home" else float(pred.get("away_pts") or 0.0)
+        for _sel, _p in (("over", _po), ("under", _pu)):
+            if _p is None:
+                continue
+            _odds = _odds_for(_mk, _sel)
+            _opp = _odds_for(_mk, "under" if _sel == "over" else "over")
+            _nv = _novig(_p, _odds, _opp)
+            _res = None
+            if _score is not None:
+                _res = "push" if float(_score) == float(_line) else (
+                    "hit" if (float(_score) > float(_line)) == (_sel == "over") else "miss")
+            candidates.append({
+                "market": _mk, "selection": _sel,
+                "label": f"{_sel.upper()} {float(_line):.1f}",
+                "prob": _p, "odds": _odds, "line": float(_line),
+                "ev_pct": _computed_ev(_p, _odds, _line, _mk) or _ev(f"{_mk}:{_sel}"),
+                "edge_novig": (_p - _nv) if _nv is not None else None,
+                "model_delta": (_exp_team - float(_line)) * (1.0 if _sel == "over" else -1.0),
+                "market_line": float(_line),
+                "result": _res,
+            })
+
+    # Seleccion UNICA compartida con la tarjeta (Fase 8): slot side
+    # ML/Spread por valor + slot total/team_totals, top 2 por support score.
+    primaries = _primary_market_picks(
+        candidates,
+        {"exp_margin": exp_margin_v, "exp_total": exp_total_v},
+        limit=2,
+    )
+    out: List[Dict[str, Any]] = []
+    for _pr in primaries:
+        _match = next(
+            (c for c in candidates
+             if c.get("market") == _pr.get("market") and c.get("selection") == _pr.get("selection")),
+            None,
+        )
+        if _match is None:
+            continue
+        out.append({
+            "market": _match.get("market"), "selection": _match.get("selection"),
+            "label": _match.get("label"), "prob": _match.get("prob"),
+            "odds": _match.get("odds"), "line": _match.get("line"),
+            "ev_pct": _match.get("ev_pct"), "result": _match.get("result"),
+        })
+    # Transparencia: EV del mercado de lado alternativo (ML si gano Spread
+    # y viceversa) sobre el pick de lado elegido, sin cambiar el resultado.
+    for _entry in out:
+        if _entry.get("market") in ("ml", "spread"):
+            _others = [p for p in side_candidates
+                       if p.get("market") != _entry.get("market") and p.get("ev_pct") is not None]
+            _entry["alt_market"] = _others[0]["market"] if _others else None
+            _entry["alt_market_ev_pct"] = (
+                round(max(float(p["ev_pct"]) for p in _others), 1) if _others else None)
+            break
+    return out
 
 
 def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
                     probs: Dict[str, Any], markets: List[Dict[str, Any]],
                     lines: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
-    Exactamente 2 picks principales por partido (mercados de equipo):
-      1) Mejor Total (ALTA/BAJA) por EV/ventaja con línea publicada.
-      2) Mejor Lado (Moneyline o Spread) por EV crudo máximo entre los 4 lados.
+    Exactamente 2 picks principales por partido (mercados de equipo).
+
+    Fuente UNICA de seleccion: _primary_market_picks (slot side ML/Spread
+    por valor con score comun + slot total/team_totals), la misma que usa
+    la tarjeta y, tras esta fase, Rendimiento/Aprendizaje en liquidado.
     """
     def _prob(m):
         v = m.get("prob")
         return float(v) if v is not None else -1.0
-
-    # Regla determinista (idéntica a `two_picks_from_prediction`): Total con
-    # línea publicada + máximo EV crudo entre los 4 lados (ML home/away y
-    # Spread home/away). Sin EV en ninguno, ML favorito por probabilidad.
-    # Así el pick no cambia al pasar de programado a final.
-    totals = [m for m in markets if m.get("market") == "total" and m.get("line") is not None]
-    total_pick = max(totals, key=_prob, default=None)
 
     spread_sides = [m for m in markets if m.get("market") == "spread" and m.get("market_line")]
     ml_sides = [m for m in markets if m.get("market") == "ml"]
@@ -1258,33 +1325,23 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
             return round(ev * 100.0, 1)
         return m.get("ev_pct")
 
-    def _side_key(m):
-        ev = _raw_ev(m)
-        return (ev is not None, ev if ev is not None else float("-inf"), _prob(m) if m else -1.0)
-
-    if side_rows and any(_raw_ev(m) is not None for m in side_rows):
-        side_pick = max(side_rows, key=_side_key)
-    elif ml_sides:
-        side_pick = max(ml_sides, key=_prob)
-    elif side_rows:
-        side_pick = max(side_rows, key=_prob)
-    else:
-        side_pick = None
-
+    primaries = _primary_market_picks(markets, projection, limit=2)
     out = []
-    if total_pick:
-        out.append({"market": "total", "selection": total_pick.get("selection"),
-                    "label": total_pick.get("label"), "prob": total_pick.get("prob"),
-                    "odds": total_pick.get("odds"), "line": total_pick.get("line"),
-                    "ev_pct": total_pick.get("ev_pct")})
-    if side_pick:
-        _alt_rows = [m for m in side_rows if m.get("market") != side_pick.get("market") and _raw_ev(m) is not None]
-        out.append({"market": side_pick.get("market"), "selection": side_pick.get("selection"),
-                    "label": side_pick.get("label"), "prob": side_pick.get("prob"),
-                    "odds": side_pick.get("odds"), "line": side_pick.get("line"),
-                    "ev_pct": side_pick.get("ev_pct"),
-                    "alt_market": (_alt_rows[0].get("market") if _alt_rows else None),
-                    "alt_market_ev_pct": (round(max(float(_raw_ev(m)) for m in _alt_rows), 1) if _alt_rows else None)})
+    for pick_row in primaries:
+        out.append({"market": pick_row.get("market"), "selection": pick_row.get("selection"),
+                    "label": pick_row.get("label"), "prob": pick_row.get("prob"),
+                    "odds": pick_row.get("odds"), "line": pick_row.get("line"),
+                    "ev_pct": pick_row.get("ev_pct")})
+    # Transparencia: EV crudo del mercado de lado alternativo (ML si gano
+    # Spread y viceversa) sobre el pick de lado elegido.
+    for entry in out:
+        if entry.get("market") in ("ml", "spread"):
+            _alt_rows = [m for m in side_rows
+                         if m.get("market") != entry.get("market") and _raw_ev(m) is not None]
+            entry["alt_market"] = (_alt_rows[0].get("market") if _alt_rows else None)
+            entry["alt_market_ev_pct"] = (
+                round(max(float(_raw_ev(m)) for m in _alt_rows), 1) if _alt_rows else None)
+            break
     return out
 
 

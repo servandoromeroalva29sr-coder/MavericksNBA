@@ -2203,8 +2203,27 @@ class Dashboard:
                     "result": outcome,
                     "ev": round(ev, 4) if ev is not None else 0.0,
                     "line": p.get(f"{mkt_key}_line") if mkt_key != "ml" else None,
+                    # Lado canonico temporal para marcar is_primary (se retira abajo)
+                    "_side": ("over" if picked_home else "under") if mkt_key in ("total", "tt_home", "tt_away")
+                             else ("home" if picked_home else "away"),
                 })
             
+            # Misma seleccion que la tarjeta (fuente unica
+            # _primary_market_picks via two_picks_from_prediction): marca
+            # is_primary para que Rendimiento muestre los mismos picks.
+            try:
+                _active_w2 = self.db.get_active_weights() or None
+            except Exception:
+                _active_w2 = None
+            try:
+                _tp = two_picks_from_prediction(
+                    effective_prediction_lines(self.db, p), home_abbr, away_abbr, weights=_active_w2)
+            except Exception:
+                _tp = []
+            _primary_keys = {(x.get("market"), x.get("selection")) for x in (_tp or [])}
+            for _row in game_markets:
+                _row["is_primary"] = (_row.get("market"), _row.pop("_side", None)) in _primary_keys
+
             if game_markets:
                 games_detail.append({
                     "game_id": gid,
@@ -2444,13 +2463,15 @@ def _game_card(
         row for row in ranked
         if row.get("odds") and row.get("ev_pct") is not None
     ]
-    best_ev = max(
+    top_pick_row = ranked[0] if ranked else None
+    # La pill de la tarjeta es el PRIMER pick primario (misma fuente que el
+    # ticket 2-picks y Rendimiento); solo sin primarios manda el mayor EV.
+    best_ev = top_pick_row or max(
         value_pool,
         key=lambda row: float(row.get("ev_pct") or -1e9),
         default=None,
     )
     picks_list = analysis.get("picks") or []
-    top_pick_row = ranked[0] if ranked else None
     primary_pick = None
     if top_pick_row:
         primary_pick = next(

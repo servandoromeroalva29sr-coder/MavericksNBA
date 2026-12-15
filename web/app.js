@@ -1806,19 +1806,23 @@
     const resultLabel = { hit: "ACIERTO", miss: "FALLO", push: "PUSH", not_evaluated: "SIN LÍNEA" };
     const marketLabelMap = { ml: "ML", spread: "SPREAD", total: "TOTAL", tt_home: "TT LOCAL", tt_away: "TT VISITA" };
     
-    // Helper: pick up to 2 per game (Total + best Lado)
+    // Helper: pick up to 2 per game. Fuente unica: lo marcado is_primary
+    // por el backend (misma seleccion que la tarjeta, ML/spread por valor).
+    // Fallback sin marca: lado por valor (EV + prob), sin preferencia fija
+    // de mercado (antes el spread ganaba siempre sobre el ML).
     const pickTwoPerGame = (markets) => {
+      const primaries = markets.filter(m => m.is_primary);
+      if (primaries.length) return primaries.slice(0, 2);
+      const scoreOf = (m) => {
+        const ev = m.ev_pct != null ? m.ev_pct : m.ev;
+        const p = m.probability != null ? m.probability : m.prob;
+        let s = (p != null ? (Number(p) - 0.5) * 3 : 0);
+        if (ev != null && Number.isFinite(Number(ev))) s += Math.max(-12, Math.min(10, Number(ev)));
+        return s;
+      };
       const total = markets.find(m => m.market === "total");
-      const lado = markets.find(m => m.market === "ml" || m.market === "spread");
-      // Prefer spread over ML for lado if both exist and have lines
-      let bestLado = null;
-      const ml = markets.find(m => m.market === "ml");
-      const spread = markets.find(m => m.market === "spread");
-      if (spread && spread.line != null) bestLado = spread;
-      else if (ml && ml.line != null) bestLado = ml;
-      else if (spread) bestLado = spread;
-      else if (ml) bestLado = ml;
-      
+      const lados = markets.filter(m => m.market === "ml" || m.market === "spread");
+      const bestLado = lados.length ? lados.reduce((a, b) => (scoreOf(b) > scoreOf(a) ? b : a)) : null;
       const picks = [];
       if (total) picks.push(total);
       if (bestLado) picks.push(bestLado);
