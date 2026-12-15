@@ -60,6 +60,9 @@
         <a class="nav-item" href="#" data-side-view="football">
           <span class="nav-label">Fútbol</span>
         </a>
+        <a class="nav-item" href="/nhl" data-side-view="nhl">
+          <span class="nav-label">NHL</span>
+        </a>
       </nav>
 
       <div class="sidebar-footer">
@@ -319,6 +322,27 @@
           <div class="football-filters" id="football-competitions"></div>
         </div>
         <div class="football-matches" id="football-matches"></div>
+      </section>
+
+      <section id="nhl-view" class="view-section" hidden>
+        <div class="football-engine-head"><span class="football-engine-badge">NHL Intelligence Engine</span></div>
+        <div class="football-filtersbar">
+          <div class="football-pillrow">
+            <span class="football-date-nav">
+              <button id="nhl-prev" class="football-date-btn" type="button" aria-label="Día anterior">&#8249;</button>
+              <button id="nhl-today" class="football-date-label" type="button">Hoy</button>
+              <button id="nhl-next" class="football-date-btn" type="button" aria-label="Día siguiente">&gt;</button>
+            </span>
+            <input id="nhl-date" class="nhl-date-input" type="date" aria-label="Fecha NHL">
+            <button class="football-pill nhl-filter-btn active" type="button" data-nhl-filter="all">Todos</button>
+            <button class="football-pill nhl-filter-btn" type="button" data-nhl-filter="upcoming">Próximos / En juego</button>
+            <button class="football-pill nhl-filter-btn" type="button" data-nhl-filter="edge">Con Edge</button>
+            <button class="football-pill nhl-filter-btn" type="button" data-nhl-filter="tt">Team Totals</button>
+            <input id="nhl-search" class="football-filter-input" type="search" placeholder="Buscar equipo o partido…" aria-label="Buscar equipo o partido">
+          </div>
+        </div>
+        <div id="nhl-parley" class="nhl-parley"></div>
+        <div class="football-matches nhl-matches" id="nhl-matches"></div>
       </section>
 
       <section id="standings-view" class="view-section" hidden>

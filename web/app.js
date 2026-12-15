@@ -2363,6 +2363,7 @@
       h2h: "#h2h-view",
       matchups: "#matchups-view",
       football: "#football-view",
+      nhl: "#nhl-view",
     };
     Object.values(map).forEach((sel) => {
       const el = document.querySelector(sel);
@@ -2371,6 +2372,9 @@
     const target = document.querySelector(map[view] || map.schedules);
     if (target) target.hidden = false;
     if (view === "football") loadFootball();
+    if (view === "nhl") loadNhl();
+    const subtitle = document.querySelector(".sidebar-header .subtitle");
+    if (subtitle) subtitle.textContent = view === "nhl" ? "NHL" : "NBA";
   }
 
   // ---- Fútbol (distribucion FotMob: jornada, tarjetas y acordeon) ----
@@ -2673,6 +2677,123 @@
   }
 
 
+  // ---- NHL (Moneyline 2 vías, Puck Line, Total, Team Totals; máx. 2 picks) ----
+  let nhlGames = [];
+  let nhlDate = dateKey();
+  let nhlFilter = "all";
+  let nhlQuery = "";
+
+  function nhlShiftedDate(days) {
+    const parts = nhlDate.split("-").map(Number);
+    const d = new Date(parts[0], (parts[1] || 1) - 1, (parts[2] || 1) + days);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${d.getFullYear()}-${mm}-${dd}`;
+  }
+
+  function nhlGoalieHtml(side, goalie) {
+    if (!goalie || !goalie.name) return `<span class="nhl-goalie nhl-goalie-unknown">${side}: sin confirmar</span>`;
+    const sv = goalie.save_pct != null ? ` · SV% ${Number(goalie.save_pct).toFixed(3)}` : "";
+    const cls = goalie.confirmed ? "nhl-goalie-confirmed" : "nhl-goalie-probable";
+    const act = goalie.updated_at ? ` · act. ${footballTimePart(goalie.updated_at) || ""}` : "";
+    return `<span class="nhl-goalie ${cls}">🥅 ${side}: ${esc(goalie.name)} (${esc(goalie.confidence)})${sv}${act}</span>`;
+  }
+
+  function nhlPickHtml(p) {
+    const prob = p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—";
+    const ev = p.ev_pct != null
+      ? `<span class="${Number(p.ev_pct) > 0 ? "nhl-ev-positive" : "nhl-ev"}">EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%</span>`
+      : `<span class="nhl-ev">EV —</span>`;
+    return `<span class="nhl-pick"><b>${esc(p.label || "")}</b> · ${prob} · ${ev}</span>`;
+  }
+
+  function nhlCardHtml(g) {
+    const probs = g.probabilities || {};
+    const lines = g.lines || {};
+    const proj = g.projection || {};
+    const time = g.start_time_label || footballTimePart(g.start_time) || "";
+    const score = (g.home_score != null && g.away_score != null)
+      ? `<span class="nhl-score">${esc(g.away_abbr)} ${esc(g.away_score)}–${esc(g.home_score)} ${esc(g.home_abbr)}</span>` : "";
+    const statusTxt = g.is_live ? `EN VIVO${g.clock ? " · " + esc(g.clock) : ""}` : esc(g.status || "");
+    const injuries = (g.injuries || []).map((inj) => {
+      const pos = inj.is_goalie ? " (POR)" : (inj.position ? ` (${esc(inj.position)})` : "");
+      return `<span class="nhl-injury-chip">OUT ${esc(inj.player_name)}${pos}${inj.status ? " · " + esc(inj.status) : ""}</span>`;
+    }).join("");
+    const picks = (g.two_picks || []).map(nhlPickHtml).join("");
+    const fmtPct = (v) => (v != null ? `${(Number(v) * 100).toFixed(1)}%` : "—");
+    return `<article class="nhl-card">
+      <div class="nhl-card-head"><span class="nhl-time">${time}</span><span class="nhl-status">${statusTxt}</span>${score}</div>
+      <div class="nhl-teams"><span class="nhl-team">${esc(g.away_name || g.away_abbr)}</span><span class="nhl-vs">@</span><span class="nhl-team">${esc(g.home_name || g.home_abbr)}</span></div>
+      <div class="nhl-xg">Goles esperados ${proj.exp_away_goals != null ? Number(proj.exp_away_goals).toFixed(2) : "—"} – ${proj.exp_home_goals != null ? Number(proj.exp_home_goals).toFixed(2) : "—"} · Total ${lines.total != null ? esc(lines.total) : "—"}</div>
+      <div class="nhl-lines">
+        <span>ML ${esc(g.away_abbr)} ${fmtPct(probs.ml_away)} · ${esc(g.home_abbr)} ${fmtPct(probs.ml_home)}</span>
+        <span>Puck Line ${lines.spread_home != null ? esc(lines.spread_home) : "—"}</span>
+        <span>Over ${fmtPct(probs.over)} · Under ${fmtPct(probs.under)}</span>
+        <span>ML 60 min (3 vías): ${esc(g.home_abbr)} ${fmtPct(probs.reg_home_win)} · Empate ${fmtPct(probs.reg_draw)} · ${esc(g.away_abbr)} ${fmtPct(probs.reg_away_win)}</span>
+      </div>
+      <div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div>
+      <div class="nhl-goalies">${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}</div>
+      ${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}
+      <div class="nhl-picks">${picks || '<span class="nhl-pick nhl-pick-empty">Sin picks disponibles</span>'}</div>
+    </article>`;
+  }
+
+  function renderNhl() {
+    const box = document.getElementById("nhl-matches");
+    if (!box) return;
+    const q = nhlQuery.trim().toLowerCase();
+    const filtered = nhlGames.filter((g) => {
+      if (nhlFilter === "upcoming" && String(g.status || "").toLowerCase() === "final") return false;
+      if (nhlFilter === "edge" && !g.has_edge) return false;
+      if (nhlFilter === "tt" && !g.has_team_totals) return false;
+      if (q) {
+        const hay = `${g.away_name || ""} ${g.home_name || ""} ${g.away_abbr || ""} ${g.home_abbr || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    box.innerHTML = filtered.length
+      ? filtered.map(nhlCardHtml).join("")
+      : `<div class="empty-state">Sin partidos NHL para esta fecha/filtro</div>`;
+  }
+
+  async function loadNhl() {
+    const box = document.getElementById("nhl-matches");
+    const dateInput = document.getElementById("nhl-date");
+    if (dateInput && dateInput.value !== nhlDate) dateInput.value = nhlDate;
+    try {
+      const resp = await fetch(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "NHL no disponible");
+      nhlGames = data.games || [];
+      const parleyBox = document.getElementById("nhl-parley");
+      if (parleyBox) {
+        const legs = ((data.parley_3 || {}).legs || []);
+        parleyBox.innerHTML = legs.length
+          ? `<div class="nhl-parley-title">🏒 Parley NHL de 3</div><div class="nhl-parley-legs">${legs.map((leg) => `<span class="nhl-pick"><b>${esc(leg.label || "")}</b> · ${leg.prob != null ? `${(Number(leg.prob) * 100).toFixed(1)}%` : "—"}</span>`).join("")}</div>`
+          : "";
+      }
+      renderNhl();
+    } catch (e) {
+      nhlGames = [];
+      if (box) box.innerHTML = `<div class="empty-state">Sin partidos NHL para esta fecha/filtro</div>`;
+    }
+  }
+
+  document.getElementById("nhl-prev")?.addEventListener("click", () => { nhlDate = nhlShiftedDate(-1); loadNhl(); });
+  document.getElementById("nhl-next")?.addEventListener("click", () => { nhlDate = nhlShiftedDate(1); loadNhl(); });
+  document.getElementById("nhl-today")?.addEventListener("click", () => { nhlDate = dateKey(); loadNhl(); });
+  document.getElementById("nhl-date")?.addEventListener("change", (e) => { if (e.target.value) { nhlDate = e.target.value; loadNhl(); } });
+  document.getElementById("nhl-search")?.addEventListener("input", (e) => { nhlQuery = e.target.value || ""; renderNhl(); });
+  document.querySelectorAll(".nhl-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".nhl-filter-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      nhlFilter = btn.dataset.nhlFilter || "all";
+      renderNhl();
+    });
+  });
+
   document.querySelectorAll(".sub-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       document.querySelectorAll(".sub-tab").forEach((t) => t.classList.remove("active"));
@@ -2694,6 +2815,11 @@
   document.getElementById("menu-toggle")?.addEventListener("click", () => {
     document.body.classList.toggle("menu-open");
   });
+
+  // Ruta directa /nhl: abrir la sección NHL al cargar.
+  if (location.pathname.replace(/\/$/, "") === "/nhl") {
+    document.querySelector('[data-side-view="nhl"]')?.click();
+  }
 
   setInterval(refreshLiveScores, 15000);
 

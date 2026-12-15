@@ -2841,3 +2841,31 @@ img { max-width: 100%; display: block; }
   .football-score { min-width: 64px; font-size: 13px; }
   .football-row { grid-template-columns: 48px 1fr auto; padding: 10px; }
 }
+/* NHL: tarjetas y controles (misma paleta verde que el resto de la app) */
+.nhl-date-input { background: #0a0f0c; color: #e6f2ea; border: 1px solid #1f4d33; border-radius: 999px; padding: 6px 12px; font-size: 12px; outline: none; color-scheme: dark; }
+.nhl-date-input:focus { border-color: #00c853; }
+.nhl-matches { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; align-items: start; }
+.nhl-card { border: 1px solid #1f4d33; background: #0e1512; border-radius: 14px; padding: 12px 14px; }
+.nhl-card-head { display: flex; align-items: center; gap: 10px; color: #8fd6ab; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+.nhl-score { margin-left: auto; color: #f2faf4; font-size: 13px; }
+.nhl-teams { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; font-size: 16px; font-weight: 800; color: #f2faf4; flex-wrap: wrap; }
+.nhl-vs { color: #00c853; font-size: 12px; }
+.nhl-xg { color: #7d9484; font-size: 12px; margin-bottom: 6px; }
+.nhl-lines { display: flex; flex-direction: column; gap: 2px; color: #b9cfc0; font-size: 12px; margin-bottom: 4px; }
+.nhl-settlement-note { color: #7d9484; font-size: 11px; font-style: italic; margin-bottom: 8px; }
+.nhl-goalies { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.nhl-goalie { color: #b9cfc0; font-size: 12px; }
+.nhl-goalie-confirmed { color: #00e676; font-weight: 700; }
+.nhl-goalie-probable { color: #ffd54f; }
+.nhl-goalie-unknown { color: #7d9484; }
+.nhl-injuries { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.nhl-injury-chip { background: #2a1215; border: 1px solid #6b2730; color: #ffb3b3; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; }
+.nhl-picks { display: flex; flex-direction: column; gap: 6px; }
+.nhl-pick { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; background: #122019; border: 1px solid #1f4d33; border-radius: 999px; padding: 5px 11px; font-size: 12px; color: #cfe8d8; }
+.nhl-pick-empty { color: #7d9484; }
+.nhl-ev { color: #7d9484; }
+.nhl-ev-positive { color: #00e676; font-weight: 800; }
+.nhl-parley { margin-bottom: 12px; }
+.nhl-parley:empty { display: none; }
+.nhl-parley-title { color: #8fd6ab; font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
+.nhl-parley-legs { display: flex; flex-wrap: wrap; gap: 6px; }

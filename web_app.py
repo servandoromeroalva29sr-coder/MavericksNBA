@@ -1517,6 +1517,351 @@ def _cached_analyze(db: "Database", game: Dict[str, Any], ro_adapter: Optional[_
     return analysis
 
 
+_NHL_CONNECTOR = None
+
+
+def _nhl_connector():
+    global _NHL_CONNECTOR
+    if _NHL_CONNECTOR is None:
+        from data_connectors import NHLConnector
+
+        _NHL_CONNECTOR = NHLConnector()
+    return _NHL_CONNECTOR
+
+
+def _nhl_goalie_card(row: Optional[Dict[str, Any]], fallback_save_pct: Optional[float]) -> Dict[str, Any]:
+    if not row:
+        return {"name": "", "confirmed": False, "confidence": "Sin confirmar",
+                "save_pct": fallback_save_pct, "updated_at": None}
+    name = str(row.get("name") or row.get("player_name") or "")
+    confirmed = bool(row.get("confirmed")) and bool(name)
+    if confirmed:
+        confidence = "Confirmado"
+    elif name:
+        confidence = "Probable"
+    else:
+        confidence = "Sin confirmar"
+    save_pct = row.get("save_pct")
+    if save_pct is None:
+        save_pct = fallback_save_pct
+    return {"name": name, "confirmed": confirmed, "confidence": confidence,
+            "save_pct": save_pct,
+            "updated_at": row.get("updated_at")
+            or datetime.now().astimezone().isoformat(timespec="minutes")}
+
+
+def _local_tz_label() -> str:
+    """Sigla corta de la zona horaria local del servidor (ET/CT/MT/PT/UTC)."""
+    try:
+        name = datetime.now().astimezone().tzname() or ""
+    except Exception:
+        return ""
+    upper = name.upper()
+    for keys, label in (
+        (("EASTERN", "ESTE", "ATLANTIC", "ATLÁNTICO", "ATLANTICO"), "ET"),
+        (("CENTRAL",), "CT"),
+        (("MOUNTAIN", "MONTAÑA", "MONTANA"), "MT"),
+        (("PACIFIC", "PACÍFICO", "PACIFICO"), "PT"),
+    ):
+        if any(key in upper for key in keys):
+            return label
+    if upper.startswith("UTC"):
+        return "UTC"
+    return name if len(name) <= 6 else ""
+
+
+def _nhl_start_label(start_time: Any) -> str:
+    """'8:00 p.m. ET' desde el ISO local naive del partido ('' si falta)."""
+    if not isinstance(start_time, str) or len(start_time) < 16:
+        return ""
+    try:
+        hh = int(start_time[11:13])
+        mm = start_time[14:16]
+    except (TypeError, ValueError):
+        return ""
+    suffix = "p.m." if hh >= 12 else "a.m."
+    h12 = hh % 12 or 12
+    tz = _local_tz_label()
+    return f"{h12}:{mm} {suffix} {tz}".strip()
+
+
+def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str) -> Dict[str, Any]:
+    """Estado NHL sin caché (ver get_nhl_state). Un GET nunca escribe."""
+    import nhl_db
+    from nhl_engine import analyze_nhl
+
+    connector = connector if connector is not None else _nhl_connector()
+    conn = nhl_db.connect(readonly=READ_ONLY)
+    try:
+        games_rows = nhl_db.get_games(conn, date_str)
+        synthesized = not games_rows
+        lines_by_game: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        goalies_live: Dict[str, Dict[str, Any]] = {}
+        injuries_all: List[Dict[str, Any]] = []
+        if synthesized:
+            parsed = connector.fetch_scoreboard(date_str)
+            games_rows = [g for g, _lines in parsed]
+            for game, lines_list in parsed:
+                lines_by_game[str(game["game_id"])] = {
+                    f"{ln.get('market')}:{ln.get('selection')}": {
+                        "line": ln.get("line"), "odds": ln.get("odds")}
+                    for ln in (lines_list or [])
+                }
+                try:
+                    goalies_live[str(game["game_id"])] = connector.fetch_goalies_for_game(game) or {}
+                except Exception:
+                    goalies_live[str(game["game_id"])] = {}
+            try:
+                injuries_all = connector.fetch_injuries() or []
+            except Exception:
+                injuries_all = []
+        else:
+            for game in games_rows:
+                lines_by_game[str(game["game_id"])] = nhl_db.get_market_lines(conn, game["game_id"])
+            all_abbrs = sorted({str(g.get("home_abbr") or "") for g in games_rows}
+                               | {str(g.get("away_abbr") or "") for g in games_rows})
+            injuries_all = nhl_db.get_injuries_for_teams(conn, *all_abbrs)
+            if not injuries_all:
+                try:
+                    injuries_all = connector.fetch_injuries() or []
+                except Exception:
+                    injuries_all = []
+
+        stats_cache: Dict[str, Dict[str, Any]] = {}
+
+        def _stats(abbr: str, espn_id: Any = None) -> Dict[str, Any]:
+            if abbr in stats_cache:
+                return stats_cache[abbr]
+            row = nhl_db.get_team_stats(conn, abbr, date_str)
+            if row is None and espn_id not in (None, ""):
+                try:
+                    row = connector.fetch_team_stats(espn_id, abbr)
+                except Exception:
+                    row = None
+            stats_cache[abbr] = row or {}
+            return stats_cache[abbr]
+
+        def _rest_days(abbr: str) -> Optional[int]:
+            if synthesized:
+                return None
+            last = nhl_db.last_game_date_before(conn, abbr, date_str)
+            if not last:
+                return None
+            try:
+                from datetime import date as _date_cls
+
+                return (_date_cls.fromisoformat(date_str) - _date_cls.fromisoformat(last)).days
+            except ValueError:
+                return None
+
+        cards: List[Dict[str, Any]] = []
+        for game in games_rows:
+            home_abbr = str(game.get("home_abbr") or "")
+            away_abbr = str(game.get("away_abbr") or "")
+            home_stats = _stats(home_abbr, game.get("home_team_id"))
+            away_stats = _stats(away_abbr, game.get("away_team_id"))
+            raw_lines = lines_by_game.get(str(game["game_id"])) or {}
+
+            def _ln(key1: str, key2: Optional[str] = None) -> Any:
+                item = raw_lines.get(key1) or (raw_lines.get(key2) if key2 else None) or {}
+                return item.get("line")
+
+            lines = {
+                "spread_home": _ln("spread:home"),
+                "total": _ln("total:over", "total:under"),
+                "home_tt": _ln("tt_home:over", "tt_home:under"),
+                "away_tt": _ln("tt_away:over", "tt_away:under"),
+            }
+            odds = {key: (val or {}).get("odds") for key, val in raw_lines.items()}
+
+            def _goalie(side: str, abbr: str, team_stats: Dict[str, Any]) -> Dict[str, Any]:
+                fallback_sv = team_stats.get("save_pct")
+                if not synthesized:
+                    stored = nhl_db.get_goalies(conn, game["game_id"]).get(abbr)
+                    if stored and stored.get("player_name"):
+                        return _nhl_goalie_card(stored, fallback_sv)
+                    last = nhl_db.get_last_goalie(conn, abbr)
+                    if last and last.get("player_name"):
+                        return _nhl_goalie_card(last, fallback_sv)
+                live = goalies_live.get(str(game["game_id"]), {}).get(side)
+                if live:
+                    return _nhl_goalie_card(live, fallback_sv)
+                return _nhl_goalie_card(None, fallback_sv)
+
+            home_goalie_card = _goalie("home", home_abbr, home_stats)
+            away_goalie_card = _goalie("away", away_abbr, away_stats)
+            analysis = analyze_nhl(
+                home_stats, away_stats, lines=lines, odds=odds,
+                home_abbr=home_abbr, away_abbr=away_abbr,
+                home_goalie=home_goalie_card, away_goalie=away_goalie_card,
+                home_rest_days=_rest_days(home_abbr), away_rest_days=_rest_days(away_abbr),
+            )
+            probs = analysis.get("probabilities") or {}
+            status_raw = str(game.get("status") or "")
+            status_low = status_raw.lower()
+            game_injuries = [
+                {
+                    "team_abbr": str(r.get("team_abbr") or ""),
+                    "player_name": str(r.get("player_name") or ""),
+                    "status": str(r.get("status") or ""),
+                    "position": str(r.get("position") or ""),
+                    "is_goalie": bool(r.get("is_goalie")),
+                }
+                for r in (injuries_all or [])
+                if str(r.get("team_abbr") or "").upper() in (home_abbr.upper(), away_abbr.upper())
+            ]
+            cards.append({
+                "sport": "NHL",
+                "game_id": str(game.get("game_id") or ""),
+                "game_date": str(game.get("game_date") or date_str),
+                "start_time": game.get("start_time"),
+                "start_time_label": _nhl_start_label(game.get("start_time")),
+                "settlement": {
+                    "total_includes_ot": True,
+                    "ml_2way_includes_ot_so": True,
+                    "ml_3way_regulation_only": True,
+                },
+                "status": status_raw,
+                "status_detail": str(game.get("status_detail") or ""),
+                "is_live": ("progress" in status_low or "live" in status_low),
+                "home_abbr": home_abbr, "away_abbr": away_abbr,
+                "home_name": str(game.get("home_name") or home_abbr),
+                "away_name": str(game.get("away_name") or away_abbr),
+                "home_score": game.get("home_score"), "away_score": game.get("away_score"),
+                "period": game.get("period"), "clock": game.get("clock"),
+                "projection": analysis.get("projection") or {},
+                "probabilities": {
+                    k: probs.get(k) for k in (
+                        "ml_home", "ml_away", "reg_home_win", "reg_draw", "reg_away_win",
+                        "puck_home", "puck_away", "over", "under",
+                        "home_tt_over", "home_tt_under", "away_tt_over", "away_tt_under",
+                    )
+                },
+                "lines": probs.get("lines") or {},
+                "odds": {
+                    "ml_home": odds.get("ml:home"), "ml_away": odds.get("ml:away"),
+                    "spread_home": odds.get("spread:home"), "spread_away": odds.get("spread:away"),
+                    "total_over": odds.get("total:over"), "total_under": odds.get("total:under"),
+                },
+                "two_picks": analysis.get("two_picks") or [],
+                "markets": analysis.get("markets") or [],
+                "has_edge": any(
+                    m.get("ev_pct") is not None and float(m.get("ev_pct") or 0) > 0
+                    for m in (analysis.get("markets") or [])
+                ),
+                "has_team_totals": any(
+                    str(m.get("market") or "").startswith("tt_") and m.get("market_line")
+                    for m in (analysis.get("markets") or [])
+                ),
+                "goalies": {"home": home_goalie_card, "away": away_goalie_card},
+                "injuries": game_injuries,
+            })
+
+        legs = []
+        for card in cards:
+            for pick in (card.get("two_picks") or []):
+                if pick.get("ev_pct") is not None and float(pick.get("ev_pct") or 0) > 0 and pick.get("odds"):
+                    legs.append({
+                        "game_id": card["game_id"],
+                        "matchup": f"{card['away_abbr']} @ {card['home_abbr']}",
+                        "market": pick.get("market"), "selection": pick.get("selection"),
+                        "label": pick.get("label"), "prob": pick.get("prob"),
+                        "odds": pick.get("odds"), "ev_pct": pick.get("ev_pct"),
+                        "sport": "NHL",
+                    })
+        legs.sort(key=lambda leg: float(leg.get("ev_pct") or 0), reverse=True)
+        parley3 = legs[:3]
+        combined_odds = None
+        combined_prob = None
+        if len(parley3) == 3 and all(leg.get("odds") for leg in parley3):
+            combined_odds = 1.0
+            combined_prob = 1.0
+            for leg in parley3:
+                combined_odds *= float(leg["odds"])
+                combined_prob *= float(leg.get("prob") or 0)
+        return {
+            "sport": "NHL",
+            "date": date_str,
+            "games": cards,
+            "parley_3": {
+                "legs": parley3, "combined_odds": combined_odds,
+                "combined_prob": combined_prob, "count": len(parley3),
+            },
+            "synthesized": synthesized,
+            "read_only": READ_ONLY,
+        }
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+_NHL_STATE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_NHL_STATE_CACHE_TTL_SEC = 180
+
+
+def get_nhl_state(query: Dict[str, Any], connector: Any = None) -> Dict[str, Any]:
+    """Estado NHL para /api/state?sport=NHL (nunca vacío si ESPN responde).
+
+    Lee nhl_db (slim en READ_ONLY) si tiene juegos de la fecha; si no
+    hay filas (primer deploy sin nhl_slim horneada), sintetiza en
+    memoria desde ESPN con el conector secuencial. Caché TTL en memoria
+    (180s, clave fecha+BD+mtime; `fresh=1` la salta) para no repetir
+    ~35 peticiones secuenciales en cada visita. Un GET nunca escribe."""
+    import copy as _copy
+
+    raw_date = (query.get("date") or [None])[0]
+    date_str = _valid_date(raw_date, local_today()).isoformat()
+    use_cache = connector is None
+    cache_key = ""
+    if use_cache:
+        import nhl_db
+
+        _path = nhl_db.resolve_db_path()
+        try:
+            _mtime = _path.stat().st_mtime if _path.exists() else 0.0
+        except OSError:
+            _mtime = 0.0
+        cache_key = f"{date_str}|{_path}|{_mtime}"
+        fresh = str((query.get("fresh") or [""])[0]).lower() in ("1", "true", "yes")
+        if not fresh:
+            hit = _NHL_STATE_CACHE.get(cache_key)
+            if hit is not None and time.monotonic() < hit[0]:
+                return _copy.deepcopy(hit[1])
+    payload = _get_nhl_state_uncached(query, connector, date_str)
+    if use_cache:
+        if len(_NHL_STATE_CACHE) > 32:
+            _NHL_STATE_CACHE.clear()
+        _NHL_STATE_CACHE[cache_key] = (
+            time.monotonic() + _NHL_STATE_CACHE_TTL_SEC,
+            _copy.deepcopy(payload),
+        )
+    return payload
+
+
+def _nhl_sync_authorized(query: Dict[str, Any], headers: Any) -> Tuple[bool, str]:
+    """Autorización de /api/nhl/sync: exige MAVERICKS_SYNC_TOKEN.
+
+    Sin token configurado la sincronización queda deshabilitada (no se
+    expone públicamente). Acepta header X-Sync-Token o ?token=."""
+    import hmac
+
+    expected = os.environ.get("MAVERICKS_SYNC_TOKEN") or ""
+    if not expected:
+        return False, "Sincronización NHL deshabilitada: configura MAVERICKS_SYNC_TOKEN."
+    provided = ""
+    try:
+        provided = headers.get("X-Sync-Token") or ""
+    except Exception:
+        provided = ""
+    if not provided:
+        provided = str((query.get("token") or [None])[0] or "")
+    if hmac.compare_digest(str(provided), expected):
+        return True, ""
+    return False, "Token de sincronización inválido."
+
+
 class Dashboard:
     def __init__(self) -> None:
         self.db = Database(DB_PATH)
@@ -3354,7 +3699,11 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             if parsed.path == "/api/state":
                 try:
-                    self._json(200, dashboard.state(parse_qs(parsed.query)))
+                    _q = parse_qs(parsed.query)
+                    if str((_q.get("sport") or [""])[0]).upper() == "NHL":
+                        self._json(200, get_nhl_state(_q))
+                    else:
+                        self._json(200, dashboard.state(_q))
                 except Exception as exc:
                     LOG.exception("Error armando estado del dashboard")
                     self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
@@ -3430,6 +3779,29 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                             _summary["settled_picks"] = settle_finished_picks(_conn)
                         except Exception:
                             pass
+                    finally:
+                        _conn.close()
+                    self._json(200, _summary)
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path == "/api/nhl/sync":
+                if READ_ONLY:
+                    self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
+                    return
+                _authorized, _reason = _nhl_sync_authorized(parse_qs(parsed.query), self.headers)
+                if not _authorized:
+                    self._json(403, {"error": _reason})
+                    return
+                try:
+                    import nhl_db
+                    from data_connectors import NHLConnector
+
+                    _q = parse_qs(parsed.query)
+                    _date = _q.get("date", [None])[0] or local_today().isoformat()
+                    _conn = nhl_db.connect(readonly=False)
+                    try:
+                        _summary = NHLConnector().sync_date(_conn, _date)
                     finally:
                         _conn.close()
                     self._json(200, _summary)
@@ -3633,7 +4005,7 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 market = query.get("market", [None])[0]
                 self._json(200, dashboard.get_pick_performance(days, market))
                 return
-            if parsed.path == "/":
+            if parsed.path in ("/", "/nhl"):
                 if not _JINJA2_AVAILABLE:
                     self._send(500, b"Jinja2 no disponible", "text/plain; charset=utf-8")
                     return
