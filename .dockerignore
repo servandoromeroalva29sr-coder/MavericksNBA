@@ -15,6 +15,9 @@ __pycache__/
 *.md
 !requirements.txt
 assets/
+!web/assets/mavericks-logo.png
+!web/assets/favicon.png
+!web/assets/mavericks-logo.svg
 .venv/
 cache/
 backups/
