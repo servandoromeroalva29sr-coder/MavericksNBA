@@ -2855,6 +2855,21 @@ img { max-width: 100%; display: block; }
 .nhl-settlement-note { color: #7d9484; font-size: 11px; font-style: italic; margin-bottom: 8px; }
 .nhl-context { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; text-align: center; }
 .nhl-context .nhl-goalies { align-items: center; margin-bottom: 0; }
+.nhl-top-picks { margin-bottom: 12px; }
+.nhl-top-picks:empty { display: none; }
+.nhl-top-chip { background: #122019; border: 1px solid #1f4d33; color: #cfe8d8; border-radius: 999px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+.nhl-top-chip:hover { border-color: #00c853; color: #00e676; }
+.nhl-metric-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.nhl-metric-chip { background: #101a14; border: 1px solid #1c2b23; color: #8fd6ab; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; }
+.nhl-goalie-adj { color: #b9cfc0; font-size: 12px; }
+.nhl-goalie-adjs { display: flex; flex-direction: column; gap: 2px; align-items: center; }
+.nhl-total-lines { color: #b9cfc0; font-size: 12px; }
+.nhl-stale-badge { display: inline-block; background: #2a1215; border: 1px solid #6b2730; color: #ffb3b3; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 800; }
+.nhl-parley-warn { color: #ffd54f; font-size: 12px; font-weight: 700; margin-top: 6px; }
+.nhl-parley-note { color: #8fd6ab; font-size: 12px; margin-top: 6px; }
+.nhl-performance { margin-bottom: 12px; color: #7d9484; font-size: 12px; }
+.nhl-performance:empty { display: none; }
+.nhl-performance-line { color: #8fd6ab; font-weight: 700; }
 .nhl-goalies { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .nhl-goalie { color: #b9cfc0; font-size: 12px; }
 .nhl-goalie-confirmed { color: #00e676; font-weight: 700; }

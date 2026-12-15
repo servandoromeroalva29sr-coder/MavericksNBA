@@ -3,6 +3,11 @@
 Ejecuta analyze_game (que llama a _store_prediction) para una fecha y rellena
 l5_wins/l5_losses en team_stats desde los últimos 5 partidos Finales.
 No toca producción.
+
+NHL (v1.3): `python run_engine.py nhl YYYY-MM-DD [--slim]`
+sincroniza ESPN (secuencial), liquida snapshots de juegos Finales,
+analiza con el motor Poisson v1.3, persiste predicción + snapshots y,
+con --slim, exporta nhl_slim.db liviana para Render READ_ONLY.
 """
 from __future__ import annotations
 
@@ -77,24 +82,40 @@ def backfill_l5() -> None:
     print(f"=== L5 backfill: {updated} equipos actualizados ===")
 
 
-def run_nhl_engine(date_str: str) -> None:
-    """Runner NHL: sincroniza ESPN (secuencial) y persiste predicciones.
+def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
+    """Runner NHL v1.3: sync + settle + análisis + snapshots (+ slim).
 
-    Uso: python run_engine.py nhl 2026-12-15
+    Uso: python run_engine.py nhl 2026-12-15 [--slim]
     Escribe en la BD NHL (MAVERICKS_NHL_DB o nhl_analytics.db); no toca
-    la BD de NBA. En producción READ_ONLY la web sintetiza en memoria y
-    este runner es el paso offline (o POST /api/nhl/sync en local)."""
+    la BD de NBA. En producción READ_ONLY la web lee nhl_slim.db si
+    existe o sintetiza en memoria; este runner es el paso offline
+    diario (o POST /api/nhl/sync con token en local)."""
     from datetime import date as _date
+    from datetime import datetime, timezone
 
     import nhl_db
     from data_connectors import NHLConnector
-    from nhl_engine import analyze_nhl
+    from nhl_engine import analyze_nhl, goalie_assessment
+    from tzutil import parse_instant_utc
 
     conn = nhl_db.connect(readonly=False)
     try:
         connector = NHLConnector()
         summary = connector.sync_date(conn, date_str)
-        print(f"=== NHL MOTOR {date_str} · sync={summary} ===")
+        settled = nhl_db.settle_finished(conn)
+        print(f"=== NHL MOTOR {date_str} · sync={summary} liquidados={settled} ===")
+
+        def _odds_age_minutes(raw_lines) -> tuple[str | None, float | None]:
+            stamps = [v.get("captured_at") for v in (raw_lines or {}).values() if v.get("captured_at")]
+            if not stamps:
+                return None, None
+            latest = max(stamps)
+            instant = parse_instant_utc(latest)
+            if instant is None:
+                return latest, None
+            age = (datetime.now(timezone.utc) - instant).total_seconds() / 60.0
+            return latest, max(age, 0.0)
+
         for game in nhl_db.get_games(conn, date_str):
             home_stats = nhl_db.get_team_stats(conn, game["home_abbr"], date_str) or {}
             away_stats = nhl_db.get_team_stats(conn, game["away_abbr"], date_str) or {}
@@ -106,9 +127,24 @@ def run_nhl_engine(date_str: str) -> None:
                 "away_tt": (raw_lines.get("tt_away:over") or raw_lines.get("tt_away:under") or {}).get("line"),
             }
             odds = {key: val.get("odds") for key, val in raw_lines.items()}
+            odds_timestamp, odds_age_min = _odds_age_minutes(raw_lines)
             goalies = nhl_db.get_goalies(conn, game["game_id"])
             home_goalie = goalies.get(game["home_abbr"]) or nhl_db.get_last_goalie(conn, game["home_abbr"])
-            away_goalie = nhl_db.get_last_goalie(conn, game["away_abbr"]) or goalies.get(game["away_abbr"])
+            away_goalie = goalies.get(game["away_abbr"]) or nhl_db.get_last_goalie(conn, game["away_abbr"])
+
+            def _goalie_for_engine(row):
+                if not row:
+                    return None
+                return {
+                    "name": row.get("player_name") or row.get("name") or "",
+                    "confirmed": bool(row.get("confirmed")),
+                    "save_pct": row.get("save_pct"),
+                }
+
+            injuries_all = nhl_db.get_injuries_for_teams(
+                conn, game["home_abbr"], game["away_abbr"])
+            home_injuries = [r for r in injuries_all if r.get("team_abbr") == game["home_abbr"]]
+            away_injuries = [r for r in injuries_all if r.get("team_abbr") == game["away_abbr"]]
 
             def _rest_days(abbr: str) -> int | None:
                 last = nhl_db.last_game_date_before(conn, abbr, date_str)
@@ -122,9 +158,14 @@ def run_nhl_engine(date_str: str) -> None:
             analysis = analyze_nhl(
                 home_stats, away_stats, lines=lines, odds=odds,
                 home_abbr=game["home_abbr"], away_abbr=game["away_abbr"],
-                home_goalie=home_goalie, away_goalie=away_goalie,
+                home_goalie=_goalie_for_engine(home_goalie),
+                away_goalie=_goalie_for_engine(away_goalie),
                 home_rest_days=_rest_days(game["home_abbr"]),
                 away_rest_days=_rest_days(game["away_abbr"]),
+                home_injuries=home_injuries, away_injuries=away_injuries,
+                home_games_last4=nhl_db.count_games_last4(conn, game["home_abbr"], date_str),
+                away_games_last4=nhl_db.count_games_last4(conn, game["away_abbr"], date_str),
+                odds_timestamp=odds_timestamp, odds_age_min=odds_age_min,
             )
             probs = analysis["probabilities"]
             nhl_db.save_prediction(conn, {
@@ -140,13 +181,46 @@ def run_nhl_engine(date_str: str) -> None:
                 "total_line": probs.get("lines", {}).get("total"),
                 "odds": odds,
                 "features": {"two_picks": analysis.get("two_picks") or []},
+                "lambda_home": analysis["projection"]["exp_home_goals"],
+                "lambda_away": analysis["projection"]["exp_away_goals"],
+                "p_home_reg": probs.get("p_home_reg"), "p_draw_reg": probs.get("p_draw_reg"),
+                "p_away_reg": probs.get("p_away_reg"),
+                "p_home_2way": probs.get("p_home_2way"), "p_away_2way": probs.get("p_away_2way"),
+                "total_60": probs.get("total_60"), "total_full": probs.get("total_full"),
+                "odds_timestamp": odds_timestamp,
+                "ev_basis": "offered" if odds else None,
+                "metrics_source": analysis.get("metrics_source"),
+                "model_version": analysis.get("model_version"),
             })
+            # Re-guardar porteros con GSAx/delta ya calculados por el motor.
+            for _side, _abbr, _stats in (
+                ("home", game["home_abbr"], home_stats),
+                ("away", game["away_abbr"], away_stats),
+            ):
+                _row = goalies.get(_abbr)
+                if _row and _row.get("player_name"):
+                    _assess = goalie_assessment(_goalie_for_engine(_row), _stats)
+                    nhl_db.save_goalie(conn, game["game_id"], _abbr, {
+                        "name": _row.get("player_name"),
+                        "confirmed": bool(_row.get("confirmed")),
+                        "save_pct": _row.get("save_pct"),
+                        "gsax_proxy": _assess["gsax_proxy"],
+                        "goalie_delta": _assess["goalie_delta"],
+                    })
+            frozen = not analysis.get("odds_stale")
+            nhl_db.save_snapshots(conn, game, analysis, frozen=frozen)
             print(
                 f"  {game['game_id']} {game['away_abbr']}@{game['home_abbr']} "
                 f"status={game['status']} exp={analysis['projection']['exp_home_goals']:.2f}-"
                 f"{analysis['projection']['exp_away_goals']:.2f} ml_home={probs.get('ml_home')}"
             )
-        print(f"=== NHL MOTOR {date_str}: predicciones guardadas ===")
+        print(f"=== NHL MOTOR {date_str}: predicciones+snapshots guardados ===")
+        if export_slim:
+            from pathlib import Path
+
+            dest = Path(__file__).resolve().parent / "nhl_slim.db"
+            nhl_db.export_slim(conn, dest)
+            print(f"=== NHL SLIM exportada: {dest} ===")
     finally:
         conn.close()
 
@@ -155,7 +229,9 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].lower() == "nhl":
         from config import local_today as _local_today
 
-        run_nhl_engine(sys.argv[2] if len(sys.argv) > 2 else _local_today().isoformat())
+        _args = sys.argv[2:]
+        _date_arg = next((a for a in _args if not a.startswith("-")), None)
+        run_nhl_engine(_date_arg or _local_today().isoformat(), export_slim="--slim" in _args)
     else:
         date_str = sys.argv[1] if len(sys.argv) > 1 else "2026-12-04"
         run_engine(date_str)

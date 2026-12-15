@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from config import TEAMS, normalize_abbr, now_iso, SETTINGS, nba_season_str, local_today
+from tzutil import get_tz, local_date_of, local_naive_iso, local_today as tz_local_today, parse_instant_utc
 
 LOG = logging.getLogger("volcker.data")
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
@@ -1843,12 +1844,17 @@ def _parse_nhl_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[s
     status_obj = ((event.get("status") or {}).get("type") or {})
     status = _state(_as_dict(status_obj))
     event_id = str(event.get("id") or "")
+    _instant_utc = parse_instant_utc(event.get("date"))
+    _local_date = local_date_of(_instant_utc)
+    _game_date_local = _local_date.isoformat() if _local_date else scheduled_date
     game = {
         "game_id": event_id,
         "source_game_id": event_id,
         "sport": "NHL",
-        "game_date": scheduled_date,
-        "start_time": _iso_local_datetime(event.get("date")),
+        "game_date": _game_date_local,
+        "game_date_local": _game_date_local,
+        "start_time": local_naive_iso(_instant_utc) or _iso_local_datetime(event.get("date")),
+        "start_time_utc": _instant_utc.strftime("%Y-%m-%dT%H:%M:%SZ") if _instant_utc else None,
         "season": str((event.get("season") or {}).get("year") or "") if isinstance(event.get("season"), dict) else "",
         "home_abbr": home_abbr,
         "away_abbr": away_abbr,
@@ -1904,10 +1910,20 @@ def _parse_nhl_team_stats(payload: Any, abbr: str) -> Optional[Dict[str, Any]]:
     save_pct = values.get("savePct") or values.get("savePercentage")
     if save_pct is not None and save_pct > 1.5:  # viene como porcentaje (90.5)
         save_pct = save_pct / 100.0
+    def _pct(key: str) -> Optional[float]:
+        v = values.get(key)
+        if v is None:
+            return None
+        return v / 100.0 if v > 1.5 else v
+
+    def _per_game(key: str) -> Optional[float]:
+        v = values.get(key)
+        return (v / gp) if v is not None else None
+
     shots = values.get("shotsTotal")
     return {
         "team_abbr": abbr,
-        "as_of_date": local_today().isoformat(),
+        "as_of_date": tz_local_today().isoformat(),
         "season": str((payload.get("season") or {}).get("displayName") or "") if isinstance(payload.get("season"), dict) else "",
         "gp": gp,
         "wins": _as_int(values.get("wins")),
@@ -1916,6 +1932,18 @@ def _parse_nhl_team_stats(payload: Any, abbr: str) -> Optional[Dict[str, Any]]:
         "goals_against_pg": ga_pg,
         "save_pct": save_pct,
         "shots_for_pg": (shots / gp) if shots is not None else None,
+        # Avanzadas base ESPN (bloqueos/PP% no los expone el endpoint de
+        # temporada: el motor deriva proxies y los marca como tal).
+        "sog_pg": _per_game("shotsTotal"),
+        "shots_against_pg": _per_game("shotsAgainst"),
+        "blocked_pg": _per_game("blockedShots"),
+        "saves_pg": _per_game("saves"),
+        "shooting_pct": _pct("shootingPct"),
+        "pp_goals_pg": _per_game("powerPlayGoals"),
+        "pim_pg": _per_game("penaltyMinutes"),
+        "faceoff_pct": _pct("faceoffPercent"),
+        "ot_losses_pg": _per_game("overtimeLosses"),
+        "metrics_source": "proxy",
         "source": "espn-nhl",
     }
 
@@ -2127,22 +2155,41 @@ class NHLConnector:
         return data
 
     def fetch_scoreboard(self, day: str) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
-        url = f"{NHL_ESPN}/scoreboard?{urlencode({'dates': day.replace('-', '')})}"
-        payload = _as_dict(self._get(url, ttl_sec=60))
-        events = payload.get("events") or []
+        """Juegos de una fecha LOCAL (MAVERICKS_TZ).
+
+        ESPN agrupa por fecha US; se consultan el día local y el anterior
+        (secuencial, cacheado) y se filtra por game_date_local para que
+        un 2026-12-16T00:00Z caiga en 2026-12-15 en Caracas."""
+        try:
+            _day_date = date.fromisoformat(day)
+        except ValueError:
+            return []
         out: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
-        if not isinstance(events, list):
-            return out
-        for event in events:
-            if not isinstance(event, dict):
+        seen: set = set()
+        for offset in (1, 0):
+            espn_day = (_day_date - timedelta(days=offset)).strftime("%Y%m%d")
+            url = f"{NHL_ESPN}/scoreboard?{urlencode({'dates': espn_day})}"
+            payload = _as_dict(self._get(url, ttl_sec=60))
+            events = payload.get("events") or []
+            if not isinstance(events, list):
                 continue
-            try:
-                game, lines = _parse_nhl_event(event, day)
-            except Exception as exc:
-                LOG.debug("Evento NHL no parseable (%s): %s", day, exc)
-                continue
-            if game.get("game_id") and game.get("home_abbr") and game.get("away_abbr"):
-                out.append((game, lines))
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                try:
+                    game, lines = _parse_nhl_event(event, day)
+                except Exception as exc:
+                    LOG.debug("Evento NHL no parseable (%s): %s", day, exc)
+                    continue
+                gid = game.get("game_id")
+                if not gid or gid in seen:
+                    continue
+                if game.get("game_date_local") != day:
+                    continue
+                seen.add(gid)
+                if game.get("home_abbr") and game.get("away_abbr"):
+                    out.append((game, lines))
+        out.sort(key=lambda gl: str(gl[0].get("start_time_utc") or gl[0].get("start_time") or ""))
         return out
 
     def fetch_team_stats(self, espn_id: Any, abbr: str) -> Optional[Dict[str, Any]]:
@@ -2173,6 +2220,7 @@ class NHLConnector:
         Secuencial (una petición ESPN cada vez, con pausa). `conn` es una
         conexión de nhl_db escribible; el llamador decide el modo."""
         import nhl_db
+        from nhl_engine import goalie_assessment
 
         parsed = self.fetch_scoreboard(day)
         games = [g for g, _lines in parsed]
@@ -2192,17 +2240,19 @@ class NHLConnector:
                 abbr = str(game.get(f"{side}_abbr") or "")
                 if abbr and abbr not in seen_teams:
                     seen_teams[abbr] = game.get(f"{side}_team_id")
+        stats_by_abbr: Dict[str, Dict[str, Any]] = {}
         for abbr, espn_id in seen_teams.items():
             row = self.fetch_team_stats(espn_id, abbr)
             if row:
                 nhl_db.save_team_stats(conn, [row])
+                stats_by_abbr[abbr] = row
                 stats_saved += 1
         injuries = self.fetch_injuries()
         if injuries:
             nhl_db.save_injuries(conn, injuries)
         goalies_saved = 0
-        today = local_today().isoformat()
-        tomorrow = (local_today() + timedelta(days=1)).isoformat()
+        today = tz_local_today().isoformat()
+        tomorrow = (tz_local_today() + timedelta(days=1)).isoformat()
         for game in games:
             if str(game.get("game_date") or "") not in (today, tomorrow):
                 continue
@@ -2210,7 +2260,13 @@ class NHLConnector:
             for side in ("home", "away"):
                 goalie = goalies.get(side)
                 if goalie and goalie.get("name"):
-                    nhl_db.save_goalie(conn, str(game["game_id"]), str(game.get(f"{side}_abbr") or ""), goalie)
+                    _abbr = str(game.get(f"{side}_abbr") or "")
+                    _assessment = goalie_assessment(goalie, stats_by_abbr.get(_abbr) or {})
+                    nhl_db.save_goalie(conn, str(game["game_id"]), _abbr, {
+                        **goalie,
+                        "gsax_proxy": _assessment["gsax_proxy"],
+                        "goalie_delta": _assessment["goalie_delta"],
+                    })
                     goalies_saved += 1
         return {
             "games": len(games), "stats_saved": stats_saved,

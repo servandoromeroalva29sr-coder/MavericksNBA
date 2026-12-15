@@ -206,12 +206,19 @@ class TestNhlEngine:
         base = expected_goals(HOME_STRONG, AWAY_WEAK)
         shielded = expected_goals(
             HOME_STRONG, AWAY_WEAK,
-            away_goalie={"name": "Elite", "save_pct": 0.925})
+            away_goalie={"name": "Elite", "save_pct": 0.925, "confirmed": True})
         assert shielded["exp_home_goals"] < base["exp_home_goals"]
+        assert shielded["goalie_delta_away"] < 0
         weak = expected_goals(
             HOME_STRONG, AWAY_WEAK,
-            away_goalie={"name": "Weak", "save_pct": 0.885})
+            away_goalie={"name": "Weak", "save_pct": 0.885, "confirmed": True})
         assert weak["exp_home_goals"] > base["exp_home_goals"]
+        assert weak["goalie_delta_away"] > 0
+        # Sin confirmar: el delta se encoge 50% (incertidumbre de titular).
+        unconfirmed = expected_goals(
+            HOME_STRONG, AWAY_WEAK,
+            away_goalie={"name": "Maybe", "save_pct": 0.925})
+        assert unconfirmed["goalie_delta_away"] == pytest.approx(shielded["goalie_delta_away"] * 0.5)
 
 
 class _FakeNhlConnector:
@@ -272,9 +279,49 @@ class TestNhlStateReadOnlyFallback:
         assert pick0["frozen"] is False
         assert pick0["status"] == "En análisis"
         assert game["goalies"]["home"]["status"] == game["goalies"]["home"]["confidence"]
+        assert game["game_date_local"] == "2026-12-15"  # 2026-12-16T00:00Z en Caracas
+        assert state["today_local"]
+        assert game["metrics_source"] in ("proxy", "external", "base")
+        assert game["goalies"]["home"]["goalie_delta"] is not None
+        assert game["odds_stale"] is False  # síntesis en vivo: cuota fresca
+        assert state["top_picks"] and state["top_picks"][0]["matchup"] == "FLA @ BOS"
         assert game["injuries"][0]["name"] == game["injuries"][0]["player_name"]
         assert state["audit"]["synthesized"] is True
         assert not db_path.exists()  # un GET READ_ONLY no crea ni escribe la BD
+
+
+class TestNhlStateDbPath:
+    def test_db_path_state_computes_odds_age(self, tmp_path, monkeypatch):
+        """Regresión: la rama DB (slim horneada) no debe explotar al
+        calcular odds_age_min desde captured_at."""
+        import nhl_db
+
+        db_path = tmp_path / "nhl_dbpath.db"
+        conn = nhl_db.connect(path=db_path, readonly=False)
+        try:
+            nhl_db.upsert_games(conn, [{
+                "game_id": "401892931", "game_date": "2026-12-15",
+                "game_date_local": "2026-12-15",
+                "start_time": "2026-12-15T20:00:00", "start_time_utc": "2026-12-16T00:00:00Z",
+                "home_abbr": "BOS", "away_abbr": "FLA", "status": "Scheduled", "source": "espn-nhl",
+            }])
+            nhl_db.save_market_line(conn, "401892931", "ml", "home", None, 2.3)
+            nhl_db.save_team_stats(conn, [
+                {"team_abbr": "BOS", "as_of_date": "2026-12-14", "gp": 30,
+                 "goals_for_pg": 3.4, "goals_against_pg": 3.0, "save_pct": 0.905},
+                {"team_abbr": "FLA", "as_of_date": "2026-12-14", "gp": 30,
+                 "goals_for_pg": 3.1, "goals_against_pg": 2.9, "save_pct": 0.91},
+            ])
+        finally:
+            conn.close()
+        monkeypatch.setenv("MAVERICKS_NHL_DB", str(db_path))
+        monkeypatch.setattr(web_app, "READ_ONLY", True)
+        monkeypatch.setattr(web_app, "_NHL_STATE_CACHE", {})
+        state = web_app.get_nhl_state({"date": [DATE]}, connector=_FakeNhlConnector())
+        assert state["synthesized"] is False
+        assert len(state["games"]) == 1
+        assert state["games"][0]["odds_age_min"] is not None
+        assert state["games"][0]["game_date_local"] == "2026-12-15"
 
 
 class _CountingNhlConnector(_FakeNhlConnector):
@@ -335,6 +382,117 @@ class TestNhlFootballStyleUi:
             assert needle in js, needle
         # La barra es de regulación (3 vías): local / empate / visita.
         assert "reg_home_win" in js and "reg_draw" in js and "reg_away_win" in js
+        # v1.3: Top picks, ajuste de portero, Total 60/full y correlación.
+        for needle in ("Top picks NHL", "Ajuste portero", "Total 60:", "Correlación", "nhl-top-picks"):
+            assert needle in js or needle in (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8"), needle
+
+
+class TestTimezoneCaracas:
+    def test_utc_midnight_is_previous_evening_caracas(self, monkeypatch):
+        import tzutil
+
+        monkeypatch.setenv("MAVERICKS_TZ", "America/Caracas")
+        assert tzutil.format_start_label("2026-12-16T00:00:00Z") == "8:00 p.m. (UTC-4)"
+        assert tzutil.local_date_of("2026-12-16T00:00:00Z").isoformat() == "2026-12-15"
+
+    def test_default_fallback_is_caracas_not_utc(self, monkeypatch):
+        import tzutil
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)
+        assert tzutil.format_start_label("2026-12-16T00:00:00Z") == "8:00 p.m. (UTC-4)"
+
+    def test_invalid_tz_falls_back_to_utc_minus_4(self, monkeypatch):
+        import tzutil
+
+        monkeypatch.setenv("MAVERICKS_TZ", "MARTE/Olympus")
+        assert tzutil.format_start_label("2026-12-16T00:00:00Z") == "8:00 p.m. (UTC-4)"
+
+
+class TestNhlEngineV13:
+    def test_regulation_and_2way_probabilities_sum_to_one(self):
+        a = analyze_nhl(HOME_STRONG, AWAY_WEAK, home_abbr="BOS", away_abbr="FLA")
+        p = a["probabilities"]
+        assert p["p_home_reg"] + p["p_draw_reg"] + p["p_away_reg"] == pytest.approx(1.0, abs=1e-6)
+        assert p["p_home_2way"] + p["p_away_2way"] == pytest.approx(1.0, abs=1e-6)
+        assert p["over_60"] + p["under_60"] + p["push_60"] == pytest.approx(1.0, abs=1e-6)
+        assert p["over_full"] + p["under_full"] + p["push_full"] == pytest.approx(1.0, abs=1e-6)
+        assert p["total_60"] <= p["total_full"]  # full suma gol OT, nunca SO
+        assert a["settlement"]["total_full_includes_ot_goal_not_so"] is True
+        assert a["settlement"]["ml_3way_regulation_only"] is True
+
+    def test_shrinkage_toward_league_on_extreme_stats(self):
+        extreme = {"gp": 6, "goals_for_pg": 6.0, "goals_against_pg": 1.0, "save_pct": 0.93}
+        neutral = {"gp": 30, "goals_for_pg": 3.0, "goals_against_pg": 3.0, "save_pct": 0.905}
+        a = analyze_nhl(extreme, neutral, home_abbr="BOS", away_abbr="FLA")
+        lam = a["projection"]["exp_home_goals"]
+        assert 3.0 < lam < 6.0  # encogido desde el crudo (GF 6.0) hacia la liga
+
+    def test_no_vig_balanced_market(self):
+        a = analyze_nhl(
+            {"gp": 30, "goals_for_pg": 3.0, "goals_against_pg": 3.0, "save_pct": 0.905},
+            {"gp": 30, "goals_for_pg": 3.0, "goals_against_pg": 3.0, "save_pct": 0.905},
+            odds={"ml:home": 1.91, "ml:away": 1.91},
+            home_abbr="BOS", away_abbr="FLA")
+        ml_home = next(m for m in a["markets"] if m["key"] == "ml:home")
+        assert ml_home["no_vig_prob"] == pytest.approx(0.5, abs=1e-6)
+        assert ml_home["ev_basis"] == "offered"
+        assert ml_home["implied_prob"] == pytest.approx(1 / 1.91)
+
+    def test_stale_odds_flag(self):
+        fresh = analyze_nhl(HOME_STRONG, AWAY_WEAK, odds={"ml:home": 2.0}, odds_age_min=10)
+        stale = analyze_nhl(HOME_STRONG, AWAY_WEAK, odds={"ml:home": 2.0}, odds_age_min=200)
+        assert fresh["markets"][0]["odds_stale"] is False
+        assert stale["markets"][0]["odds_stale"] is True
+        assert stale["odds_stale"] is True
+
+    def test_goalie_delta_applied_to_lambda(self):
+        e = expected_goals(HOME_STRONG, AWAY_WEAK,
+                           away_goalie={"name": "Elite", "save_pct": 0.925, "confirmed": True})
+        assert e["exp_home_goals"] == pytest.approx(
+            e["lambda_before_goalie_home"] + e["goalie_delta_away"], abs=1e-9)
+
+    def test_pdo_extreme_shrinks_attack(self):
+        from nhl_engine import team_metrics_profile
+
+        hot = team_metrics_profile({"gp": 30, "goals_for_pg": 3.6, "goals_against_pg": 2.8,
+                                    "save_pct": 0.90, "sog_pg": 24.0, "shooting_pct": 0.18})
+        assert hot["pdo"] > 105
+
+
+class TestNhlSnapshotsBacktest:
+    def test_settle_and_metrics_synthetic(self, tmp_path):
+        import nhl_db
+
+        conn = nhl_db.connect(path=tmp_path / "nhl_bt.db", readonly=False)
+        try:
+            assert nhl_db.backtest_metrics(conn)["message"] == "Sin snapshots liquidados para NHL"
+            nhl_db.upsert_games(conn, [{
+                "game_id": "g-bt", "game_date": "2026-12-15", "game_date_local": "2026-12-15",
+                "start_time": "2026-12-15T20:00:00", "start_time_utc": "2026-12-16T00:00:00Z",
+                "home_abbr": "BOS", "away_abbr": "FLA", "status": "Final",
+                "home_score": 3, "away_score": 2,
+            }])
+            analysis = analyze_nhl(HOME_STRONG, AWAY_WEAK, lines={"total": 6.5},
+                                   odds={"ml:home": 2.0, "total:over": 1.91})
+            game = nhl_db.get_games(conn, "2026-12-15")[0]
+            assert nhl_db.save_snapshots(conn, game, analysis, frozen=True) == len(analysis["markets"])
+            assert nhl_db.settle_finished(conn) >= 1
+            m = nhl_db.backtest_metrics(conn)
+            assert m["n_settled"] >= 1
+            assert m["brier"] is not None and 0.0 <= m["brier"] <= 1.0
+            assert m["log_loss"] is not None and m["log_loss"] > 0
+            assert m["roi_per_unit"] is not None
+            assert m["calibration"]
+            slim_path = tmp_path / "nhl_slim_test.db"
+            nhl_db.export_slim(conn, slim_path)
+            assert slim_path.exists()
+            ro = nhl_db.connect(path=slim_path, readonly=True)
+            try:
+                assert nhl_db.get_games(ro, "2026-12-15")
+            finally:
+                ro.close()
+        finally:
+            conn.close()
 
 
 class TestNhlSidebar:

@@ -66,8 +66,14 @@ API: `GET /api/state?sport=NHL&date=YYYY-MM-DD`.
 
 Variables de entorno:
 
+- `MAVERICKS_TZ` — zona horaria de la app (default `America/Caracas`;
+  si zoneinfo falla, fallback seguro UTC-4). Las horas NHL se muestran
+  en esta zona (`8:00 p.m. (UTC-4)`) y los partidos se agrupan por
+  fecha local en ella.
 - `MAVERICKS_NHL_DB` — ruta de la BD NHL (default `nhl_analytics.db`;
   en `MAVERICKS_READ_ONLY=1` se usa `nhl_slim.db` si existe).
+- `MAVERICKS_NHL_CACHE_TTL` — TTL en segundos de la caché en memoria
+  de `/api/state?sport=NHL` (default 180; `?fresh=1` la salta).
 - `MAVERICKS_READ_ONLY=1` — la web nunca escribe: si la slim no trae
   juegos del día, `/api/state?sport=NHL` sintetiza en memoria desde
   ESPN (portero probable/confirmado cuando ESPN lo publica; fallback
@@ -76,5 +82,28 @@ Variables de entorno:
 - `MAVERICKS_SYNC_TOKEN` — token exigido por `GET /api/nhl/sync`
   (header `X-Sync-Token` o `?token=`). Sin configurar, el sync queda
   deshabilitado; en producción se usa el runner offline.
+
+Motor v1.3 (Poisson + Dixon-Coles): proxies avanzados desde ESPN
+(Corsi/Fenwick, PDO, PP/PK estimados, xG proxy; `metrics_source="proxy"`
+— o `"external"` si una fila trae fuente externa), shrinkage a la liga,
+GSAx proxy + `goalie_delta` por portero, no-vig/EV con control de
+antigüedad de cuota (`odds_stale` >120 min), OT/SO explícito
+(`OT_DECISION_SHARE=0.62`: 62% de los empates se deciden en OT con gol
+y el resto en shootout, que decide ML/Puck Line pero no suma al Total)
+y contexto de
+calendario (descanso, back-to-back, 3-en-4) y lesiones por posición.
+
+Snapshots/backtest: el runner guarda un snapshot por mercado
+(`nhl_snapshots`), liquida los juegos Finales y calcula Brier,
+log-loss, ROI y CLV; ver `GET /api/nhl/performance` (franja en la
+vista NHL, vacío controlado si aún no hay liquidados). Horneado de
+slim para Render (READ_ONLY la lee si existe; si no, la web sintetiza):
+
+```powershell
+python run_engine.py nhl 2026-12-15 --slim   # genera nhl_slim.db (45 días, VACUUM)
+```
+
+En Render conviene hornear a diario en local y commitear el slim
+(nunca bloquea: sin slim, la síntesis en vivo sigue funcionando).
 
 Tests: `python -m pytest tests/test_nhl.py -v`

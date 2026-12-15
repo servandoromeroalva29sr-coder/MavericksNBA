@@ -1548,6 +1548,8 @@ def _nhl_goalie_card(row: Optional[Dict[str, Any]], fallback_save_pct: Optional[
     return {"name": name, "confirmed": confirmed, "confidence": confidence,
             "status": confidence,
             "save_pct": save_pct,
+            "gsax_proxy": row.get("gsax_proxy"),
+            "goalie_delta": row.get("goalie_delta"),
             "updated_at": row.get("updated_at")
             or datetime.now().astimezone().isoformat(timespec="minutes")}
 
@@ -1573,18 +1575,10 @@ def _local_tz_label() -> str:
 
 
 def _nhl_start_label(start_time: Any) -> str:
-    """'8:00 p.m. ET' desde el ISO local naive del partido ('' si falta)."""
-    if not isinstance(start_time, str) or len(start_time) < 16:
-        return ""
-    try:
-        hh = int(start_time[11:13])
-        mm = start_time[14:16]
-    except (TypeError, ValueError):
-        return ""
-    suffix = "p.m." if hh >= 12 else "a.m."
-    h12 = hh % 12 or 12
-    tz = _local_tz_label()
-    return f"{h12}:{mm} {suffix} {tz}".strip()
+    """'8:00 p.m. (UTC-4)' convirtiendo el instante a MAVERICKS_TZ."""
+    from tzutil import format_start_label
+
+    return format_start_label(start_time)
 
 
 def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str) -> Dict[str, Any]:
@@ -1595,7 +1589,28 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
     connector = connector if connector is not None else _nhl_connector()
     conn = nhl_db.connect(readonly=READ_ONLY)
     try:
-        games_rows = nhl_db.get_games(conn, date_str)
+        # Agrupación por fecha LOCAL (MAVERICKS_TZ): ventana ±1 día sobre
+        # game_date almacenada y filtrado por fecha local del instante.
+        from tzutil import local_date_of as _local_date_of
+
+        games_rows = []
+        try:
+            _d0 = date.fromisoformat(date_str)
+            _range_rows = nhl_db.get_games_range(
+                conn,
+                (_d0 - timedelta(days=1)).isoformat(),
+                (_d0 + timedelta(days=1)).isoformat(),
+            )
+        except Exception:
+            _range_rows = nhl_db.get_games(conn, date_str)
+        for _g in _range_rows:
+            _ld = _local_date_of(_g.get("start_time_utc") or _g.get("start_time"))
+            if _ld is not None:
+                if _ld.isoformat() == date_str:
+                    games_rows.append(_g)
+            elif str(_g.get("game_date") or "") == date_str:
+                games_rows.append(_g)
+        games_rows.sort(key=lambda g: str(g.get("start_time_utc") or g.get("start_time") or ""))
         synthesized = not games_rows
         lines_by_game: Dict[str, Dict[str, Dict[str, Any]]] = {}
         goalies_live: Dict[str, Dict[str, Any]] = {}
@@ -1692,12 +1707,38 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
 
             home_goalie_card = _goalie("home", home_abbr, home_stats)
             away_goalie_card = _goalie("away", away_abbr, away_stats)
+            from datetime import timezone as _tz_utc
+
+            from tzutil import get_tz as _get_tz, parse_instant_utc as _parse_instant
+
+            _home_inj = [r for r in (injuries_all or []) if str(r.get("team_abbr") or "").upper() == home_abbr.upper()]
+            _away_inj = [r for r in (injuries_all or []) if str(r.get("team_abbr") or "").upper() == away_abbr.upper()]
+            if synthesized:
+                _odds_ts = datetime.now(_get_tz()).isoformat(timespec="minutes")
+                _odds_age = 0.0
+            else:
+                _stamps = [v.get("captured_at") for v in raw_lines.values() if isinstance(v, dict) and v.get("captured_at")]
+                _odds_ts = max(_stamps) if _stamps else None
+                _inst = _parse_instant(_odds_ts) if _odds_ts else None
+                _odds_age = max((datetime.now(_tz_utc.utc) - _inst).total_seconds() / 60.0, 0.0) if _inst else None
             analysis = analyze_nhl(
                 home_stats, away_stats, lines=lines, odds=odds,
                 home_abbr=home_abbr, away_abbr=away_abbr,
                 home_goalie=home_goalie_card, away_goalie=away_goalie_card,
                 home_rest_days=_rest_days(home_abbr), away_rest_days=_rest_days(away_abbr),
+                home_injuries=_home_inj, away_injuries=_away_inj,
+                home_games_last4=(None if synthesized else nhl_db.count_games_last4(conn, home_abbr, date_str)),
+                away_games_last4=(None if synthesized else nhl_db.count_games_last4(conn, away_abbr, date_str)),
+                odds_timestamp=_odds_ts, odds_age_min=_odds_age,
             )
+            home_goalie_card.update({
+                "gsax_proxy": analysis.get("gsax_home"),
+                "goalie_delta": analysis.get("goalie_delta_home"),
+            })
+            away_goalie_card.update({
+                "gsax_proxy": analysis.get("gsax_away"),
+                "goalie_delta": analysis.get("goalie_delta_away"),
+            })
             probs = analysis.get("probabilities") or {}
             _stored_pred = None
             if not synthesized:
@@ -1723,6 +1764,10 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     "frozen": _frozen,
                     "status": "Congelado" if _frozen else "En análisis",
                 })
+            if analysis.get("odds_stale"):
+                for _p in _picks_enriched:
+                    _p["frozen"] = False
+                    _p["status"] = "Cuota vieja"
             status_raw = str(game.get("status") or "")
             status_low = status_raw.lower()
             game_injuries = [
@@ -1744,10 +1789,26 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 "start_time": game.get("start_time"),
                 "start_time_label": _nhl_start_label(game.get("start_time")),
                 "settlement": {
+                    **(analysis.get("settlement") or {}),
                     "total_includes_ot": True,
                     "ml_2way_includes_ot_so": True,
                     "ml_3way_regulation_only": True,
                 },
+                "game_date_local": (
+                    _local_date_of(game.get("start_time_utc") or game.get("start_time")).isoformat()
+                    if _local_date_of(game.get("start_time_utc") or game.get("start_time")) else str(game.get("game_date") or date_str)
+                ),
+                "metrics": analysis.get("metrics_home") or {},
+                "metrics_home": analysis.get("metrics_home") or {},
+                "metrics_away": analysis.get("metrics_away") or {},
+                "metrics_source": analysis.get("metrics_source"),
+                "lambda_before_goalie_home": analysis.get("lambda_before_goalie_home"),
+                "lambda_before_goalie_away": analysis.get("lambda_before_goalie_away"),
+                "goalie_delta_home": analysis.get("goalie_delta_home"),
+                "goalie_delta_away": analysis.get("goalie_delta_away"),
+                "odds_timestamp": _odds_ts,
+                "odds_age_min": _odds_age,
+                "odds_stale": bool(analysis.get("odds_stale")),
                 "status": status_raw,
                 "status_detail": str(game.get("status_detail") or ""),
                 "is_live": ("progress" in status_low or "live" in status_low),
@@ -1760,7 +1821,10 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 "probabilities": {
                     k: probs.get(k) for k in (
                         "ml_home", "ml_away", "reg_home_win", "reg_draw", "reg_away_win",
+                        "p_home_reg", "p_draw_reg", "p_away_reg", "p_home_2way", "p_away_2way",
                         "puck_home", "puck_away", "over", "under",
+                        "over_60", "under_60", "over_full", "under_full",
+                        "total_60", "total_full",
                         "home_tt_over", "home_tt_under", "away_tt_over", "away_tt_under",
                     )
                 },
@@ -1796,14 +1860,17 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
 
         legs = []
         for card in cards:
-            for pick in (card.get("two_picks") or []):
+            for pick in (card.get("picks") or card.get("two_picks") or []):
                 if pick.get("ev_pct") is not None and float(pick.get("ev_pct") or 0) > 0 and pick.get("odds"):
                     legs.append({
                         "game_id": card["game_id"],
                         "matchup": f"{card['away_abbr']} @ {card['home_abbr']}",
                         "market": pick.get("market"), "selection": pick.get("selection"),
-                        "label": pick.get("label"), "prob": pick.get("prob"),
+                        "market_label": pick.get("market_label"),
+                        "label": pick.get("selection_label") or pick.get("label"),
+                        "prob": pick.get("prob"),
                         "odds": pick.get("odds"), "ev_pct": pick.get("ev_pct"),
+                        "start_time_label": card.get("start_time_label"),
                         "sport": "NHL",
                     })
         legs.sort(key=lambda leg: float(leg.get("ev_pct") or 0), reverse=True)
@@ -1827,10 +1894,35 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
             audit["n_settled"] = int(_row["c"]) if _row else 0
         except Exception:
             pass
+        _top_candidates = []
+        for _card in cards:
+            for _pick in (_card.get("picks") or []):
+                _top_candidates.append({
+                    "game_id": _card["game_id"],
+                    "matchup": f"{_card['away_abbr']} @ {_card['home_abbr']}",
+                    "market": _pick.get("market"), "selection": _pick.get("selection"),
+                    "market_label": _pick.get("market_label"),
+                    "label": _pick.get("selection_label") or _pick.get("label"),
+                    "prob": _pick.get("prob"), "prob_pct": _pick.get("prob_pct"),
+                    "odds": _pick.get("odds"), "ev_pct": _pick.get("ev_pct"),
+                    "odds_stale": bool(_pick.get("odds_stale") or _card.get("odds_stale")),
+                    "start_time_label": _card.get("start_time_label"),
+                    "sport": "NHL",
+                })
+        _with_ev = sorted(
+            [c for c in _top_candidates if c.get("ev_pct") is not None and float(c["ev_pct"]) > 0],
+            key=lambda c: float(c["ev_pct"]), reverse=True,
+        )
+        top_picks = (_with_ev or sorted(
+            _top_candidates, key=lambda c: float(c.get("prob") or 0), reverse=True))[:3]
+        from tzutil import local_today as _tz_today
+
         return {
             "sport": "NHL",
             "date": date_str,
+            "today_local": _tz_today().isoformat(),
             "games": cards,
+            "top_picks": top_picks,
             "audit": audit,
             "parley_3": {
                 "legs": parley3, "combined_odds": combined_odds,
@@ -1847,7 +1939,13 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
 
 
 _NHL_STATE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_NHL_STATE_CACHE_TTL_SEC = 180
+
+
+def _nhl_cache_ttl() -> int:
+    try:
+        return max(int(os.environ.get("MAVERICKS_NHL_CACHE_TTL") or 180), 0)
+    except (TypeError, ValueError):
+        return 180
 
 
 def get_nhl_state(query: Dict[str, Any], connector: Any = None) -> Dict[str, Any]:
@@ -1860,8 +1958,10 @@ def get_nhl_state(query: Dict[str, Any], connector: Any = None) -> Dict[str, Any
     ~35 peticiones secuenciales en cada visita. Un GET nunca escribe."""
     import copy as _copy
 
+    from tzutil import local_today as _tz_local_today
+
     raw_date = (query.get("date") or [None])[0]
-    date_str = _valid_date(raw_date, local_today()).isoformat()
+    date_str = _valid_date(raw_date, _tz_local_today()).isoformat()
     use_cache = connector is None
     cache_key = ""
     if use_cache:
@@ -1883,7 +1983,7 @@ def get_nhl_state(query: Dict[str, Any], connector: Any = None) -> Dict[str, Any
         if len(_NHL_STATE_CACHE) > 32:
             _NHL_STATE_CACHE.clear()
         _NHL_STATE_CACHE[cache_key] = (
-            time.monotonic() + _NHL_STATE_CACHE_TTL_SEC,
+            time.monotonic() + _nhl_cache_ttl(),
             _copy.deepcopy(payload),
         )
     return payload
@@ -3831,6 +3931,20 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     finally:
                         _conn.close()
                     self._json(200, _summary)
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path == "/api/nhl/performance":
+                try:
+                    import nhl_db
+
+                    _conn = nhl_db.connect(readonly=True)
+                    try:
+                        _metrics = nhl_db.backtest_metrics(_conn)
+                    finally:
+                        _conn.close()
+                    _metrics["sport"] = "NHL"
+                    self._json(200, _metrics)
                 except Exception as exc:
                     self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return

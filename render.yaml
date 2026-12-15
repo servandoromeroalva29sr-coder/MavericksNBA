@@ -17,3 +17,9 @@ services:
         value: 0.0.0.0
       - key: MAVERICKS_NO_BROWSER
         value: "1"
+      - key: MAVERICKS_TZ
+        value: America/Caracas
+      - key: MAVERICKS_NHL_CACHE_TTL
+        value: "180"
+      - key: MAVERICKS_SYNC_TOKEN
+        sync: false

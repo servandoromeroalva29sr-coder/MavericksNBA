@@ -2683,6 +2683,8 @@
   let nhlFilter = "all";
   let nhlQuery = "";
   let nhlAudit = { n_predictions: 0, n_settled: 0, synthesized: false };
+  let nhlTodayLocal = null;
+  let nhlDateTouched = false;
   const nhlOpenIds = new Set();
 
   function nhlShiftedDate(days) {
@@ -2712,6 +2714,22 @@
     return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(p.selection_label || p.label || "")}</div><div class="football-pick-meta">Prob. ${probPct}% · Cuota ${oddsTxt} · ${evTxt}</div></div>`;
   }
 
+  function nhlGoalieAdjHtml(abbr, goalie) {
+    if (!goalie || !goalie.name || goalie.goalie_delta == null) return "";
+    const sv = goalie.save_pct != null ? `SV% ${String(Number(goalie.save_pct).toFixed(3)).replace(/^0/, "")}` : "SV% —";
+    const gsax = goalie.gsax_proxy != null ? Number(goalie.gsax_proxy) : null;
+    const gsaxTxt = gsax != null ? `, GSAx proxy ${gsax >= 0 ? "+" : ""}${gsax.toFixed(1)}` : "";
+    return `<div class="nhl-goalie-adj">${esc(abbr)} Ajuste portero: ${Number(goalie.goalie_delta) >= 0 ? "+" : ""}${Number(goalie.goalie_delta).toFixed(2)} goles (${sv}${gsaxTxt})</div>`;
+  }
+
+  function nhlMetricsHtml(g) {
+    const m = g.metrics || {};
+    if (!m || m.corsi_pct == null) return "";
+    const pct = (v) => (v != null ? `${(Number(v) * 100).toFixed(1)}%` : "—");
+    const num = (v) => (v != null ? Number(v).toFixed(1) : "—");
+    return `<div class="nhl-metric-chips"><span class="nhl-metric-chip">Corsi ${pct(m.corsi_pct)}</span><span class="nhl-metric-chip">PDO ${num(m.pdo)}</span><span class="nhl-metric-chip">PP ${pct(m.pp_pct)}</span><span class="nhl-metric-chip">PK ${pct(m.pk_pct)}</span><span class="nhl-metric-chip">source: ${esc(g.metrics_source || m.source || "proxy")}</span></div>`;
+  }
+
   function nhlDetailHtml(g) {
     const probs = g.probabilities || {};
     const proj = g.projection || {};
@@ -2728,9 +2746,16 @@
       const pos = inj.is_goalie ? " (POR)" : (inj.position ? ` (${esc(inj.position)})` : "");
       return `<span class="nhl-injury-chip">OUT ${esc(inj.name || inj.player_name || "")}${pos}${inj.status ? " · " + esc(inj.status) : ""}</span>`;
     }).join("");
+    const goalieAdjHtml = [nhlGoalieAdjHtml(g.home_abbr, (g.goalies || {}).home), nhlGoalieAdjHtml(g.away_abbr, (g.goalies || {}).away)].filter(Boolean).join("");
+    const metricsHtml = nhlMetricsHtml(g);
+    const totalLineVal = (g.lines || {}).total;
+    const fmtP = (v) => (v != null ? `${(Number(v) * 100).toFixed(1)}%` : "—");
+    const total60Html = totalLineVal != null
+      ? `<div class="nhl-total-lines">Total 60: Over ${esc(totalLineVal)} ${fmtP(probs.over_60)} · Total completo: Over ${esc(totalLineVal)} ${fmtP(probs.over_full)}</div>` : "";
+    const staleHtml = g.odds_stale ? `<span class="nhl-stale-badge">Cuota vieja</span>` : "";
     const audit = nhlAudit || {};
     const auditLine = `<div class="football-audit-note">Auditoría NHL: n=${audit.n_settled != null ? audit.n_settled : 0}${audit.synthesized ? " · sintetizado" : ""}</div>`;
-    return `<div class="football-detail-head"><div class="football-detail-comp">NHL · ${esc(footballDateTimeLabel(g.start_time).toUpperCase())} · ${esc(stTxt.toUpperCase())}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.home_name || g.home_abbr)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${esc(g.away_name || g.away_abbr)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${lamH != null ? Number(lamH).toFixed(3) : "—"} - ${lamA != null ? Number(lamA).toFixed(3) : "—"}</div></div>${bar}<div class="football-picks">${picksHtml}</div><div class="nhl-context"><div class="nhl-goalies">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}</div>${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}<div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div></div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">NHL · ${esc(footballDateTimeLabel(g.start_time).toUpperCase())} · ${esc(stTxt.toUpperCase())}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.home_name || g.home_abbr)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${esc(g.away_name || g.away_abbr)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${lamH != null ? Number(lamH).toFixed(3) : "—"} - ${lamA != null ? Number(lamA).toFixed(3) : "—"}</div></div>${bar}<div class="football-picks">${picksHtml}</div><div class="nhl-context"><div class="nhl-goalies">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}</div>${goalieAdjHtml ? `<div class="nhl-goalie-adjs">${goalieAdjHtml}</div>` : ""}${metricsHtml}${total60Html}${staleHtml}${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}<div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div></div>${auditLine}`;
   }
 
   function nhlRowHtml(g) {
@@ -2773,13 +2798,32 @@
       if (!resp.ok) throw new Error(data.error || "NHL no disponible");
       nhlGames = data.games || [];
       nhlAudit = data.audit || { n_predictions: 0, n_settled: 0, synthesized: !!data.synthesized };
+      nhlTodayLocal = data.today_local || nhlTodayLocal;
+      if (!nhlDateTouched && nhlTodayLocal && nhlTodayLocal !== nhlDate) {
+        nhlDate = nhlTodayLocal;
+        if (dateInput) dateInput.value = nhlDate;
+        return loadNhl();
+      }
+      // Auto-expandir el primer partido con pick si ninguno está abierto.
+      if (![...nhlOpenIds].some((id) => nhlGames.some((g) => g.game_id === id))) {
+        const firstPick = nhlGames.find((g) => (g.picks && g.picks.length) || (g.two_picks || []).length);
+        if (firstPick) nhlOpenIds.add(firstPick.game_id);
+      }
+      renderNhlTopPicks(data.top_picks || []);
       const parleyBox = document.getElementById("nhl-parley");
       if (parleyBox) {
         const legs = ((data.parley_3 || {}).legs || []);
-        parleyBox.innerHTML = legs.length
-          ? `<div class="nhl-parley-title">🏒 Parley NHL de 3</div><div class="nhl-parley-legs">${legs.map((leg) => `<span class="nhl-pick"><b>${esc(leg.label || "")}</b> · ${leg.prob != null ? `${(Number(leg.prob) * 100).toFixed(1)}%` : "—"}</span>`).join("")}</div>`
-          : "";
+        if (legs.length) {
+          const byGame = {};
+          legs.forEach((leg) => { byGame[leg.game_id] = (byGame[leg.game_id] || 0) + 1; });
+          const correlated = Object.values(byGame).some((n) => n > 1);
+          const combined = legs.reduce((acc, leg) => acc * (Number(leg.prob) || 0), 1);
+          parleyBox.innerHTML = `<div class="nhl-parley-title">🏒 Parley NHL de 3</div><div class="nhl-parley-legs">${legs.map((leg) => `<span class="nhl-pick"><b>${esc(leg.matchup || "")}</b> · ${esc(leg.market_label || leg.market || "")} ${esc(leg.label || "")} · ${leg.prob != null ? `${(Number(leg.prob) * 100).toFixed(1)}%` : "—"} · Cuota ${leg.odds != null ? Number(leg.odds).toFixed(2) : "—"} · ${leg.ev_pct != null ? `EV ${Number(leg.ev_pct) > 0 ? "+" : ""}${Number(leg.ev_pct).toFixed(1)}%` : "EV —"}${leg.start_time_label ? ` · ${esc(leg.start_time_label)}` : ""}</span>`).join("")}</div>${correlated ? `<div class="nhl-parley-warn">⚠ Correlación: hay selecciones del mismo partido; la prob. combinada puede sobreestimar.</div>` : (legs.length > 1 ? `<div class="nhl-parley-note">Prob. combinada (independiente): ${(combined * 100).toFixed(1)}%</div>` : "")}`;
+        } else {
+          parleyBox.innerHTML = "";
+        }
       }
+      renderNhlPerformance();
       renderNhl();
     } catch (e) {
       nhlGames = [];
@@ -2787,6 +2831,37 @@
     }
   }
 
+  function renderNhlTopPicks(topPicks) {
+    const box = document.getElementById("nhl-top-picks");
+    if (!box) return;
+    if (!topPicks || !topPicks.length) { box.innerHTML = ""; return; }
+    box.innerHTML = `<div class="nhl-parley-title">🏒 Top picks NHL</div><div class="nhl-parley-legs">${topPicks.map((p) => `<button type="button" class="nhl-top-chip" data-nhl-open="${esc(p.game_id)}"><b>${esc(p.matchup || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.label || "")} · ${p.prob_pct != null ? `${Number(p.prob_pct).toFixed(1)}%` : (p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—")} · Cuota ${p.odds != null ? Number(p.odds).toFixed(2) : "—"} · ${p.ev_pct != null ? `EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : "EV —"}${p.start_time_label ? ` · ${esc(p.start_time_label)}` : ""}${p.odds_stale ? " · Cuota vieja" : ""}</button>`).join("")}</div>`;
+  }
+
+  async function renderNhlPerformance() {
+    const box = document.getElementById("nhl-performance");
+    if (!box) return;
+    try {
+      const resp = await fetch("/api/nhl/performance");
+      const m = await resp.json();
+      if (!resp.ok || !m.n_settled) {
+        box.innerHTML = `<span class="nhl-performance-empty">Sin snapshots liquidados para NHL</span>`;
+        return;
+      }
+      const fmt = (v, suf) => (v != null ? `${Number(v).toFixed(3)}${suf || ""}` : "—");
+      box.innerHTML = `<span class="nhl-performance-line">Rendimiento NHL: n=${m.n_settled} · Brier ${fmt(m.brier)} · Log-loss ${fmt(m.log_loss)} · ROI ${m.roi_per_unit != null ? `${Number(m.roi_per_unit) >= 0 ? "+" : ""}${Number(m.roi_per_unit).toFixed(2)}u` : "—"} · CLV ${m.avg_clv_pct != null ? `${Number(m.avg_clv_pct) >= 0 ? "+" : ""}${Number(m.avg_clv_pct).toFixed(1)}%` : "—"}</span>`;
+    } catch (e) {
+      box.innerHTML = `<span class="nhl-performance-empty">Sin snapshots liquidados para NHL</span>`;
+    }
+  }
+
+  document.getElementById("nhl-top-picks")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-nhl-open]");
+    if (!chip) return;
+    nhlOpenIds.add(chip.dataset.nhlOpen);
+    renderNhl();
+    document.querySelector(`.nhl-matchwrap[data-nhl-game="${chip.dataset.nhlOpen}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
   document.getElementById("nhl-matches")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-nhl-toggle]");
     if (!btn) return;
@@ -2799,10 +2874,10 @@
     if (opening) nhlOpenIds.add(btn.dataset.nhlToggle);
     else nhlOpenIds.delete(btn.dataset.nhlToggle);
   });
-  document.getElementById("nhl-prev")?.addEventListener("click", () => { nhlDate = nhlShiftedDate(-1); loadNhl(); });
-  document.getElementById("nhl-next")?.addEventListener("click", () => { nhlDate = nhlShiftedDate(1); loadNhl(); });
-  document.getElementById("nhl-today")?.addEventListener("click", () => { nhlDate = dateKey(); loadNhl(); });
-  document.getElementById("nhl-date")?.addEventListener("change", (e) => { if (e.target.value) { nhlDate = e.target.value; loadNhl(); } });
+  document.getElementById("nhl-prev")?.addEventListener("click", () => { nhlDateTouched = true; nhlDate = nhlShiftedDate(-1); loadNhl(); });
+  document.getElementById("nhl-next")?.addEventListener("click", () => { nhlDateTouched = true; nhlDate = nhlShiftedDate(1); loadNhl(); });
+  document.getElementById("nhl-today")?.addEventListener("click", () => { nhlDateTouched = true; nhlDate = nhlTodayLocal || dateKey(); loadNhl(); });
+  document.getElementById("nhl-date")?.addEventListener("change", (e) => { if (e.target.value) { nhlDateTouched = true; nhlDate = e.target.value; loadNhl(); } });
   document.getElementById("nhl-search")?.addEventListener("input", (e) => { nhlQuery = e.target.value || ""; renderNhl(); });
   document.querySelectorAll(".nhl-filter-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
