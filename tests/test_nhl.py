@@ -495,6 +495,15 @@ class TestNhlSnapshotsBacktest:
             conn.close()
 
 
+class TestNhlSlimDeployment:
+    def test_dockerignore_allows_baked_nhl_slim(self):
+        # Sin esta excepción, *.db excluye la slim del contexto de build
+        # y Render queda siempre en síntesis en vivo (audit.synthesized).
+        text = (BASE_DIR / ".dockerignore").read_text(encoding="utf-8")
+        assert "!nhl_slim.db" in text
+        assert (BASE_DIR / "nhl_slim.db").exists()
+
+
 class TestNhlSidebar:
     def test_nhl_item_after_football(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")

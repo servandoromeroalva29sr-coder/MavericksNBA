@@ -1,6 +1,7 @@
 # Exclude large files from Docker build context
 *.db
 !football_analytics.db
+!nhl_slim.db
 *.db-shm
 *.db-wal
 *.db.bak*
