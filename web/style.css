@@ -2904,6 +2904,10 @@ body { background: #080617; }
 ::-webkit-scrollbar-track { background: #0b0820; }
 ::-webkit-scrollbar-thumb { background: #3a2a78; border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: #ff2a85; }
+/* ===== Pulido NHL v1.3.1: header logo + barra global única + badge auditoría ===== */
+.logo-img-sm { width: 38px; height: 38px; }
+body.view-nhl .date-filter-bar { display: none; }
+.nhl-performance-badge { display: inline-block; background: #150f33; border: 1px solid #2c1f5e; color: #b8aee0; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 700; }
 .nhl-goalies { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .nhl-goalie { color: #c9c2ec; font-size: 12px; }
 .nhl-goalie-confirmed { color: #8be86b; font-weight: 700; }

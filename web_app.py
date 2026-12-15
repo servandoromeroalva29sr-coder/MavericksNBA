@@ -1874,15 +1874,42 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                         "sport": "NHL",
                     })
         legs.sort(key=lambda leg: float(leg.get("ev_pct") or 0), reverse=True)
-        parley3 = legs[:3]
+        # Juegos distintos primero (sin correlación intra-partido); si no
+        # alcanza para 3, se rellena con las siguientes y se avisa.
+        parley3 = []
+        _chosen_idx = set()
+        _seen_games = set()
+        for _idx, _leg in enumerate(legs):
+            if _leg["game_id"] in _seen_games:
+                continue
+            _seen_games.add(_leg["game_id"])
+            _chosen_idx.add(_idx)
+            parley3.append(_leg)
+            if len(parley3) == 3:
+                break
+        _correlated = False
+        _parley_note = None
+        if len(parley3) < 3:
+            for _idx, _leg in enumerate(legs):
+                if len(parley3) >= 3:
+                    break
+                if _idx in _chosen_idx:
+                    continue
+                _chosen_idx.add(_idx)
+                parley3.append(_leg)
+            if len({leg["game_id"] for leg in parley3}) < len(parley3):
+                _correlated = True
+                _parley_note = "Usa los 3 picks disponibles de la jornada"
         combined_odds = None
         combined_prob = None
+        combined_ev_pct = None
         if len(parley3) == 3 and all(leg.get("odds") for leg in parley3):
             combined_odds = 1.0
             combined_prob = 1.0
             for leg in parley3:
                 combined_odds *= float(leg["odds"])
                 combined_prob *= float(leg.get("prob") or 0)
+            combined_ev_pct = round((combined_prob * combined_odds - 1.0) * 100.0, 1)
         audit = {"n_predictions": 0, "n_settled": 0, "synthesized": synthesized}
         try:
             _row = conn.execute("SELECT COUNT(*) AS c FROM nhl_predictions").fetchone()
@@ -1926,7 +1953,9 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
             "audit": audit,
             "parley_3": {
                 "legs": parley3, "combined_odds": combined_odds,
-                "combined_prob": combined_prob, "count": len(parley3),
+                "combined_prob": combined_prob, "combined_ev_pct": combined_ev_pct,
+                "correlated": _correlated, "note": _parley_note,
+                "count": len(parley3),
             },
             "synthesized": synthesized,
             "read_only": READ_ONLY,

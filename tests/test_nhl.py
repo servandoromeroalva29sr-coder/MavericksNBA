@@ -287,6 +287,11 @@ class TestNhlStateReadOnlyFallback:
         assert state["top_picks"] and state["top_picks"][0]["matchup"] == "FLA @ BOS"
         assert game["injuries"][0]["name"] == game["injuries"][0]["player_name"]
         assert state["audit"]["synthesized"] is True
+        # Parley NHL v1.3.1: juegos distintos o aviso de correlación + combinadas
+        parley = state["parley_3"]
+        assert {"combined_odds", "combined_prob", "combined_ev_pct", "correlated", "note"} <= set(parley)
+        leg_games = [leg["game_id"] for leg in parley["legs"]]
+        assert len(set(leg_games)) == len(leg_games) or parley["correlated"] is True
         assert not db_path.exists()  # un GET READ_ONLY no crea ni escribe la BD
 
 
@@ -502,6 +507,34 @@ class TestNhlSlimDeployment:
         text = (BASE_DIR / ".dockerignore").read_text(encoding="utf-8")
         assert "!nhl_slim.db" in text
         assert (BASE_DIR / "nhl_slim.db").exists()
+
+
+class TestNhlPolish131:
+    def test_top_header_uses_new_logo_not_monogram(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert html.count("mavericks-logo.png") >= 2  # sidebar + header superior
+        assert 'class="brand-mark"' not in html
+
+    def test_global_bar_hidden_only_in_nhl_view(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert 'classList.toggle("view-nhl"' in js
+        assert "body.view-nhl .date-filter-bar" in css
+        assert "display: none" in css
+
+    def test_expanded_header_uses_same_start_label(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        detail = js[js.index("function nhlDetailHtml"):js.index("function nhlRowHtml")]
+        assert "g.start_time_label" in detail
+        assert "game_date_local" in detail
+        assert "footballDateTimeLabel(g.start_time)" not in js
+
+    def test_parley_and_audit_ui_strings(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "Cuota combinada:" in js
+        assert "EV combinado aprox.:" in js
+        assert "En recopilación (n=0" in js
+        assert "nhl-performance-badge" in js
 
 
 class TestNhlSidebar:
