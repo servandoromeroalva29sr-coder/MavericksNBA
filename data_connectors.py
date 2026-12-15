@@ -13,7 +13,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from config import TEAMS, normalize_abbr, now_iso, SETTINGS, nba_season_str, local_today
 
@@ -24,6 +23,19 @@ ESPN_CORE_ALT = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/n
 STATS_NBA = "https://stats.nba.com/stats"
 NBA_SCOREBOARD = "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json"
 ODDS_API = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+DEFAULT_HTTP_HEADERS = {
+    "User-Agent": BROWSER_USER_AGENT,
+    "Accept": "application/json",
+}
+
+
+def _as_dict(payload: Any) -> Dict[str, Any]:
+    """Normaliza una respuesta JSON a dict; None/listas/errores -> {}."""
+    return payload if isinstance(payload, dict) else {}
 
 # ============================================================================
 # Circuit Breaker y reintentos con backoff exponencial
@@ -87,10 +99,7 @@ def fetch_json_backoff(url: str, headers: Optional[Dict[str, str]] = None,
         LOG.debug("Circuit breaker bloquea %s", source)
         return None
     
-    default_headers = {
-        "User-Agent": "MAVERICKS/2.0 (local analytics dashboard)",
-        "Accept": "application/json",
-    }
+    default_headers = dict(DEFAULT_HTTP_HEADERS)
     if headers:
         default_headers.update(headers)
     
@@ -104,6 +113,12 @@ def fetch_json_backoff(url: str, headers: Optional[Dict[str, str]] = None,
                 _circuit_breaker.record_success(source)
                 return data
         except Exception as exc:
+            # 401/403 (ESPN bloquea por ráfaga): reintentar solo suma peticiones
+            # y abre el circuit breaker; fallar controlado devolviendo None.
+            if isinstance(exc, HTTPError) and exc.code in (401, 403):
+                _circuit_breaker.record_failure(source)
+                LOG.warning("Acceso denegado HTTP %s para %s; sin reintentos: %s", exc.code, source, exc)
+                return None
             if attempt < max_attempts - 1:
                 backoff = 0.4 * (2 ** attempt)  # 0.4s, 0.8s, 1.6s...
                 LOG.debug("Reintento %d/%d para %s tras %.1fs: %s", 
@@ -119,10 +134,7 @@ def fetch_json_backoff(url: str, headers: Optional[Dict[str, str]] = None,
 def _fetch_json(url: str, timeout: float = 6.0) -> Any:
     request = Request(
         url,
-        headers={
-            "User-Agent": "MAVERICKS/2.0 (local analytics dashboard)",
-            "Accept": "application/json",
-        },
+        headers=dict(DEFAULT_HTTP_HEADERS),
     )
     with urlopen(request, timeout=timeout) as response:
         if response.status != 200:
@@ -868,7 +880,7 @@ class DataConnector:
         sources: List[str] = []
         
         def fetch_day(current: str) -> Tuple[List[Tuple[Dict, List]], List[Tuple[Dict, List]], Optional[Dict]]:
-            """Fetch all sources for a single day in parallel."""
+            """Fetch all sources for a single day (secuencial, sin ráfagas)."""
             espn_result = []
             oddsapi_result = []
             nba_cdn_result = None
@@ -896,19 +908,16 @@ class DataConnector:
             
             return espn_result, oddsapi_result, nba_cdn_result
         
-        # Procesar días en paralelo (máx 4 workers)
+        # Procesar días secuencialmente: ESPN devuelve 401 ante ráfagas
+        # paralelas; _paced_json ya espacia >=0.35s entre peticiones y aquí
+        # se suma una pausa corta entre días.
         day_results = {}
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            future_to_day = {
-                executor.submit(fetch_day, (start + timedelta(days=offset)).isoformat()): offset
-                for offset in range(days)
-            }
-            for future in as_completed(future_to_day):
-                offset = future_to_day[future]
-                try:
-                    day_results[offset] = future.result()
-                except Exception as exc:
-                    errors.append(f"Day {offset}: {type(exc).__name__}: {exc}")
+        for offset in range(days):
+            try:
+                day_results[offset] = fetch_day((start + timedelta(days=offset)).isoformat())
+            except Exception as exc:
+                errors.append(f"Day {offset}: {type(exc).__name__}: {exc}")
+            time.sleep(0.35)
         
         # Procesar resultados por día
         for offset in range(days):
@@ -1072,20 +1081,8 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
             # Freeze lines for games that are about to start (next 2 hours)
             self._freeze_upcoming_games(games.values())
             
-            # Descargas paralelas de datos complementarios
-            game_list = list(games.values())
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                futures = [
-                    executor.submit(self._refresh_injuries, game_list),
-                    executor.submit(self._refresh_lineups, game_list),
-                    executor.submit(self._refresh_team_stats, game_list),
-                    executor.submit(self._capture_final_boxscores, game_list),
-                ]
-                for future in as_completed(futures):
-                    try:
-                        future.result()
-                    except Exception as exc:
-                        LOG.warning("Error en refresh paralelo: %s", exc)
+            # Datos complementarios en secuencial (sin ráfagas a ESPN)
+            self._refresh_complementary(list(games.values()))
             
             self.last_sync = now_iso()
             self.last_sources = sorted(set(sources))
@@ -1127,6 +1124,25 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
             except (ValueError, TypeError):
                 pass
 
+    def _refresh_complementary(self, games: Iterable[Dict[str, Any]]) -> None:
+        """Refresh complementario secuencial con pausa corta entre tareas.
+
+        Antes corría en paralelo (4 workers) y ESPN respondía 401 por
+        ráfaga. Cada tarea falla aislada: su error se loguea y no impide
+        a las siguientes ni rompe el sync principal."""
+        game_list = list(games)
+        for refresh in (
+            self._refresh_injuries,
+            self._refresh_lineups,
+            self._refresh_team_stats,
+            self._capture_final_boxscores,
+        ):
+            try:
+                refresh(game_list)
+            except Exception as exc:
+                LOG.warning("Error en refresh complementario: %s", exc)
+            time.sleep(0.35)
+
     def _refresh_injuries(self, games: Iterable[Dict[str, Any]]) -> None:
         # Cadena de fuentes: web.api (funciona) -> site.api -> summary por partido
         payload: Dict[str, Any] = {}
@@ -1141,6 +1157,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
                 payload = {}
             if payload:
                 break
+        payload = _as_dict(payload)
         records = _parse_injuries(payload)
         by_team: Dict[str, List[Dict[str, Any]]] = {}
         for item in records:
@@ -1181,6 +1198,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
                     summary = self._paced_json(
                         f"{ESPN}/summary?event={game['game_id']}"
                     )
+                    summary = _as_dict(summary)
                     for team_key in ("home", "away"):
                         abbr = game[f"{team_key}_abbr"]
                         team_players = _parse_confirmed_lineup(summary, abbr)
@@ -1199,7 +1217,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
                     continue
                 try:
                     roster = self._paced_json(f"{ESPN}/teams/{espn_id}/roster")
-                    lineups[team_key] = _parse_roster_preview(roster)
+                    lineups[team_key] = _parse_roster_preview(_as_dict(roster))
                 except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
                     LOG.debug("No se pudo consultar plantilla de %s: %s", abbr, exc)
             lineups["confirmed"] = confirmed
@@ -1220,7 +1238,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
                 continue
             try:
                 payload = self._paced_json(f"{ESPN}/teams/{espn_id}/statistics")
-                row = _parse_espn_team_stats(payload, abbr)
+                row = _parse_espn_team_stats(_as_dict(payload), abbr)
                 if row:
                     self.db.save_team_stats([row])
             except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
@@ -1244,7 +1262,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
             if not espn_id or not game_id or game.get("boxscore"):
                 continue
             try:
-                summary = LiveConnector().summary(espn_id)
+                summary = _as_dict(LiveConnector().summary(espn_id))
                 totals = summary.get("team_totals") or []
                 players_raw = summary.get("players_raw") or []
                 if totals or players_raw:
@@ -1305,7 +1323,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
             if not game_id or not espn_id:
                 continue
             try:
-                summary = LiveConnector().summary(espn_id)
+                summary = _as_dict(LiveConnector().summary(espn_id))
                 totals = summary.get("team_totals") or []
                 players_raw = summary.get("players_raw") or []
                 if totals or players_raw:
@@ -1324,6 +1342,7 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
 
 
 def _parse_injuries(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    payload = _as_dict(payload)
     records: List[Dict[str, Any]] = []
     cutoff = local_today() - timedelta(days=7)
     raw = payload.get("injuries") or payload.get("teams") or []
@@ -1488,6 +1507,7 @@ def fetch_game_injuries_espn(game_id: str) -> List[Dict[str, Any]]:
 
 
 def _parse_confirmed_lineup(payload: Dict[str, Any], abbr: str) -> List[Dict[str, Any]]:
+    payload = _as_dict(payload)
     boxscore = payload.get("boxscore") or {}
     players_blocks = boxscore.get("players") or []
     if isinstance(players_blocks, dict):
@@ -1523,6 +1543,7 @@ def _parse_confirmed_lineup(payload: Dict[str, Any], abbr: str) -> List[Dict[str
 
 
 def _parse_roster_preview(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    payload = _as_dict(payload)
     players: List[Dict[str, Any]] = []
     athletes = payload.get("athletes") or []
     if isinstance(athletes, dict):
@@ -1554,6 +1575,7 @@ def _parse_roster_preview(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _parse_espn_team_stats(payload: Dict[str, Any], abbr: str) -> Optional[Dict[str, Any]]:
+    payload = _as_dict(payload)
     categories = (
         (payload.get("results") or {}).get("stats") or {}
     ).get("categories") or []

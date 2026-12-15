@@ -744,6 +744,58 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         ).fetchone()
         pred = dict(pred) if pred else None
 
+        # Sin predicción persistida (p. ej. la slim de Render recién
+        # desplegada, o READ_ONLY sin escritura): sintetizarla en memoria
+        # desde el análisis read-only para servir los picks del día sin
+        # depender de run_engine previo al build. No escribe la BD.
+        fallback_analysis = None
+        if pred is None:
+            _game_dict = {
+                "game_id": gid,
+                "game_date": g["game_date"],
+                "start_time": g["start_time"],
+                "status": g["status"],
+                "home_abbr": g["home_abbr"],
+                "away_abbr": g["away_abbr"],
+                "home_score": g["home_score"],
+                "away_score": g["away_score"],
+            }
+            if _is_pre_game(_game_dict):
+                try:
+                    fallback_analysis = analyze_game(
+                        db, _game_dict, ro_adapter=Database.readonly_adapter(DB_PATH)
+                    )
+                except Exception:
+                    fallback_analysis = None
+            if fallback_analysis:
+                _proj = fallback_analysis.get("projection") or {}
+                _probs = fallback_analysis.get("probabilities") or {}
+                _lines = _probs.get("lines") or {}
+                pred = {
+                    "exp_margin": _proj.get("exp_margin"),
+                    "exp_total": _proj.get("exp_total"),
+                    "home_pts": _proj.get("home_pts"),
+                    "away_pts": _proj.get("away_pts"),
+                    "home_poss": _proj.get("possessions"),
+                    "away_poss": _proj.get("possessions"),
+                    "prob_home_ml": _probs.get("ml_home"),
+                    "prob_away_ml": _probs.get("ml_away"),
+                    "prob_home_spread": _probs.get("spread_home"),
+                    "prob_away_spread": _probs.get("spread_away"),
+                    "prob_over": _probs.get("over"),
+                    "prob_under": _probs.get("under"),
+                    "prob_home_tt_over": _probs.get("home_tt_over"),
+                    "prob_home_tt_under": _probs.get("home_tt_under"),
+                    "prob_away_tt_over": _probs.get("away_tt_over"),
+                    "prob_away_tt_under": _probs.get("away_tt_under"),
+                    "spread_line": _lines.get("spread_home"),
+                    "total_line": _lines.get("total"),
+                    "home_tt_line": _lines.get("home_tt"),
+                    "away_tt_line": _lines.get("away_tt"),
+                    "odds_json": None,
+                    "ev_json": None,
+                }
+
         # Market lines (fuente principal de líneas y cuotas)
         ml_rows = conn.execute(
             "SELECT market, selection, line, odds FROM market_lines WHERE game_id = ?",
@@ -1109,6 +1161,34 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "ev_pct": c["ev_pct"],
                 "reason": reason,
             })
+
+        # Sin candidatos con cuota (p. ej. slim sin market_lines del día):
+        # servir los picks del análisis en memoria (probabilidad del modelo,
+        # sin odds/EV inventados) en lugar de dejar la tarjeta vacía.
+        if not two_picks and fallback_analysis:
+            for _fp in (fallback_analysis.get("two_picks") or []):
+                if _fp.get("prob") is None:
+                    continue
+                _fp_team = g["home_abbr"] if _fp.get("selection") == "home" else g["away_abbr"]
+                if _fp.get("market") == "ml":
+                    _fp_reason = f"Moneyline {_fp_team} según la proyección del modelo."
+                elif _fp.get("market") == "total" and _fp.get("line") is not None and exp_total_val is not None:
+                    _fp_reason = (
+                        f"El modelo proyecta {float(exp_total_val):.1f} pts frente a "
+                        f"la línea de {float(_fp.get('line')):.1f}."
+                    )
+                else:
+                    _fp_reason = side_reason
+                two_picks.append({
+                    "market": _fp.get("market"),
+                    "selection": _fp.get("selection"),
+                    "label": _fp.get("label") or _fp_team,
+                    "line": _fp.get("line"),
+                    "prob": _fp.get("prob"),
+                    "odds": _fp.get("odds"),
+                    "ev_pct": _fp.get("ev_pct"),
+                    "reason": _fp_reason,
+                })
 
         # Enriquecer razones con métricas avanzadas (pace/ortg/drtg).
         home_pace_v = home_stats["pace"] if home_stats and home_stats["pace"] is not None else None
@@ -1553,6 +1633,20 @@ class Dashboard:
 
             # Capturar Top 3 diario si aún no existe para hoy (se dispara en la primera actualización del día)
             today_iso = today_local.isoformat()
+            # Persistir la predicción de los programados de hoy si falta: la
+            # portada (get_games_for_date) solo muestra picks con fila en
+            # predictions, y el análisis RO de /api/state no la guarda
+            # (upsert_prediction es no-op en el adaptador read-only).
+            if not READ_ONLY:
+                for _g in self.db.get_games(today_iso, days=1):
+                    if str(_g.get("status") or "").lower() not in ("scheduled", "pre", "pregame"):
+                        continue
+                    if self.db.get_prediction(str(_g["game_id"])):
+                        continue
+                    try:
+                        analyze_game(self.db, _g)
+                    except Exception as exc:
+                        LOG.debug("No se pudo persistir predicción de %s: %s", _g.get("game_id"), exc)
             if not self.db.get_daily_top3(today_iso):
                 # Calcular Top 3 de juegos programados de hoy
                 today_games = [g for g in self.db.get_games(today_iso, days=1)
@@ -2378,6 +2472,32 @@ def _two_picks_with_results(
         pick["result"] = result
         pick["line"] = line
         picks.append(pick)
+    if not picks and not do_settle:
+        # Sin two_picks del análisis (re-cribado por edge/delta o slim sin
+        # líneas en producción): servir Total + mejor Lado por probabilidad
+        # desde los mercados del análisis en memoria, sin fila persistida.
+        _markets = [m for m in (analysis.get("markets") or []) if m.get("prob") is not None]
+        _total_rows = [m for m in _markets if m.get("market") == "total"]
+        _side_rows = [m for m in _markets if m.get("market") in ("ml", "spread")]
+        for _row in (
+            max(_total_rows, key=lambda m: float(m.get("prob") or 0), default=None),
+            max(_side_rows, key=lambda m: float(m.get("prob") or 0), default=None),
+        ):
+            if _row is None:
+                continue
+            picks.append({
+                "market": _row.get("market"),
+                "selection": _row.get("selection"),
+                "label": _row.get("label"),
+                "prob": _row.get("prob"),
+                "odds": _row.get("odds"),
+                "line": _row.get("line"),
+                "ev_pct": _row.get("ev_pct"),
+                "edge_novig": _row.get("edge_novig"),
+                "model_delta": _row.get("model_delta"),
+                "market_line": _row.get("market_line"),
+                "result": None,
+            })
     return picks
 
 
@@ -2656,7 +2776,7 @@ def _game_card(
             next((r.get("prob") for r in markets if r.get("key") == "ml:home" and r.get("prob") is not None),
                  probabilities.get("ml_home"))
         ),
-        "best_ev": round(float(best_ev.get("ev_pct")), 1) if best_ev else None,
+        "best_ev": round(float(best_ev.get("ev_pct")), 1) if best_ev and best_ev.get("ev_pct") is not None else None,
         "best_ev_label": best_ev.get("label") if best_ev else None,
         "best_ev_key": best_ev.get("key") if best_ev else None,
         "pick_label": (two_side.get("label") if two_side else (primary_pick.get("conclusion") if primary_pick else None)),
