@@ -764,7 +764,9 @@
         const open = state.expanded.has(g.game_id) || densityState.nba === "expanded";
         const totalPick = twoPicks.find(p => p.market === "total");
         const sidePick = twoPicks.find(p => p.market !== "total");
-        const orderedPicks = [totalPick, sidePick].filter(Boolean);
+        const orderedPicksRaw = [totalPick, sidePick].filter(Boolean);
+        const posPicksGc = orderedPicksRaw.filter((p) => p.ev_pct != null && Number(p.ev_pct) > 0);
+        const orderedPicks = posPicksGc.length === 1 ? posPicksGc : orderedPicksRaw;
         const pickSummary = totalPick && sidePick ? "Alta/Baja + Lado" : totalPick ? "Alta/Baja" : "Lado";
           const rows = orderedPicks.map(p => {
             const isTotal = p.market === "total";
@@ -785,7 +787,7 @@
           return `
             <div class="gc-pick-row ${isTotal ? "gc-pick-total" : "gc-pick-side"}">
               <div class="gc-pick-left">
-                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}</span>
+                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}${(p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : ""}</span>
                 ${selectionHtml}
               </div>
               <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${alt}</div>
@@ -798,7 +800,7 @@
         const aTrend = teamTrend(covers, g.away);
         gcPick.innerHTML = `
           <button class="gc-expand" data-id="${g.game_id}" aria-expanded="${open}" type="button">
-            <span class="exp-arrow">${open?"▲":"▼"}</span> ${twoPicks.length} pick${twoPicks.length !== 1 ? "s" : ""} · ${pickSummary}${twoPicks.some((p) => p.frozen) ? " · Congelado" : ""}
+                <span class="exp-arrow">${open?"▲":"▼"}</span> ${orderedPicks.length} pick${orderedPicks.length !== 1 ? "s" : ""} · ${pickSummary}${orderedPicks.some((p) => p.frozen) ? " · Congelado" : ""}
           </button>
           <div class="gc-picks-panel" data-id="${g.game_id}" ${open?"":"hidden"}>
             <div class="gc-trends">
@@ -2763,7 +2765,7 @@
     const evTxt = p.ev_pct == null
       ? `<span class="football-ev-neg">EV pendiente</span>`
       : `<span class="${Number(p.ev_pct) > 0 ? "football-ev-pos" : "football-ev-neg"}">EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%</span>`;
-    const pool = `${esc(p.market_label || "")}${p.frozen ? " · Congelado" : ""}`;
+    const pool = `${esc(p.market_label || "")}${p.frozen ? " · Congelado" : ""}${(p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : ""}`;
     return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(p.selection_label || p.label || "")}</div><div class="football-pick-meta">Prob. ${probPct}% · Cuota ${oddsTxt} · ${evTxt}</div></div>`;
   }
 
@@ -2790,7 +2792,9 @@
     const lamA = g.expected_goals && g.expected_goals.lambda_away != null ? g.expected_goals.lambda_away : proj.exp_away_goals;
     const isFinal = String(g.status || "").toLowerCase().includes("final");
     const stTxt = isFinal ? "Final" : g.is_live ? `En juego${g.clock ? " · " + esc(g.clock) : ""}` : "Programado";
-    const picksList = (g.picks && g.picks.length ? g.picks : g.two_picks || []);
+    const picksListRaw = (g.picks && g.picks.length ? g.picks : g.two_picks || []);
+    const posPicksNhl = picksListRaw.filter((p) => p.ev_pct != null && Number(p.ev_pct) > 0);
+    const picksList = posPicksNhl.length === 1 ? posPicksNhl : picksListRaw;
     const picksHtml = g.frozen_missing
       ? `<div class="no-picks-banner">${esc(g.frozen_reason || "Sin pick congelado registrado")}</div>`
       : (picksList.length
@@ -3293,20 +3297,40 @@
         ? `<span class="nhl-parley-title">Enfrentamientos de hoy</span>` + data.games.slice(0, 12).map((g) => {
             const away = g.away_abbr || (g.away || {}).abbr || "";
             const home = g.home_abbr || (g.home || {}).abbr || "";
-            const score = (g.home_score != null && g.away_score != null) ? `${esc(away)} ${esc(g.away_score)}-${esc(g.home_score)} ${esc(home)}` : `${esc(away)} @ ${esc(home)}`;
-            return `<span class="matchup-chip">${score}</span>`;
+            const _stLow = String(g.status || "").toLowerCase();
+            const _isLiveG = _stLow.includes("live") || _stLow.includes("progress");
+            const _isFinalG = _stLow.includes("final");
+            const _hasRealScore = (g.home_score != null && g.away_score != null) && (_isLiveG || _isFinalG);
+            const _shortTime = String(g.start_time_label || "").replace(/\s*\(UTC[^)]*\)\s*$/, "");
+            const label = _hasRealScore
+              ? `${esc(away)} ${esc(g.away_score)}-${esc(g.home_score)} ${esc(home)}`
+              : `${esc(away)} vs ${esc(home)}${_shortTime ? ` · ${esc(_shortTime)}` : ""}`;
+            return `<button type="button" class="matchup-chip" data-nba-open="${esc(g.game_id || "")}">${label}</button>`;
           }).join("")
         : "";
     }
     const top = document.getElementById("nba-top-picks");
     if (top && data) {
-      const picks = (((data.daily_top3 || {}).picks) || ((data.parley_3 || {}).legs) || []);
+      let picks = (((data.daily_top3 || {}).picks) || ((data.parley_3 || {}).legs) || []);
+      if (!picks.length && data.games) {
+        const fromGames = [];
+        data.games.forEach((g) => {
+          const matchup = `${g.away_abbr || (g.away || {}).abbr || g.away || ""} @ ${g.home_abbr || (g.home || {}).abbr || g.home || ""}`;
+          (g.two_picks || []).forEach((p) => fromGames.push({
+            matchup, market: p.market, market_label: p.market_label || "",
+            label: p.selection_label || p.label || "", selection_label: p.selection_label || p.label || "",
+            prob: p.prob, odds: p.odds, ev_pct: p.ev_pct, start_time_label: g.start_time_label || "",
+          }));
+        });
+        fromGames.sort((a, b) => ((b.ev_pct == null ? -Infinity : b.ev_pct) - (a.ev_pct == null ? -Infinity : a.ev_pct)) || ((b.prob || 0) - (a.prob || 0)));
+        picks = fromGames.slice(0, 3);
+      }
       top.innerHTML = picks.length
         ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} · ${p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—"}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
         : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">No hay combinadas disponibles ahora</span>`;
       const auditPanel = document.getElementById("nba-audit-panel");
       if (auditPanel) {
-        auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} top pick(s)` : "Sin top picks"}</span>`;
+        auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} picks disponibles` : "Sin picks disponibles"}</span>`;
       }
       const floatSection = document.querySelector(".games-section.dashboard-float");
       if (floatSection) {
@@ -3315,6 +3339,13 @@
       }
     }
   }
+
+  document.getElementById("nba-matchup-strip")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-nba-open]");
+    if (!chip || !chip.dataset.nbaOpen) return;
+    if (typeof state !== "undefined" && state.expanded) state.expanded.add(chip.dataset.nbaOpen);
+    document.querySelector(`.game-card[data-id="${chip.dataset.nbaOpen}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
 
   // ---- Sidebar colapsable v2.1.1: rail en escritorio, drawer en móvil ----
   function syncSidebarToggleAria(expanded) {

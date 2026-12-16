@@ -1,82 +1,100 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-label="Portal mecánico MAVERICKS">
   <defs>
     <linearGradient id="steel" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f8fafc"/>
-      <stop offset="35%" stop-color="#cbd5e1"/>
-      <stop offset="55%" stop-color="#64748b"/>
-      <stop offset="75%" stop-color="#e2e8f0"/>
-      <stop offset="100%" stop-color="#94a3b8"/>
+      <stop offset="0%" stop-color="#dbe7ff"/>
+      <stop offset="35%" stop-color="#7df9ff"/>
+      <stop offset="55%" stop-color="#6a4cff"/>
+      <stop offset="75%" stop-color="#9ad8ff"/>
+      <stop offset="100%" stop-color="#f2f7ff"/>
     </linearGradient>
     <linearGradient id="steel-dark" x1="100%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#94a3b8"/>
-      <stop offset="50%" stop-color="#334155"/>
-      <stop offset="100%" stop-color="#cbd5e1"/>
+      <stop offset="0%" stop-color="#9ad8ff"/>
+      <stop offset="50%" stop-color="#150f33"/>
+      <stop offset="100%" stop-color="#dbe7ff"/>
     </linearGradient>
     <radialGradient id="core" cx="50%" cy="50%" r="50%">
       <stop offset="0%" stop-color="#7df9ff"/>
-      <stop offset="35%" stop-color="#38bdf8"/>
-      <stop offset="70%" stop-color="#0b0820"/>
-      <stop offset="100%" stop-color="#050310"/>
+      <stop offset="35%" stop-color="#9ad8ff"/>
+      <stop offset="62%" stop-color="#ff2a85" stop-opacity="0.55"/>
+      <stop offset="82%" stop-color="#0b0820"/>
+      <stop offset="100%" stop-color="#060b1a"/>
     </radialGradient>
     <radialGradient id="halo" cx="50%" cy="50%" r="50%">
-      <stop offset="55%" stop-color="#050310" stop-opacity="0"/>
-      <stop offset="82%" stop-color="#0ea5e9" stop-opacity="0.20"/>
-      <stop offset="100%" stop-color="#050310" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#060b1a" stop-opacity="0"/>
+      <stop offset="82%" stop-color="#7df9ff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#060b1a" stop-opacity="0"/>
     </radialGradient>
   </defs>
-
-  <!-- fondo profundo (se funde con pantalla vía mix-blend + máscara CSS) -->
-  <circle cx="400" cy="400" r="398" fill="#03020a"/>
+  <circle cx="400" cy="400" r="398" fill="#060b1a"/>
   <circle cx="400" cy="400" r="398" fill="url(#halo)"/>
-
-  <!-- engranaje exterior -->
+<g class="portal-outer-gear">
   <circle cx="400" cy="400" r="352" fill="none" stroke="url(#steel)" stroke-width="30" stroke-dasharray="22 13" opacity="0.95"/>
-  <circle cx="400" cy="400" r="332" fill="none" stroke="url(#steel-dark)" stroke-width="14"/>
-  <circle cx="400" cy="400" r="316" fill="none" stroke="#7df9ff" stroke-width="3" stroke-dasharray="4 10" opacity="0.85"/>
-
-  <!-- radios / spokes -->
-  <g stroke="url(#steel)" stroke-width="10" stroke-linecap="round" opacity="0.75">
-    <line x1="400" y1="400" x2="400" y2="118"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(30 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(60 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(90 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(120 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(150 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(180 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(210 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(240 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(270 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(300 400 400)"/>
-    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(330 400 400)"/>
+  <circle cx="400" cy="400" r="330" fill="none" stroke="url(#steel-dark)" stroke-width="14"/>
+  <circle cx="696" cy="400" r="11" fill="#dbe7ff"/>
+  <circle cx="656" cy="548" r="11" fill="#dbe7ff"/>
+  <circle cx="548" cy="656" r="11" fill="#dbe7ff"/>
+  <circle cx="400" cy="696" r="11" fill="#dbe7ff"/>
+  <circle cx="252" cy="656" r="11" fill="#dbe7ff"/>
+  <circle cx="144" cy="548" r="11" fill="#dbe7ff"/>
+  <circle cx="104" cy="400" r="11" fill="#dbe7ff"/>
+  <circle cx="144" cy="252" r="11" fill="#dbe7ff"/>
+  <circle cx="252" cy="144" r="11" fill="#dbe7ff"/>
+  <circle cx="400" cy="104" r="11" fill="#dbe7ff"/>
+  <circle cx="548" cy="144" r="11" fill="#dbe7ff"/>
+  <circle cx="656" cy="252" r="11" fill="#dbe7ff"/>
+  <circle cx="696" cy="400" r="4" fill="#7df9ff"/>
+  <circle cx="400" cy="696" r="4" fill="#7df9ff"/>
+  <circle cx="104" cy="400" r="4" fill="#7df9ff"/>
+  <circle cx="400" cy="104" r="4" fill="#7df9ff"/>
   </g>
-
-  <!-- pernos -->
-  <g fill="#e2e8f0">
-    <circle cx="400" cy="104" r="11"/><circle cx="548" cy="144" r="11"/><circle cx="656" cy="252" r="11"/>
-    <circle cx="696" cy="400" r="11"/><circle cx="656" cy="548" r="11"/><circle cx="548" cy="656" r="11"/>
-    <circle cx="400" cy="696" r="11"/><circle cx="252" cy="656" r="11"/><circle cx="144" cy="548" r="11"/>
-    <circle cx="104" cy="400" r="11"/><circle cx="144" cy="252" r="11"/><circle cx="252" cy="144" r="11"/>
-  </g>
-  <g fill="#38bdf8">
-    <circle cx="400" cy="104" r="4"/><circle cx="696" cy="400" r="4"/><circle cx="400" cy="696" r="4"/><circle cx="104" cy="400" r="4"/>
-  </g>
-
-  <!-- anillos internos -->
-  <circle cx="400" cy="400" r="264" fill="none" stroke="url(#steel)" stroke-width="22"/>
+<g class="portal-breathe"><g class="portal-mid-rings">
+  <line x1="400" y1="400" x2="688" y2="400" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="649" y2="544" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="544" y2="649" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="400" y2="688" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="256" y2="649" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="151" y2="544" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="112" y2="400" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="151" y2="256" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="256" y2="151" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="400" y2="112" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="544" y2="151" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <line x1="400" y1="400" x2="649" y2="256" stroke="url(#steel)" stroke-width="9" stroke-linecap="round" opacity="0.65"/>
+  <circle cx="400" cy="400" r="264" fill="none" stroke="url(#steel)" stroke-width="20"/>
   <circle cx="400" cy="400" r="238" fill="none" stroke="#9ad8ff" stroke-width="4" stroke-dasharray="26 14" opacity="0.9"/>
-  <circle cx="400" cy="400" r="206" fill="none" stroke="url(#steel-dark)" stroke-width="16"/>
-  <circle cx="400" cy="400" r="178" fill="none" stroke="#f8fafc" stroke-width="3" stroke-dasharray="60 22" opacity="0.85"/>
-
-  <!-- arcos de brillo -->
-  <circle cx="400" cy="400" r="332" fill="none" stroke="#ffffff" stroke-width="5" stroke-dasharray="180 1900" stroke-linecap="round" opacity="0.9"/>
-  <circle cx="400" cy="400" r="264" fill="none" stroke="#7df9ff" stroke-width="6" stroke-dasharray="120 1540" stroke-linecap="round" opacity="0.95" transform="rotate(140 400 400)"/>
-  <circle cx="400" cy="400" r="206" fill="none" stroke="#ff2a85" stroke-width="4" stroke-dasharray="90 1200" stroke-linecap="round" opacity="0.65" transform="rotate(290 400 400)"/>
-
-  <!-- núcleo -->
-  <circle cx="400" cy="400" r="158" fill="url(#core)"/>
-  <circle cx="400" cy="400" r="158" fill="none" stroke="url(#steel)" stroke-width="10"/>
-  <circle cx="400" cy="400" r="118" fill="none" stroke="#7df9ff" stroke-width="3" stroke-dasharray="10 12" opacity="0.9"/>
-  <circle cx="400" cy="400" r="58" fill="#0b0820" stroke="#7df9ff" stroke-width="4"/>
-  <circle cx="400" cy="400" r="26" fill="#7df9ff" opacity="0.95"/>
-  <circle cx="400" cy="400" r="10" fill="#ffffff"/>
+  <path d="M 490.3 151.9 A 264 264 0 0 1 655.0 331.7" fill="none" stroke="#7df9ff" stroke-width="22" stroke-linecap="round" opacity="0.95" class="portal-seg" style="animation-delay:-10.8s"/>
+  <path d="M 602.2 569.7 A 264 264 0 0 1 377.0 663.0" fill="none" stroke="#dbe7ff" stroke-width="22" stroke-linecap="round" opacity="0.95" class="portal-seg" style="animation-delay:-9.6s"/>
+  <path d="M 230.3 602.2 A 264 264 0 0 1 151.9 309.7" fill="none" stroke="#ff2a85" stroke-width="22" stroke-linecap="round" opacity="0.95" class="portal-seg" style="animation-delay:-8.4s"/>
+  <path d="M 578.4 297.0 A 206 206 0 0 1 545.7 545.7" fill="none" stroke="#9ad8ff" stroke-width="16" stroke-linecap="round" opacity="0.95" class="portal-seg" style="animation-delay:-7.2s"/>
+  <path d="M 364.2 602.9 A 206 206 0 0 1 194.8 418.0" fill="none" stroke="#ffd93d" stroke-width="16" stroke-linecap="round" opacity="0.95" class="portal-seg" style="animation-delay:-6.0s"/>
+  <path d="M 267.6 242.2 A 206 206 0 0 1 503.0 221.6" fill="none" stroke="#7df9ff" stroke-width="16" stroke-linecap="round" opacity="0.95" class="portal-seg" style="animation-delay:-4.8s"/>
+  <circle cx="400" cy="400" r="206" fill="none" stroke="url(#steel-dark)" stroke-width="14"/>
+  <circle cx="400" cy="400" r="178" fill="none" stroke="#f2f7ff" stroke-width="3" stroke-dasharray="60 22" opacity="0.85"/>
+  </g></g>
+<g class="portal-particles">
+<circle cx="702" cy="400" r="6.5" fill="#ffd93d" style="--dx:-150px;--dy:0px;animation-delay:0.00s"/>
+<circle cx="679" cy="516" r="4.5" fill="#7df9ff" style="--dx:-139px;--dy:-57px;animation-delay:-0.85s"/>
+<circle cx="614" cy="614" r="4.5" fill="#7df9ff" style="--dx:-106px;--dy:-106px;animation-delay:-1.70s"/>
+<circle cx="516" cy="679" r="4.5" fill="#ffd93d" style="--dx:-57px;--dy:-139px;animation-delay:-2.55s"/>
+<circle cx="400" cy="702" r="6.5" fill="#7df9ff" style="--dx:0px;--dy:-150px;animation-delay:-3.40s"/>
+<circle cx="284" cy="679" r="4.5" fill="#7df9ff" style="--dx:57px;--dy:-139px;animation-delay:-4.25s"/>
+<circle cx="186" cy="614" r="4.5" fill="#ffd93d" style="--dx:106px;--dy:-106px;animation-delay:-5.10s"/>
+<circle cx="121" cy="516" r="4.5" fill="#7df9ff" style="--dx:139px;--dy:-57px;animation-delay:-5.95s"/>
+<circle cx="98" cy="400" r="6.5" fill="#7df9ff" style="--dx:150px;--dy:0px;animation-delay:0.00s"/>
+<circle cx="121" cy="284" r="4.5" fill="#ffd93d" style="--dx:139px;--dy:57px;animation-delay:-0.85s"/>
+<circle cx="186" cy="186" r="4.5" fill="#7df9ff" style="--dx:106px;--dy:106px;animation-delay:-1.70s"/>
+<circle cx="284" cy="121" r="4.5" fill="#7df9ff" style="--dx:57px;--dy:139px;animation-delay:-2.55s"/>
+<circle cx="400" cy="98" r="6.5" fill="#ffd93d" style="--dx:0px;--dy:150px;animation-delay:-3.40s"/>
+<circle cx="516" cy="121" r="4.5" fill="#7df9ff" style="--dx:-57px;--dy:139px;animation-delay:-4.25s"/>
+<circle cx="614" cy="186" r="4.5" fill="#7df9ff" style="--dx:-106px;--dy:106px;animation-delay:-5.10s"/>
+<circle cx="679" cy="284" r="4.5" fill="#ffd93d" style="--dx:-139px;--dy:57px;animation-delay:-5.95s"/>
+</g>
+<g class="portal-inner-core">
+    <circle cx="400" cy="400" r="158" fill="url(#core)"/>
+    <circle cx="400" cy="400" r="158" fill="none" stroke="url(#steel)" stroke-width="10"/>
+    <circle cx="400" cy="400" r="118" fill="none" stroke="#7df9ff" stroke-width="3" stroke-dasharray="10 12" opacity="0.9"/>
+    <circle cx="400" cy="400" r="58" fill="#0b0820" stroke="#7df9ff" stroke-width="4"/>
+    <circle cx="400" cy="400" r="26" fill="#7df9ff" opacity="0.95"/>
+    <circle cx="400" cy="400" r="10" fill="#ffffff"/>
+  </g>
 </svg>

@@ -403,6 +403,37 @@ class TestUiV212PortalPaleta:
         assert any("right: 0" in r for r in layer_rules)
 
 
+class TestUiV213PortalAndTopPicks:
+    def test_portal_svg_layers_and_palette(self):
+        svg = (BASE_DIR / "web" / "assets" / "dashboard-portal.svg").read_text(encoding="utf-8")
+        for needle in ("portal-outer-gear", "portal-mid-rings", "portal-inner-core",
+                       "portal-particles", "portal-seg", "#7df9ff", "#9ad8ff",
+                       "#dbe7ff", "#6a4cff", "#ff2a85", "#ffd93d"):
+            assert needle in svg, needle
+
+    def test_portal_animations_css(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        for needle in ("@keyframes portal-breathe", "@keyframes portal-assemble",
+                       "@keyframes portal-gather", "portal-counter-spin",
+                       ".portal-particles circle", "conic-gradient"):
+            assert needle in css, needle
+        assert css.count("portal-breathe") >= 2  # definición reducida también se detiene
+
+    def test_top_picks_fallback_and_strip_without_0_0(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "fromGames" in js  # Top Picks construidos desde two_picks si daily_top3 vacío
+        assert "picks disponibles" in js
+        assert "data-nba-open" in js and "_hasRealScore" in js
+        assert "Informativo (-EV)" in js
+        assert js.count("Informativo (-EV)") >= 2  # gc NBA + caja NHL
+
+    def test_server_chips_not_duplicated(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert "_bs.get('market') == 'spread'" in html
+        assert "_bs.get('market') == 'total'" in html
+        assert "_bs.get('market') == 'ml'" in html
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
@@ -416,7 +447,7 @@ class TestUiV202ScheduledScoreBadgeCompact:
         seg = html[html.index('class="expand-btn"'):html.index('class="expand-btn"') + 600]
         assert "Sin picks" in seg and "disabled" in seg
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
-        assert "${twoPicks.length} pick" in js  # conteo real, no "2 picks" fijo
+        assert "${orderedPicks.length} pick" in js  # conteo real mostrado, no "2 picks" fijo
 
     def test_hidden_panels_respected_and_compact_no_autoexpand(self):
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
