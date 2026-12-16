@@ -452,13 +452,35 @@ class TestV214StripTopInformativoYGuiones:
         assert ".dashboard-float { padding-bottom" not in css  # sin reglas rotas de padding
 
 
+class TestUiV215StripsInicioResponsive:
+    def test_server_strips_visible_on_first_paint(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        seg = html[html.index('id="nba-matchup-strip"'):html.index('id="nba-matchup-strip"') + 700]
+        assert "data-nba-open" in seg and " vs " in seg  # píldoras con equipos desde servidor
+        assert "id=\"nba-top-picks\"" in html and "_toppicks" in html
+
+    def test_inicio_inminente_logic_present(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert js.count("Inicio inminente") >= 2  # gc render + polling servidor
+
+    def test_zero_dash_guards_and_mobile_css(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "_bs.get('odds') != '—'" in html
+        assert "viewport-fit=cover" in html
+        assert "min(84vw, 300px)" in css
+        assert "scroll-snap-type: x mandatory" in css
+        assert "88dvh" in css  # bottom-sheet de modal en móvil
+        assert "overflow-x: clip" in css
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
         # El polling ya no escribe el 0 de BD en programados.
         assert "g.away_score != null) awayScoreEl.textContent = String(g.away_score)" not in js
         assert "_kindLiveFinal" in js
-        assert "stateEl.textContent = g.start_time_label || clockText(g)" in js
+        assert "g.start_time_label || clockText(g)" in js
 
     def test_picks_badge_coherent_server_and_js(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")

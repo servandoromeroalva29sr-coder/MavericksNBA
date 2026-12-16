@@ -582,6 +582,37 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 .combo-strip::-webkit-scrollbar-thumb { background: rgba(125,249,255,.35); border-radius: 99px; }
 .combo-strip::-webkit-scrollbar-track { background: transparent; }
 .dashboard-float { overflow: visible; padding-bottom: 20px; }
+/* ===== v2.1.5: responsive móvil completo ===== */
+html, body { max-width: 100%; overflow-x: hidden; overflow-x: clip; }
+body { -webkit-tap-highlight-color: transparent; }
+@media (max-width: 900px) {
+  .sidebar-left { width: min(84vw, 300px) !important; }
+  body.menu-open .sidebar-left { width: min(84vw, 300px) !important; }
+  .dashboard-float { padding: 12px; border-radius: 16px; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+  .date-filter-bar { overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  .date-filter-bar::-webkit-scrollbar { display: none; }
+  .date-filter-bar > * { scroll-snap-align: start; flex: 0 0 auto; }
+  .chip, .sport-pill, .date-pill, .football-pill, .date-label { min-height: 44px; }
+  .icon-btn { min-width: 44px; min-height: 44px; }
+  .combo-strip { scroll-snap-type: x mandatory; }
+  .combo-strip > * { scroll-snap-align: start; }
+  .data-table { display: block; overflow-x: auto; max-width: 100%; }
+  .data-table td:first-child, .data-table th:first-child { position: sticky; left: 0; background: #19123d; z-index: 1; }
+  .perf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .modal-overlay { align-items: flex-end !important; }
+  .modal-content { width: 100% !important; max-width: 100% !important; border-radius: 20px 20px 0 0 !important; max-height: 88dvh; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
+  .dashboard-portal-layer { width: min(92vw, 520px); filter: brightness(1.05); }
+  .dashboard-portal-layer::before { display: none; }
+  .nhl-h2h-controls select, .nhl-h2h-controls button { width: 100%; }
+  .gc-pick-row { flex-wrap: wrap; }
+}
+@media (max-width: 600px) {
+  .search-wrap { display: none; }
+  .brand-name { font-size: 15px; }
+}
+@media (max-width: 380px) {
+  .perf-kpis { grid-template-columns: 1fr !important; }
+}
 /* A5: caja de pick cristal frío (menta solo en EV+) */
 .football-pick-card { background: rgba(8, 16, 34, 0.72); }
 .football-pick-card:has(.football-ev-pos) { border-color: rgba(139,232,107,.55); }

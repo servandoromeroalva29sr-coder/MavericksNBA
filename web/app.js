@@ -660,6 +660,11 @@
       let info = statusInfo(g.status);
       if (info.kind === "scheduled" && ((g.home_score || 0) > 0 || (g.away_score || 0) > 0)) {
         info = { kind: "live", label: "EN VIVO", cls: "live" };
+      } else if (info.kind === "scheduled") {
+        const _stMs = Date.parse(g.start_time_utc || g.start_time || "");
+        if (!Number.isNaN(_stMs) && Date.now() - _stMs > 5 * 60000) {
+          info = { ...info, label: "Inicio inminente" };
+        }
       }
       const frozen = info.kind === "live" || info.kind === "final";
       const hasSpread = g.spread_line != null;
@@ -2341,7 +2346,9 @@
           }
         } else if (!isGc) {
           stateEl.className = "game-state";
-          stateEl.textContent = g.start_time_label || clockText(g);
+          const _stMs2 = Date.parse(g.start_time_utc || g.start_time || "");
+          const _pastStart = !Number.isNaN(_stMs2) && Date.now() - _stMs2 > 5 * 60000;
+          stateEl.textContent = (g.start_time_label || clockText(g)) + (_pastStart ? " · Inicio inminente" : "");
         }
       }
       if (g.status) card.dataset.status = g.status;

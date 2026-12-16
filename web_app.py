@@ -620,9 +620,9 @@ def _format_odds(decimal_odds: Any) -> str:
     try:
         d = float(decimal_odds)
     except (TypeError, ValueError):
-        return "—"
+        return ""
     if d is None or d <= 1:
-        return "—"
+        return ""
     if d >= 2.0:
         return f"+{round((d - 1) * 100)}"
     else:
