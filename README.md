@@ -106,6 +106,19 @@ python run_engine.py nhl 2026-12-15 --slim   # genera nhl_slim.db (45 días, VAC
 En Render conviene hornear a diario en local y commitear el slim
 (nunca bloquea: sin slim, la síntesis en vivo sigue funcionando).
 
+Recuperación retroactiva de picks congelados (NHL): si un juego ya
+pasó a `in`/`post` y sus picks cambiaron por cuotas en vivo, el bake
+restaura los picks pre-partido exactos en este orden —
+(1) snapshot más antiguo previo al inicio en `nhl_snapshots`
+(`frozen_source='recovered_snapshot'`), (2) predicción de la slim
+commiteada anterior en Git (`recovered_git`), y (3) si no hay fuente,
+el payload marca `frozen_missing=true` con
+`frozen_reason="Sin pick congelado registrado"` y la UI muestra ese
+banner en vez de un pick recalculado (nada se inventa). El runner
+imprime los conteos (`=== NHL RECUPERACIÓN: snapshots=N git=N
+sin_snapshot=N ===`) al hornear; las predicciones guardadas en
+`pre` nacen con `is_frozen=1, frozen_source='bake'`.
+
 v1.4: scores en vivo en `/nhl` y en **En Vivo** (selector NBA/NHL,
 auto-refresh 30s solo con juegos `in` y pestaña visible, caché live
 20–30s), **Tabla de Posiciones** NHL por conferencia/división
