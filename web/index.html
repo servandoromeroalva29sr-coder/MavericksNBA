@@ -538,10 +538,10 @@
             <tr>
               <td class="t-team">{{ gm.away.abbr }} @ {{ gm.home.abbr }}</td>
               <td>
-                {{ gm.away.abbr }} {{ gm.spread_line|format_spread }}
-                <span class="lm-arrow {{ 'up' if (gm.spread_line_num or 0) < 0 else 'down' }}">{{ '▲' if (gm.spread_line_num or 0) < 0 else '▼' }}</span>
+                {% if gm.spread_line_num is not none %}{{ gm.away.abbr }} {{ gm.spread_line|format_spread }}
+                <span class="lm-arrow {{ 'up' if (gm.spread_line_num or 0) < 0 else 'down' }}">{{ '▲' if (gm.spread_line_num or 0) < 0 else '▼' }}</span>{% else %}<span class="odds-pending">Línea pendiente</span>{% endif %}
               </td>
-              <td>{{ gm.total_pick.side|upper }} {{ gm.total_line|nd }}</td>
+              <td>{% if gm.total_line and gm.total_line != '—' %}{{ gm.total_pick.side|upper }} {{ gm.total_line|nd }}{% else %}<span class="odds-pending">Línea pendiente</span>{% endif %}</td>
               <td>{{ gm.best_side.team }} {{ gm.best_side.market }}</td>
             </tr>
           {% else %}
