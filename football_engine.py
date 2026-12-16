@@ -1114,9 +1114,60 @@ def select_two_picks(rows: List[Dict[str, Any]],
                      corr_matrix: Optional[Dict[str, float]] = None,
                      steam_map: Optional[Dict[str, float]] = None,
                      ctx: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Compatibilidad: antes devolvia hasta 2 picks; ahora maximo 1."""
-    pick = select_top_pick(rows, breakers=breakers, corr_matrix=corr_matrix, steam_map=steam_map, ctx=ctx)
-    return [pick] if pick else []
+    """Total con valor obligatorio y, si califica, un secundario con valor."""
+    rows = list(rows or [])
+
+    def _valid_total_pair(row: Dict[str, Any]) -> bool:
+        selection = str(row.get("selection") or "")
+        opposite = "under" if selection == "over" else "over" if selection == "under" else ""
+        if not opposite or row.get("line") is None:
+            return False
+        try:
+            odds = float(row.get("odds"))
+            probability = float(row.get("prob") or 0.0)
+        except (TypeError, ValueError):
+            return False
+        if odds <= 1.0 or float(row.get("ev_pct") or 0.0) <= 0.0:
+            return False
+        for other in rows:
+            if other.get("market") != "OU" or other.get("selection") != opposite:
+                continue
+            try:
+                other_odds = float(other.get("odds"))
+                other_line = float(other.get("line"))
+                if other_odds <= 1.0 or abs(float(row["line"]) - other_line) > 1e-6:
+                    continue
+                implied = 1.0 / odds
+                other_implied = 1.0 / other_odds
+                return probability > implied / (implied + other_implied)
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    totals = [
+        row for row in rows
+        if row.get("market") == "OU" and _valid_total_pair(row)
+    ]
+    total = select_top_pick(
+        totals, breakers=breakers, corr_matrix=corr_matrix,
+        steam_map=steam_map, ctx=ctx,
+    )
+    if total is None:
+        return []
+
+    secondary_rows = [
+        row for row in rows
+        if row.get("market") != "OU"
+        and row.get("odds") is not None
+        and float(row.get("ev_pct") or 0.0) > 0.0
+        and row.get("edge_cons_pp") is not None
+        and float(row.get("edge_cons_pp") or 0.0) > 0.0
+    ]
+    secondary = select_top_pick(
+        secondary_rows, breakers=breakers, corr_matrix=corr_matrix,
+        steam_map=steam_map, ctx=ctx,
+    )
+    return [total] + ([secondary] if secondary else [])
 
 
 # --------------------------------------------------------------------------

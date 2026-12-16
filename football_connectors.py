@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
+from tzutil import get_tz
+
 ESPN_SLUG = {
     "PL": "eng.1", "PD": "esp.1", "SA": "ita.1", "BL1": "ger.1", "FL1": "fra.1",
     "CL": "uefa.champions", "EL": "uefa.europa", "ECL": "uefa.europa.conf",
@@ -98,7 +100,9 @@ def parse_scoreboard(payload: Dict[str, Any], competition_code: str) -> List[Dic
             dt_utc = datetime.fromisoformat(dt_raw.replace("Z", "+00:00"))
         except Exception:
             continue
-        local_dt = dt_utc.astimezone()
+        if dt_utc.tzinfo is None:
+            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+        local_dt = dt_utc.astimezone(get_tz())
         h_team = home.get("team") or {}
         a_team = away.get("team") or {}
         period = (ev.get("status") or {}).get("period")

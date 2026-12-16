@@ -532,12 +532,16 @@ class DataConnector:
         ttl = self._cache_ttl.get(ttl_key, 60)
         self._cache[key] = (value, time.monotonic() + ttl)
 
-    def _paced_json(self, url: str, source: str = "espn", ttl_key: str = "schedule_far") -> Any:
+    def _paced_json(
+        self, url: str, source: str = "espn", ttl_key: str = "schedule_far",
+        bypass_cache: bool = False,
+    ) -> Any:
         # Verificar cache
-        cached = self._get_cache(url)
-        if cached is not None:
-            LOG.debug("Cache hit para %s", source)
-            return cached
+        if not bypass_cache:
+            cached = self._get_cache(url)
+            if cached is not None:
+                LOG.debug("Cache hit para %s", source)
+                return cached
         
         with self._lock:
             delay = 0.35 - (time.monotonic() - self._last_request)
@@ -552,7 +556,9 @@ class DataConnector:
             self._set_cache(url, data, ttl_key)
         return data
 
-    def _espn_date(self, day: str) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+    def _espn_date(
+        self, day: str, fresh: bool = False,
+    ) -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
         url = f"{ESPN}/scoreboard?{urlencode({'dates': day.replace('-', '')})}"
         # TTL dinámico: hoy = live_scores (15 s) para marcadores en vivo casi
         # en tiempo real; mañana = 60 s; lejano = 20 min.
@@ -564,7 +570,9 @@ class DataConnector:
             ttl_key = "schedule_near"
         else:
             ttl_key = "schedule_far"
-        payload = self._paced_json(url, source="espn", ttl_key=ttl_key)
+        payload = self._paced_json(
+            url, source="espn", ttl_key=ttl_key, bypass_cache=fresh,
+        )
         if not isinstance(payload, dict):
             return []
         return [
@@ -712,7 +720,7 @@ class DataConnector:
             self._disk_cache_set("espn_core_odds", events)
         return events
 
-    def fetch_espn_core_odds_for_game(self, event_id: str) -> List[Dict[str, Any]]:
+    def fetch_espn_core_odds_for_game(self, event_id: str, fresh: bool = False) -> List[Dict[str, Any]]:
         """
         Fetch detailed odds (opening, closing, current) from ESPN Core for a specific event.
         Uses the competition odds endpoint: /v2/sports/basketball/leagues/nba/events/{id}/competitions/{id}/odds
@@ -720,7 +728,7 @@ class DataConnector:
         Prioritizes DraftKings (provider_id=100).
         """
         cache_key = f"espn_core_odds:{event_id}"
-        cached = self._disk_cache_get(cache_key, 5 * 60)  # 5 min cache
+        cached = self._disk_cache_get(cache_key, 5 * 60) if not fresh else None
         if cached is not None:
             return cached
         
@@ -875,7 +883,11 @@ class DataConnector:
         
         return parsed_odds
 
-    def refresh_scores(self, start_date: Optional[str] = None, days: int = 7) -> Dict[str, Any]:
+    def refresh_scores(
+        self, start_date: Optional[str] = None, days: int = 7, *,
+        fresh: bool = False, espn_only: bool = False,
+        replace_frozen_date: Optional[str] = None,
+    ) -> Dict[str, Any]:
         start = date.fromisoformat(start_date) if start_date else local_today()
         days = max(1, min(int(days), 14))
         games: Dict[str, Dict[str, Any]] = {}
@@ -891,21 +903,25 @@ class DataConnector:
             
             # ESPN
             try:
-                espn_result = self._espn_date(current)
+                espn_result = self._espn_date(current, fresh=True) if fresh else self._espn_date(current)
             except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
                 errors.append(f"ESPN {current}: {type(exc).__name__}: {exc}")
             
             # OddsAPI
-            try:
-                oddsapi_result = self._oddsapi_date(current)
-            except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
-                errors.append(f"OddsAPI {current}: {type(exc).__name__}: {exc}")
+            if not espn_only:
+                try:
+                    oddsapi_result = self._oddsapi_date(current)
+                except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
+                    errors.append(f"OddsAPI {current}: {type(exc).__name__}: {exc}")
             
             # NBA CDN (solo para hoy)
             today = local_today().isoformat()
             if current == today:
                 try:
-                    payload = self._paced_json(NBA_SCOREBOARD, source="nba_cdn", ttl_key="live_scores")
+                    payload = self._paced_json(
+                        NBA_SCOREBOARD, source="nba_cdn", ttl_key="live_scores",
+                        bypass_cache=fresh,
+                    )
                     nba_cdn_result = _parse_nba_scoreboard(payload, today)
                 except (HTTPError, URLError, TimeoutError, ValueError, RuntimeError) as exc:
                     LOG.debug("NBA CDN fallback no disponible para %s: %s", current, exc)
@@ -977,12 +993,19 @@ class DataConnector:
                 # Check if lines are already frozen
                 frozen_lines = self.db.get_market_lines(game_id)
                 has_frozen = any(line.get("frozen") for line in frozen_lines.values())
-                if has_frozen:
+                replace_frozen = (
+                    bool(replace_frozen_date)
+                    and str(game.get("game_date") or "") == str(replace_frozen_date)
+                )
+                if has_frozen and not replace_frozen:
                     continue  # Don't overwrite FROZEN lines
                 
                 # Fetch ESPN Core odds for this game
                 try:
-                    core_odds = self.fetch_espn_core_odds_for_game(game_id)
+                    core_odds = (
+                        self.fetch_espn_core_odds_for_game(game_id, fresh=True)
+                        if fresh else self.fetch_espn_core_odds_for_game(game_id)
+                    )
                     if core_odds:
                         # Use the best (highest priority) bookmaker's lines
                         best = core_odds[0]
@@ -1076,12 +1099,45 @@ source=_closing_source, respect_frozen=True, bookmaker=best["bookmaker"],
                     LOG.debug("ESPN Core odds fetch failed for %s: %s", game_id, exc)
         if games:
             self.db.upsert_games(games.values())
+            refreshed_line_keys = {
+                (str(game_id), str(line.get("market") or ""), str(line.get("selection") or ""))
+                for game_id, line in lines
+            }
             for game_id, line in lines:
+                game = games.get(str(game_id)) or {}
+                replace_frozen = (
+                    bool(replace_frozen_date)
+                    and str(game.get("game_date") or "") == str(replace_frozen_date)
+                    and str(game.get("status") or "").lower() in ("scheduled", "pre", "pregame")
+                )
                 self.db.save_market_line(
                     game_id, line["market"], line["selection"], line.get("line"),
                     line.get("odds"), line.get("odds_input"), source=line["source"],
-                    respect_manual=True, respect_frozen=True, bookmaker=line.get("bookmaker"),
+                    respect_manual=True, respect_frozen=not replace_frozen,
+                    bookmaker=line.get("bookmaker"), is_frozen=replace_frozen,
                 )
+            if replace_frozen_date:
+                for game in games.values():
+                    if (str(game.get("game_date") or "") != str(replace_frozen_date)
+                            or str(game.get("status") or "").lower() not in ("scheduled", "pre", "pregame")):
+                        continue
+                    gid = str(game["game_id"])
+                    for market, selections in (
+                        ("ml", ("home", "away")),
+                        ("spread", ("home", "away")),
+                        ("total", ("over", "under")),
+                    ):
+                        existing = self.db.get_market_lines(gid)
+                        for selection in selections:
+                            if (gid, market, selection) in refreshed_line_keys:
+                                continue
+                            row = existing.get(f"{market}:{selection}")
+                            if row and row.get("odds") is not None:
+                                self.db.save_market_line(
+                                    gid, market, selection, row.get("line"), None, None,
+                                    source="reanalyze_no_fresh_quote", respect_manual=True,
+                                    respect_frozen=False, is_frozen=True,
+                                )
             # Freeze lines for games that are about to start (next 2 hours)
             self._freeze_upcoming_games(games.values())
             

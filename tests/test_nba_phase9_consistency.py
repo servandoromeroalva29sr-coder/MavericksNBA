@@ -76,8 +76,8 @@ class TestTwoBestPicksDelegatesToPrimary:
             _mrow("total", "under", 0.38, -15.0, -0.08, delta=-9.5, line=220.5),
         ]
         out = _two_best_picks({}, proj, {}, markets, {})
-        assert [p["market"] for p in out] == ["ml", "total"]
-        assert out[0]["selection"] == "home"
+        assert [p["market"] for p in out] == ["total", "ml"]
+        assert out[0]["selection"] == "over"
 
 
 class TestTwoBestRescreenStability:
@@ -88,11 +88,14 @@ class TestTwoBestRescreenStability:
         proj = {"exp_margin": 6.0, "exp_total": 230.0, "home_pts": 118.0, "away_pts": 112.0}
         markets = [
             _mrow("ml", "home", 0.68, 12.0, 0.12, odds=2.10),
+            _mrow("ml", "away", 0.32, -20.0, -0.12, odds=1.75),
             _mrow("spread", "home", 0.58, 6.0, 0.05, delta=9.5, line=-3.5),
+            _mrow("spread", "away", 0.42, -18.0, -0.05, delta=-9.5, line=3.5),
             _mrow("total", "over", 0.62, 9.0, 0.08, delta=9.5, line=220.5),
+            _mrow("total", "under", 0.38, -15.0, -0.08, delta=-9.5, line=220.5),
         ]
         out = _two_best_picks({}, proj, {}, markets, {})
-        again = _primary_market_picks(out, proj, limit=2)
+        again = _primary_market_picks(markets, proj, limit=2)
         assert [p["market"] for p in again] == [p["market"] for p in out]
         assert out and all("market_line" in p and "edge_novig" in p for p in out)
 
@@ -106,8 +109,11 @@ class TestGameCardBestEvIsPrimary:
                 "source": "espn", "lineups": {}}
         markets = [
             _mrow("ml", "home", 0.62, 12.0, 0.10, odds=1.95),
+            _mrow("ml", "away", 0.38, -12.0, -0.10, odds=1.90),
             _mrow("spread", "home", 0.66, 15.0, 0.16, delta=9.0, line=-3.5),
+            _mrow("spread", "away", 0.34, -15.0, -0.16, delta=-9.0, line=3.5),
             _mrow("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.5),
+            _mrow("total", "under", 0.40, -9.0, -0.07, delta=-10.0, line=220.5),
         ]
         analysis = {
             "projection": {"exp_margin": 6.0, "exp_total": 230.0, "home_pts": 118.0, "away_pts": 112.0},
@@ -122,8 +128,12 @@ class TestGameCardBestEvIsPrimary:
             "features": {"home": {"wins": 20, "losses": 5, "inj_total": 0},
                          "away": {"wins": 15, "losses": 10, "inj_total": 0}},
             "injuries": [], "picks": markets,
-            "two_picks": [{"market": "ml", "selection": "home", "label": "MIL Moneyline",
-                           "prob": 0.62, "odds": 1.95, "line": None, "ev_pct": 12.0}],
+            "two_picks": [
+                {"market": "total", "selection": "over", "label": "Over 220.5",
+                 "prob": 0.60, "odds": 1.91, "line": 220.5, "ev_pct": 9.0},
+                {"market": "ml", "selection": "home", "label": "MIL Moneyline",
+                 "prob": 0.62, "odds": 1.95, "line": None, "ev_pct": 12.0},
+            ],
         }
         card = _game_card(game, analysis, None)
         # La pill de la tarjeta es el primer primario (ML por support score:

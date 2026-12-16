@@ -44,7 +44,16 @@ PRE_GAME_STATUSES = {"", "scheduled", "pre", "pregame", "postponed", "canceled"}
 
 
 def _is_pre_game(game: Dict[str, Any]) -> bool:
-    return str(game.get("status") or "").strip().lower() in PRE_GAME_STATUSES
+    # Soporta tanto Dict como sqlite3.Row (que no tiene .get())
+    if hasattr(game, "get"):
+        status = game.get("status")
+    else:
+        # sqlite3.Row soporta acceso por clave pero no .get()
+        try:
+            status = game["status"]
+        except Exception:
+            status = None
+    return str(status or "").strip().lower() in PRE_GAME_STATUSES
 
 
 def _fmt_pct(value: Any, digits: int = 1) -> Optional[str]:
@@ -2305,125 +2314,116 @@ def _primary_market_picks(
     limit: int = 2,
 ) -> List[Dict[str, Any]]:
     """
-    Elige los mejores mercados de equipo con criterio de valor y coherencia.
-    
-    Metodología moderna:
-    - Un solo lado por mercado (el que favorece la proyección del modelo).
-    - ML y spread comparten slot "side": son la misma vista del margen
-      (altamente correlacionados) y compiten por VALOR con la misma
-      formula de score; el ticket lleva solo al ganador, no ambos.
-    - Total y team totals tienen slot propio y compiten con el side.
-    - Se ordena por EV/edge; no se premia ser favorito ni ser perro.
-    - Nunca mezcla team totals de ambos equipos en el top.
-    - Umbrales mínimos de divergencia: Total gap >= 3.75 pts, Spread gap >= 1.5 pts
+    Devuelve primero un Total con valor y, opcionalmente, un secundario con valor.
+    No se crean picks a partir de probabilidades sin cuotas ni de mercados sin
+    ambos lados para calcular la probabilidad no-vig.
     """
-    from model_engine import MIN_TOTAL_GAP, MIN_SPREAD_GAP, MIN_ML_EDGE
-    
-    grouped: Dict[str, Dict[str, Any]] = {}
-    margin = abs(float((projection or {}).get("exp_margin") or 0.0))
-    total_proj = float((projection or {}).get("exp_total") or 0.0)
-    ml_probability = max(
-        (
-            _pick_probability(row)
-            for row in (picks or [])
-            if str(row.get("market") or "") == "ml"
-        ),
-        default=0.5,
-    )
-    close_game = margin < 1.5 or ml_probability <= 0.53
-    
-    for row in picks or []:
+    from model_engine import MIN_ML_EDGE
+
+    rows = list(picks or [])
+
+    def _valid_odds(row: Dict[str, Any]) -> bool:
+        try:
+            return float(row.get("odds")) > 1.0
+        except (TypeError, ValueError):
+            return False
+
+    def _valid_price(row: Dict[str, Any]) -> bool:
+        try:
+            return _valid_odds(row) and float(row.get("ev_pct")) > 0.0
+        except (TypeError, ValueError):
+            return False
+
+    def _has_pair(row: Dict[str, Any]) -> bool:
         market = str(row.get("market") or "")
-        if market in {"tt_home", "tt_away"}:
-            group = "team_totals"
-        elif market in {"ml", "spread"}:
-            group = "side"  # ML y spread: un slot, decide el valor (score)
-        elif market in {"total", "team_totals"}:
-            group = market
-        else:
-            continue
-        
-        # Spread/total/team totals exigen línea real publicada. Moneyline se
-        # permite con cuota o con probabilidad del modelo.
-        if market in {"spread", "total", "tt_home", "tt_away"} and not row.get("market_line"):
-            continue
-        if market == "team_totals" and not row.get("probability"):
-            continue
-        
-        # Umbral de divergencia mínima para Total
-        if market == "total":
-            line = row.get("line")
-            if line is not None:
-                gap = abs(total_proj - float(line))
-                if gap < MIN_TOTAL_GAP:
-                    continue  # Divergencia insuficiente (< 3.75 pts)
-        
-        # Umbral de divergencia mínima para Spread
-        if market == "spread":
-            delta = row.get("model_delta")
-            if delta is not None:
-                if abs(float(delta)) < MIN_SPREAD_GAP:
-                    continue  # Divergencia insuficiente (< 1.5 pts)
-        
-        # En partidos parejos no se fuerza ML ni spread: solo entran si además
-        # tienen EV positivo real Y edge vs mercado > 1.5pp.
-        if close_game and market in {"ml", "spread"}:
-            ev = row.get("ev_pct")
-            edge_novig = row.get("edge_novig")
-            if ev is None or float(ev) <= 0.0 or edge_novig is None or float(edge_novig) <= 0.015:
+        selection = str(row.get("selection") or "")
+        opposite = {"home": "away", "away": "home", "over": "under", "under": "over"}.get(selection)
+        if opposite is None:
+            return False
+        line = row.get("line")
+        for other in rows:
+            if other is row or str(other.get("market") or "") != market:
                 continue
-        
-        current = grouped.get(group)
-        # Dentro del grupo gana el VALOR (support score comun), no la
-        # prob. cruda: asi ML vs spread lo decide el edge/EV real.
-        if current is None or _pick_support_score(row) > _pick_support_score(current):
-            grouped[group] = row
-
-    candidates: List[Dict[str, Any]] = []
-    for row in grouped.values():
-        probability = _pick_probability(row)
-        if probability <= 0.0:
-            continue
-        
-        # Cuotas largas: exigir una probabilidad mínima coherente.
-        odds = row.get("odds")
-        if odds:
+            if str(other.get("selection") or "") != opposite or not _valid_odds(other):
+                continue
+            if market in {"ml"}:
+                return True
+            other_line = other.get("line")
             try:
-                implied = 1.0 / float(odds) if float(odds) > 1.0 else 0.0
+                if market == "spread":
+                    if line is not None and other_line is not None and abs(float(line) + float(other_line)) < 1e-6:
+                        return True
+                elif line is not None and other_line is not None and abs(float(line) - float(other_line)) < 1e-6:
+                    return True
             except (TypeError, ValueError):
-                implied = 0.0
-            if implied < 0.455 and probability < 0.35:
-                continue  # ML underdog +120+ sin prob calibrada >= 35%
-            # Edge mínimo vs mercado sin vig
-            edge_novig = row.get("edge_novig")
-            if edge_novig is not None and implied < 0.455:
-                if float(edge_novig) <= MIN_ML_EDGE:
-                    continue  # underdog +120+ sin edge real > 2pp
-        
-        # Edge minimo simetrico ML/spread (mismo slot side): 2pp vs mercado
-        # sin vig. Antes esta puerta solo existia para ML (y leia la
-        # variable `market` filtrada del bucle anterior, no la de la fila).
-        if str(row.get("market") or "") in ("ml", "spread"):
-            edge_novig = row.get("edge_novig")
-            if edge_novig is not None and float(edge_novig) < MIN_ML_EDGE:
                 continue
-        
-        candidates.append({**row, "support_score": round(_pick_support_score(row), 3)})
+        return False
 
-    candidates.sort(key=lambda item: float(item["support_score"]), reverse=True)
-    if not candidates:
-        # Sin líneas oficiales (o sin EV en un partido parejo) no debe quedar la
-        # tarjeta sin pick: se usa el mejor Moneyline del modelo como respaldo.
-        fallback = [
-            row for row in (picks or [])
-            if str(row.get("market") or "") == "ml" and _pick_probability(row) > 0.0
-        ]
-        if fallback:
-            best = max(fallback, key=_pick_model_probability)
-            candidates = [
-                {**best, "support_score": round(_pick_support_score(best), 3)}
-            ]
-    return candidates[:max(1, int(limit))]
+    def _eligible(row: Dict[str, Any]) -> bool:
+        market = str(row.get("market") or "")
+        if market not in {"total", "ml", "spread", "tt_home", "tt_away"}:
+            return False
+        if not _valid_price(row) or not _has_pair(row):
+            return False
+        if market != "ml" and (not row.get("market_line") or row.get("line") is None):
+            return False
+        if _pick_probability(row) <= 0.0:
+            return False
+        return True
+
+    # Compare model probability with the pair's no-vig fair probability, even
+    # when the producer did not populate edge_novig.
+    def _positive_novig_edge(row: Dict[str, Any]) -> bool:
+        market = str(row.get("market") or "")
+        selection = str(row.get("selection") or "")
+        opposite = {"home": "away", "away": "home", "over": "under", "under": "over"}.get(selection)
+        if opposite is None:
+            return False
+        other = next(
+            (item for item in rows
+             if item is not row and str(item.get("market") or "") == market
+             and str(item.get("selection") or "") == opposite and _valid_odds(item)
+             and (market == "ml" or (
+                 item.get("line") is not None and row.get("line") is not None
+                 and abs((float(row.get("line")) + float(item.get("line"))) if market == "spread"
+                         else (float(row.get("line")) - float(item.get("line")))) < 1e-6
+             ))),
+            None,
+        )
+        if other is None:
+            return False
+        p1, p2 = 1.0 / float(row["odds"]), 1.0 / float(other["odds"])
+        fair = p1 / (p1 + p2)
+        return _pick_probability(row) > fair
+
+    eligible = [
+        row for row in rows
+        if _eligible(row) and _positive_novig_edge(row)
+        and not (
+            str(row.get("market") or "") in {"ml", "spread"}
+            and row.get("edge_novig") is not None
+            and float(row["edge_novig"]) <= MIN_ML_EDGE
+        )
+    ]
+    totals = [row for row in eligible if row.get("market") == "total"]
+    if not totals:
+        return []
+    total = max(totals, key=_pick_support_score)
+    result = [{**total, "support_score": round(_pick_support_score(total), 3)}]
+
+    secondary = [row for row in eligible if row.get("market") != "total"]
+    if secondary and int(limit) > 1:
+        side_rows = [row for row in secondary if row.get("market") in {"ml", "spread"}]
+        team_total_rows = [row for row in secondary if row.get("market") in {"tt_home", "tt_away"}]
+        grouped = []
+        if side_rows:
+            grouped.append(max(side_rows, key=_pick_support_score))
+        if team_total_rows:
+            grouped.append(max(team_total_rows, key=_pick_support_score))
+        if grouped:
+            best = max(grouped, key=_pick_support_score)
+            result.append({**best, "support_score": round(_pick_support_score(best), 3)})
+    return result[:min(2, max(0, int(limit)))]
 
 
 def _pick_confidence(probability: float, ev_pct: Optional[float]) -> str:

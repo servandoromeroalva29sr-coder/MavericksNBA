@@ -30,19 +30,40 @@ python -m pytest tests/ -v
 python scripts/update_slim_db.py
 ```
 
-## Producción (Fly.io)
+## Producción (Render)
 
-- URL: https://mavericks-nba-prediccion.fly.dev/
-- Deploy: `fly deploy --depot=false -a mavericks-nba-prediccion`
-- Volumen persistente: `/data/nba_analytics.db`
-- Auto-update: GitHub Actions cada 2h (`update-slim-db.yml`) → push → Fly recarga
+- Blueprint: `render.yaml` (servicio `mavericks-nba-prediccion`)
+- Health check: `/api/health`
+- Base de solo lectura: `nba_slim.db` (descargada desde Git LFS durante el checkout)
+- Los pushes a `main` activan el auto-deploy configurado en Render.
 
 ## Base de datos
 
 - `nba_analytics.db` — BD local completa (SQLite WAL)
 - `nba_slim.db` — snapshot liviano (10MB) para producción
+- `nhl_slim.db` — snapshot liviano del motor NHL
 - `injuries_log` / `team_stats` — poda automática >30 días
 - `games` / `predictions` / snapshots FROZEN — **nunca se borran**
+
+## Re-análisis privado de picks
+
+El re-análisis se ejecuta localmente por solicitud del propietario; no existe
+botón ni endpoint público para iniciarlo. Para reanalizar una fecha NBA con
+ESPN actualizado y regenerar la base slim:
+
+```powershell
+python run_engine.py 2026-12-16 --reanalyze --slim --reason "solicitud del propietario"
+```
+
+Para NHL:
+
+```powershell
+python run_engine.py nhl 2026-12-16 --reanalyze --slim --reason "solicitud del propietario"
+```
+
+Las fechas usan `MAVERICKS_TZ` (por defecto `America/Caracas`). El runner
+registra el diff en `logs/reanalyze_audit.jsonl`; no selecciona picks sin
+línea y cuotas válidas. Los comandos son internos y no se exponen en la web.
 
 ## Fuentes
 

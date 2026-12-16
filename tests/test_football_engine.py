@@ -154,7 +154,8 @@ def test_select_top_pick_max_one_and_odds_cap():
         {"market": "1X2", "selection": "home", "label": "1X2 home", "prob": 0.60, "odds": 1.80, "ev_pct": 8.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
         {"market": "AH", "selection": "home", "label": "AH home -0.5", "line": -0.5, "prob": 0.58, "odds": 1.90, "ev_pct": 10.2, "kelly": 0.02, "stake_factor": 1.0, "action": "allow"},
         {"market": "OU", "selection": "over", "label": "OVER 2.5", "line": 2.5, "prob": 0.55, "odds": 2.10, "ev_pct": 15.5, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
-        {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "line": None, "prob": 0.62, "odds": 1.85, "ev_pct": 14.7, "kelly": 0.02, "stake_factor": 0.5, "action": "reduce"},
+        {"market": "OU", "selection": "under", "label": "UNDER 2.5", "line": 2.5, "prob": 0.45, "odds": 1.80, "ev_pct": -5.0, "kelly": 0.0, "stake_factor": 0.0, "action": "allow"},
+        {"market": "BTTS", "selection": "yes", "label": "BTTS yes", "line": None, "prob": 0.62, "odds": 1.85, "ev_pct": 14.7, "edge_cons_pp": 5.0, "kelly": 0.02, "stake_factor": 0.5, "action": "reduce"},
         {"market": "DNB", "selection": "away", "label": "DNB away", "line": 0.0, "prob": 0.40, "odds": 2.60, "ev_pct": 4.0, "kelly": 0.01, "stake_factor": 0.5, "action": "reduce"},
     ]
     # Maximo 1 pick anti-correlacion: BTTS (14.7) penaliza menos que OU (15.5)
@@ -162,7 +163,9 @@ def test_select_top_pick_max_one_and_odds_cap():
     pick = select_top_pick(rows)
     assert pick is not None and pick["market"] == "BTTS" and pick["pool"] == "goles"
     assert pick["corr_score"] < pick["ev_pct"]
-    assert len(select_two_picks(rows)) == 1
+    picks = select_two_picks(rows)
+    assert len(picks) == 2 and picks[0]["market"] == "OU"
+    assert picks[1]["market"] == "BTTS"
     # Cuota < 1.36 (-278) queda excluida aunque tenga el mejor EV.
     rows_cap = [
         {"market": "1X2", "selection": "home", "label": "1X2 home corto", "prob": 0.80, "odds": 1.30, "ev_pct": 25.0, "kelly": 0.03, "stake_factor": 1.0, "action": "allow"},
@@ -176,6 +179,19 @@ def test_select_top_pick_max_one_and_odds_cap():
     assert operational_filter("1X2", 10.0, odds_decimal=1.35)["action"] == "veto"
     assert operational_filter("1X2", 10.0, odds_decimal=1.36)["action"] == "allow"
     assert operational_filter("1X2", 10.0, odds_decimal=1.40)["action"] == "allow"
+
+
+def test_select_two_picks_requires_positive_total_value():
+    from football_engine import select_two_picks
+    rows = [
+        {"market": "OU", "selection": "over", "line": 2.5, "prob": 0.45, "odds": 2.0,
+         "ev_pct": -10.0, "action": "allow"},
+        {"market": "OU", "selection": "under", "line": 2.5, "prob": 0.55, "odds": 1.8,
+         "ev_pct": -5.0, "action": "allow"},
+        {"market": "1X2", "selection": "home", "prob": 0.60, "odds": 1.9, "ev_pct": 10.0,
+         "edge_cons_pp": 4.0, "action": "allow"},
+    ]
+    assert select_two_picks(rows) == []
 
 
 def test_espn_parsers():
@@ -1096,7 +1112,6 @@ def test_sync_football_date_tomorrow(tmp_path, monkeypatch):
                 "(SELECT id FROM matches WHERE substr(match_date,1,10)=?)",
                 (manana,)).fetchone()[0]
             assert ticks >= 0  # ESPN puede o no tener cuotas; nunca se inventan
-            conn.close()
         finally:
             conn.close()
     finally:
@@ -1105,6 +1120,21 @@ def test_sync_football_date_tomorrow(tmp_path, monkeypatch):
             env_path.write_text(original_env_text, encoding='utf-8')
         elif env_path.exists():
             env_path.unlink()
+
+
+def test_football_scoreboard_groups_utc_midnight_into_caracas_date(monkeypatch):
+    from football_connectors import parse_scoreboard
+
+    monkeypatch.setenv("MAVERICKS_TZ", "America/Caracas")
+    payload = {"events": [{
+        "id": "4012", "date": "2026-12-17T00:00:00Z",
+        "competitions": [{"competitors": [
+            {"homeAway": "home", "team": {"displayName": "Home", "abbreviation": "HOM"}},
+            {"homeAway": "away", "team": {"displayName": "Away", "abbreviation": "AWY"}},
+        ]}],
+    }]}
+    game = parse_scoreboard(payload, "PL")[0]
+    assert game["match_dt_local"] == "2026-12-16 20:00"
 
 
 def test_oddsapi_fallback_uses_canonical_normalization(monkeypatch):

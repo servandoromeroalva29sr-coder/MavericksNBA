@@ -106,22 +106,40 @@
     return p.length >= 3 ? `${+p[2]} ${MONTHS[+p[1]-1]||p[1]}` : (v||"");
   }
   function dateKey(d = new Date()) {
-    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Caracas", year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(d);
+    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
   }
   function localYesterdayISO() {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+    const [year, month, day] = dateKey().split("-").map(Number);
+    const d = new Date(Date.UTC(year, month - 1, day - 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
   }
   function clockText(g) {
     if (g?.start_time_label) return g.start_time_label;
     const raw = String(g?.start_time || g?.time || "");
-    const m = raw.match(/T(\d{1,2}):(\d{2})/) || raw.match(/^(\d{1,2}):(\d{2})/);
+    const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+    const instant = hasOffset ? new Date(raw) : null;
+    const m = instant && !Number.isNaN(instant.getTime())
+      ? new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Caracas", hour: "numeric", minute: "2-digit", hour12: true
+      }).formatToParts(instant).reduce((acc, part) => {
+        if (part.type === "hour") acc.hour = part.value;
+        if (part.type === "minute") acc.minute = part.value;
+        if (part.type === "dayPeriod") acc.dayPeriod = part.value.toLowerCase();
+        return acc;
+      }, {})
+      : (raw.match(/T(\d{1,2}):(\d{2})/) || raw.match(/^(\d{1,2}):(\d{2})/));
+    if (m && typeof m === "object" && !Array.isArray(m)) {
+      return `${m.hour}:${m.minute} ${m.dayPeriod === "pm" ? "p.m." : "a.m."} (UTC-4)`;
+    }
     if (!m) return "Hora por confirmar";
     let h = Number(m[1]);
     const suffix = h >= 12 ? "p.m." : "a.m.";
     h = h % 12 || 12;
-    return `${h}:${m[2]} ${suffix}`;
+    return `${h}:${m[2]} ${suffix} (UTC-4)`;
   }
   function statusInfo(s) {
     const v = String(s||"").toLowerCase();
@@ -2489,12 +2507,26 @@
   }
 
   function footballTimePart(iso) {
-    const m = String(iso || "").match(/(\d{1,2}):(\d{2})/);
+    const raw = String(iso || "");
+    const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+    if (hasOffset) {
+      const instant = new Date(raw);
+      if (!Number.isNaN(instant.getTime())) {
+        const parts = new Intl.DateTimeFormat("en-US", {
+          timeZone: "America/Caracas", hour: "numeric", minute: "2-digit", hour12: true
+        }).formatToParts(instant);
+        const hour = parts.find((part) => part.type === "hour")?.value;
+        const minute = parts.find((part) => part.type === "minute")?.value;
+        const period = parts.find((part) => part.type === "dayPeriod")?.value?.toLowerCase();
+        if (hour && minute && period) return `${hour}:${minute} ${period === "pm" ? "p.m." : "a.m."} (UTC-4)`;
+      }
+    }
+    const m = raw.match(/(\d{1,2}):(\d{2})/);
     if (!m) return null;
     let h = Number(m[1]);
     const suffix = h >= 12 ? "p.m." : "a.m.";
     h = h % 12 || 12;
-    return `${h}:${m[2]} ${suffix}`;
+    return `${h}:${m[2]} ${suffix} (UTC-4)`;
   }
 
   // Centro de la fila: hora local del saque si viene informada; si no, fecha corta.
@@ -2728,7 +2760,9 @@
   }
 
   function footballDetailHtml(a) {
-    const picks = a.pick ? [a.pick] : (a.reanalysis ? [a.reanalysis] : (a.picks2 || []).slice(0, 1));
+    const picks = (a.picks2 && a.picks2.length)
+      ? a.picks2.slice(0, 2)
+      : (a.pick ? [a.pick] : (a.reanalysis ? [a.reanalysis] : []));
     const cards = picks.length ? picks.map((p) => {
       const ev = p.ev_pct == null ? "—" : `${p.ev_pct > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%`;
       const cls = p.ev_pct != null && p.ev_pct > 0 ? "football-ev-pos" : "football-ev-neg";

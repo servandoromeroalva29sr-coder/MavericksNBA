@@ -253,6 +253,23 @@ CREATE TABLE IF NOT EXISTS market_lines (
     PRIMARY KEY(game_id, market, selection)
 );
 
+CREATE TABLE IF NOT EXISTS market_lines_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_id TEXT NOT NULL,
+    market TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    line REAL,
+    odds REAL,
+    odds_input TEXT,
+    source TEXT,
+    bookmaker TEXT,
+    is_manual INTEGER DEFAULT 0,
+    snapshot_ts TEXT NOT NULL,
+    snapshot_date TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_market_lines_history_game
+    ON market_lines_history(game_id, snapshot_ts);
+
 CREATE TABLE IF NOT EXISTS model_weights (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     version       INTEGER NOT NULL,

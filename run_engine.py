@@ -185,7 +185,10 @@ def _append_reanalyze_audit(record, audit_path=None):
     return path
 
 
-def run_reanalyze_nba(date_str: str, include_live: bool = False, reason: str = "") -> None:
+def run_reanalyze_nba(
+    date_str: str, include_live: bool = False, reason: str = "",
+    export_slim: bool = False,
+) -> None:
     """Re-análisis privado NBA: sync fresco + recálculo solo `pre` (o `in` con flag)."""
     from datetime import date as _date_cls, timedelta as _td
 
@@ -194,9 +197,13 @@ def run_reanalyze_nba(date_str: str, include_live: bool = False, reason: str = "
 
     db = Database()
     start = (_date_cls.fromisoformat(date_str) - _td(days=2)).isoformat()
-    print(f"=== NBA REANALYZE {date_str} · sync fresco desde {start} ===")
-    DataConnector(db).refresh_scores(start_date=start, days=5)
     prev_by_id = {g["game_id"]: (g.get("two_picks") or []) for g in get_games_for_date(db, date_str)}
+    print(f"=== NBA REANALYZE {date_str} · ESPN fresco desde {start} ===")
+    sync = DataConnector(db).refresh_scores(
+        start_date=start, days=5, fresh=True, espn_only=True,
+        replace_frozen_date=date_str,
+    )
+    print(f"  sync={sync}")
     for game in db.get_games(date_str, days=1):
         st = str(game.get("status") or "").lower()
         eligible = st in ("scheduled", "pre", "pregame") or (include_live and ("progress" in st or st == "live"))
@@ -212,6 +219,17 @@ def run_reanalyze_nba(date_str: str, include_live: bool = False, reason: str = "
             "include_live": include_live, "previous": prev, "new": new_picks, "changes": diff,
         })
         print(f"  {gid} {game['away_abbr']}@{game['home_abbr']} cambios={len(diff)} motivo={reason!r}")
+        for pick in new_picks:
+            print(
+                f"    {pick.get('market')} {pick.get('selection')} {pick.get('label')} "
+                f"prob={float(pick['prob']):.1%} cuota={float(pick['odds']):.2f} "
+                f"EV={float(pick['ev_pct']):+.1f}%"
+            )
+        if not new_picks:
+            print("    Sin picks +EV con línea y cuotas completas.")
+    if export_slim:
+        dest = export_nba_slim()
+        print(f"=== NBA SLIM exportada: {dest} ===")
 
 
 def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = False,
@@ -426,7 +444,10 @@ if __name__ == "__main__":
         _positional = [a for a in sys.argv[1:] if not a.startswith("-") and a != _reason_val]
         date_str = _positional[0] if _positional else "2026-12-04"
         if _is_reanalyze:
-            run_reanalyze_nba(date_str, include_live=_include_live, reason=_reason_val)
+            run_reanalyze_nba(
+                date_str, include_live=_include_live, reason=_reason_val,
+                export_slim="--slim" in sys.argv,
+            )
         else:
             run_engine(date_str)
             backfill_l5()

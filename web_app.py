@@ -1067,6 +1067,28 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         def _linea_tt(clave):
             return (market_lines.get(clave) or {}).get("line")
 
+        def _positive_novig_edge(prob, key, opposite_key, market, line=None):
+            odds_a, odds_b = _odds(key), _odds(opposite_key)
+            try:
+                odds_a, odds_b = float(odds_a), float(odds_b)
+            except (TypeError, ValueError):
+                return False
+            if odds_a <= 1.0 or odds_b <= 1.0:
+                return False
+            if market != "ml":
+                line_a = _linea_tt(key) if market.startswith("tt_") else (market_lines.get(key) or {}).get("line")
+                line_b = _linea_tt(opposite_key) if market.startswith("tt_") else (market_lines.get(opposite_key) or {}).get("line")
+                try:
+                    if market == "spread":
+                        if line_a is None or line_b is None or abs(float(line_a) + float(line_b)) > 1e-6:
+                            return False
+                    elif line_a is None or line_b is None or abs(float(line_a) - float(line_b)) > 1e-6:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            implied_a, implied_b = 1.0 / odds_a, 1.0 / odds_b
+            return float(prob) > implied_a / (implied_a + implied_b)
+
         # Total Over/Under (emparejamiento explícito selección-prob-clave)
         if total_line is not None and pred:
             for sel, p, key in [
@@ -1075,33 +1097,27 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             ]:
                 if p is None:
                     continue
+                opposite_key = "total:under" if sel == "over" else "total:over"
+                if not _positive_novig_edge(p, key, opposite_key, "total", total_line):
+                    continue
                 d = _odds(key)
                 if d is None:
                     continue
                 ev = _est_ev(float(p), float(d), _push_total(total_line))
                 edge = float(p) - (1.0 / float(d))
-                if ev is not None:
+                if ev is not None and ev > 0 and edge > umbral_edge:
                     total_candidatos.append({
                         "market": "total", "selection": sel, "line": total_line,
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
                     })
 
-        # Sin cuota en ningún lado del Total: no descartar el pick; va con
-        # ev_pct=None (UI muestra EV —) si hay probabilidad del modelo.
-        if total_line is not None and pred and not total_candidatos:
-            _sel_t = "over" if (prob_over or 0) >= (prob_under or 0) else "under"
-            _p_t = prob_over if _sel_t == "over" else prob_under
-            if _p_t is not None:
-                total_candidatos.append({
-                    "market": "total", "selection": _sel_t, "line": total_line,
-                    "prob": float(_p_t), "ev_pct": None, "odds": None, "edge": None,
-                    "odds_missing": True,
-                })
-
         # Spread Home/Away
         if spread_line is not None and pred:
             for sel, p, key in [("home", home_sp, "spread:home"), ("away", away_sp, "spread:away")]:
                 if p is None:
+                    continue
+                opposite_key = "spread:away" if sel == "home" else "spread:home"
+                if not _positive_novig_edge(p, key, opposite_key, "spread", spread_line):
                     continue
                 d = _odds(key)
                 if d is None:
@@ -1109,7 +1125,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 line_val = spread_line if sel == "home" else -spread_line
                 ev = _est_ev(float(p), float(d), _push_spread(spread_line))
                 edge = float(p) - (1.0 / float(d))
-                if edge is not None and edge > umbral_edge and ev is not None:
+                if edge > umbral_edge and ev is not None and ev > 0:
                     candidatos.append({
                         "market": "spread", "selection": sel, "line": line_val,
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
@@ -1120,12 +1136,15 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             for sel, p, key in [("home", home_ml, "ml:home"), ("away", away_ml, "ml:away")]:
                 if p is None:
                     continue
+                opposite_key = "ml:away" if sel == "home" else "ml:home"
+                if not _positive_novig_edge(p, key, opposite_key, "ml"):
+                    continue
                 d = _odds(key)
                 if d is None:
                     continue
                 ev = _est_ev(float(p), float(d), 0.0)
                 edge = float(p) - (1.0 / float(d))
-                if edge is not None and edge > umbral_edge and ev is not None:
+                if edge > umbral_edge and ev is not None and ev > 0:
                     candidatos.append({
                         "market": "ml", "selection": sel, "line": None,
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
@@ -1144,54 +1163,39 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             for market, sel, p, key, linea in tt_cands:
                 if p is None or linea is None:
                     continue
+                opposite_key = key.rsplit(":", 1)[0] + (":under" if sel == "over" else ":over")
+                if not _positive_novig_edge(p, key, opposite_key, market, linea):
+                    continue
                 d = _odds(key)
                 if d is None:
                     continue
                 ev = _est_ev(float(p), float(d), _push_total(linea))
                 edge = float(p) - (1.0 / float(d))
-                if edge is not None and edge > umbral_edge and ev is not None:
+                if edge > umbral_edge and ev is not None and ev > 0:
                     candidatos.append({
                         "market": market, "selection": sel, "line": float(linea),
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
                     })
 
-        # Estructura de la tarjeta: un Total obligatorio (mejor OVER/UNDER por EV)
-        # y un Lado opcional calificado (ML/Spread; TT solo como respaldo).
+        # Total obligatorio primero; luego el mejor secundario entre ML,
+        # Spread y Team Total.
         total_candidates = sorted(
             total_candidatos,
             key=lambda x: (x["ev_pct"], x["prob"]),
             reverse=True,
         )
-        # Lado opcional: se prioriza SPREAD calificado sobre ML, igual que la
-        # regla canónica de analytics_service. Comparar EV entre ML y Spread
-        # favorece sistemáticamente underdogs ML de cuota larga aunque el
-        # Spread sea la selección de lado más limpia del partido.
-        spread_candidates = sorted(
-            (c for c in candidatos if c["market"] == "spread"),
-            key=lambda x: x["ev_pct"],
+        side_candidates = sorted(
+            candidatos,
+            key=lambda x: (x["ev_pct"], x["prob"]),
             reverse=True,
         )
-        ml_candidates = sorted(
-            (c for c in candidatos if c["market"] == "ml"),
-            key=lambda x: x["ev_pct"],
-            reverse=True,
-        )
-        side_candidates = spread_candidates or ml_candidates
-        if not side_candidates:
-            side_candidates = sorted(
-                (c for c in candidatos if c["market"] in ("tt_home", "tt_away")),
-                key=lambda x: x["ev_pct"],
-                reverse=True,
-            )
-        _dos_cands = []
-        if total_candidates:
-            _dos_cands.append(total_candidates[0])
-        if side_candidates:
-            _dos_cands.append(side_candidates[0])
         # Regla +EV (v2.1.4): si solo un candidato es positivo, es el único
         # principal; el -EV no se rellena como recomendado.
-        _dos_pos = [c for c in _dos_cands if c.get("ev_pct") is not None and c["ev_pct"] > 0]
-        dos_picks = _dos_pos if len(_dos_pos) == 1 else _dos_cands
+        dos_picks = []
+        if total_candidates:
+            dos_picks.append(total_candidates[0])
+            if side_candidates:
+                dos_picks.append(side_candidates[0])
 
         # Construir two_picks con formato esperado por la UI
         two_picks = []
@@ -1222,19 +1226,19 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "odds": c.get("odds"),
                 "ev_pct": c["ev_pct"],
                 "odds_missing": bool(c.get("odds_missing") or c.get("odds") is None),
-                "frozen": bool(c.get("frozen")),
+                "frozen": True,
+                "frozen_source": "bake",
                 "reason": reason,
             })
 
-        # En vivo/final sin candidatos actuales: servir los picks
-        # pre-partido congelados desde la predicción persistida (prob.,
-        # línea y cuota del snapshot), no vaciar la tarjeta.
-        _missing_total = not any(p.get("market") == "total" for p in two_picks)
-        _missing_side = not any(p.get("market") != "total" for p in two_picks)
-        if (_missing_total or _missing_side) and _pred_stored and not _is_pre_game({
+        _game_pre_check = _is_pre_game({
             "status": g["status"], "start_time": g["start_time"],
             "game_date": g["game_date"],
-        }):
+        })
+        if not _game_pre_check:
+            # Never recompute an official live/final pick from current prices.
+            two_picks = []
+        if not _game_pre_check and _pred_stored:
             import json as _json_frozen
 
             try:
@@ -1245,20 +1249,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 _frozen_ev_map = _json_frozen.loads(pred.get("ev_json") or "{}") or {}
             except Exception:
                 _frozen_ev_map = {}
-            # Líneas efectivas: mercado actual o las de la predicción persistida.
-            _eff_total_line = total_line if total_line is not None else pred.get("total_line")
-            _eff_spread_line = spread_line if spread_line is not None else pred.get("spread_line")
-
-            def _frozen_pick(market, sel, prob, line, push=0.0):
-                if prob is None:
+            def _frozen_pick(market, sel, prob, line, odds_v, ev_v):
+                if prob is None or line is None or odds_v is None or ev_v is None or float(ev_v) <= 0:
                     return None
-                key = f"{market}:{sel}"
-                odds_v = _odds(key)
-                if odds_v is None:
-                    odds_v = _frozen_odds_map.get(key)
-                ev_v = _frozen_ev_map.get(key)
-                if ev_v is None and odds_v is not None:
-                    ev_v = _est_ev(float(prob), float(odds_v), push)
                 team_v = g["home_abbr"] if sel == "home" else g["away_abbr"]
                 if market == "total":
                     label_v = f"{sel.capitalize()} {line:g}" if line is not None else sel.capitalize()
@@ -1276,60 +1269,68 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     "reason": "Pick pre-partido congelado (snapshot al inicio).",
                 }
 
-            if _eff_total_line is not None and (prob_over is not None or prob_under is not None):
-                _sel_t = "over" if (prob_over or 0) >= (prob_under or 0) else "under"
-                _fpick = _frozen_pick("total", _sel_t, prob_over if _sel_t == "over" else prob_under,
-                                      _eff_total_line, _push_total(_eff_total_line))
-                if _fpick and _missing_total:
-                    two_picks.append(_fpick)
-            _side_options = []
-            if _eff_spread_line is not None:
-                _side_options.append(("spread", "home", home_sp, _eff_spread_line, _push_spread(_eff_spread_line)))
-                _side_options.append(("spread", "away", away_sp, -_eff_spread_line, _push_spread(_eff_spread_line)))
-            _side_options.append(("ml", "home", home_ml, None, 0.0))
-            _side_options.append(("ml", "away", away_ml, None, 0.0))
-            _side_options = [o for o in _side_options if o[2] is not None]
-            if _side_options:
-                _side_options.sort(key=lambda o: (0 if o[0] == "spread" else 1, -float(o[2])))
-                _mkt_s, _sel_s, _p_s, _line_s, _push_s = _side_options[0]
-                _fpick = _frozen_pick(_mkt_s, _sel_s, _p_s, _line_s, _push_s)
-                if _fpick and _missing_side:
-                    two_picks.append(_fpick)
+            def _stored_pair_picks(market, selections, line, line_key=None):
+                if line is None:
+                    return []
+                out = []
+                for selection, probability_key, opposite in selections:
+                    opposite_key = f"{market}:{opposite}"
+                    key = f"{market}:{selection}"
+                    try:
+                        prob_v = float(pred[probability_key])
+                        odds_v = float(_frozen_odds_map[key])
+                        opposite_odds = float(_frozen_odds_map[opposite_key])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if odds_v <= 1.0 or opposite_odds <= 1.0:
+                        continue
+                    p1, p2 = 1.0 / odds_v, 1.0 / opposite_odds
+                    if prob_v <= p1 / (p1 + p2):
+                        continue
+                    ev_v = _frozen_ev_map.get(key)
+                    if ev_v is None:
+                        push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
+                            _push_spread(line) if market == "spread" else 0.0
+                        )
+                        ev_v = _est_ev(prob_v, odds_v, push)
+                    pick_line = -float(line) if market == "spread" and selection == "away" else line
+                    candidate = _frozen_pick(market, selection, prob_v, pick_line, odds_v, ev_v)
+                    if candidate:
+                        out.append(candidate)
+                return out
 
-        # Sin candidatos con cuota (p. ej. slim sin market_lines del día):
-        # servir los picks del análisis en memoria (probabilidad del modelo,
-        # sin odds/EV inventados) en lugar de dejar la tarjeta vacía.
-        if not two_picks and fallback_analysis:
-            for _fp in (fallback_analysis.get("two_picks") or []):
-                if _fp.get("prob") is None:
-                    continue
-                _fp_team = g["home_abbr"] if _fp.get("selection") == "home" else g["away_abbr"]
-                if _fp.get("market") == "ml":
-                    _fp_reason = f"Moneyline {_fp_team} según la proyección del modelo."
-                elif _fp.get("market") == "total" and _fp.get("line") is not None and exp_total_val is not None:
-                    _fp_reason = (
-                        f"El modelo proyecta {float(exp_total_val):.1f} pts frente a "
-                        f"la línea de {float(_fp.get('line')):.1f}."
-                    )
-                else:
-                    _fp_reason = side_reason
-                two_picks.append({
-                    "market": _fp.get("market"),
-                    "selection": _fp.get("selection"),
-                    "label": _fp.get("label") or _fp_team,
-                    "line": _fp.get("line"),
-                    "prob": _fp.get("prob"),
-                    "odds": _fp.get("odds"),
-                    "ev_pct": _fp.get("ev_pct"),
-                    "reason": _fp_reason,
-                })
+            _total_line_frozen = pred["total_line"] if "total_line" in pred.keys() else None
+            _total_frozen = _stored_pair_picks(
+                "total", [("over", "prob_over", "under"), ("under", "prob_under", "over")],
+                _total_line_frozen,
+            )
+            if _total_frozen:
+                _total_pick = max(_total_frozen, key=lambda pick: (pick["ev_pct"], pick["prob"]))
+                two_picks = [_total_pick]
+                _secondary = []
+                for _market, _line_key, _selections in (
+                    ("ml", None, [("home", "prob_home_ml", "away"), ("away", "prob_away_ml", "home")]),
+                    ("spread", "spread_line", [("home", "prob_home_spread", "away"), ("away", "prob_away_spread", "home")]),
+                    ("tt_home", "home_tt_line", [("over", "prob_home_tt_over", "under"), ("under", "prob_home_tt_under", "over")]),
+                    ("tt_away", "away_tt_line", [("over", "prob_away_tt_over", "under"), ("under", "prob_away_tt_under", "over")]),
+                ):
+                    if _market == "ml":
+                        _line_frozen = None
+                    else:
+                        _line_frozen = pred[_line_key] if _line_key in pred.keys() else None
+                    if _market == "ml":
+                        # Moneyline has no line; use the same validated stored pair.
+                        _line_frozen = 0.0
+                    _secondary.extend(_stored_pair_picks(_market, _selections, _line_frozen))
+                if _secondary:
+                    two_picks.append(max(_secondary, key=lambda pick: (pick["ev_pct"], pick["prob"])))
+            for pick in two_picks:
+                pick["frozen"] = True
+                pick["frozen_source"] = "stored_prediction"
 
         # Snapshot en memoria: guardar picks si es pre-partido; recuperarlos
         # congelados si ya está en vivo/final y faltan slots (READ_ONLY sin
         # predicción persistida en la slim).
-        _game_pre_check = _is_pre_game({
-            "status": g["status"], "start_time": g["start_time"], "game_date": g["game_date"],
-        })
         if _game_pre_check and two_picks:
             _nba_snapshot_store(
                 {"game_id": gid, "game_date": g["game_date"]},
@@ -1342,7 +1343,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 # El snapshot pre-partido manda sobre el recálculo en vivo
                 # con cuotas incompletas (no mezclar mercados de momentos distintos).
                 two_picks = [
-                    {**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
+                    {**_sp, "frozen": True, "frozen_source": "recovered_snapshot", "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
                     for _sp in _snap_picks
                 ][:2]
 
@@ -1580,7 +1581,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             if isinstance(_p, dict):
                 _p.update(_settle_pick_fields(_p, g["home_score"], g["away_score"], _is_final_g))
         game_dict["frozen_missing"] = bool(
-            (not _game_pre_check) and (not _pred_stored) and (not two_picks)
+            (not _game_pre_check) and (not two_picks)
         )
         game_dict["frozen_reason"] = (
             "Sin pick congelado registrado" if game_dict["frozen_missing"] else None
@@ -1896,7 +1897,14 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
             try:
                 from tzutil import local_today as _tz_today_overlay
 
-                if date_str == _tz_today_overlay().isoformat() and any(
+                _today_ov = _tz_today_overlay()
+                _in_overlay_window = False
+                try:
+                    _req_d = date.fromisoformat(date_str)
+                    _in_overlay_window = (_today_ov - timedelta(days=2)) <= _req_d <= _today_ov
+                except Exception:
+                    _in_overlay_window = date_str == _today_ov.isoformat()
+                if _in_overlay_window and any(
                     str(g.get("status") or "").lower() != "final" for g in games_rows
                 ):
                     _live_by_id = {}
@@ -1907,11 +1915,18 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     for _g in games_rows:
                         _live = _live_by_id.get(str(_g["game_id"]))
                         if _live:
-                            for _k in ("status", "status_state", "status_detail", "period", "clock",
-                                       "home_score", "away_score", "shots_home", "shots_away",
-                                       "saves_home", "saves_away", "linescores_home", "linescores_away"):
-                                if _live.get(_k) is not None:
-                                    _g[_k] = _live[_k]
+                            _lst = str(_live.get("status_state") or "").lower()
+                            _lstat = str(_live.get("status") or "").lower()
+                            _live_relevant = (
+                                _lst in ("in", "post") or "live" in _lstat or "progress" in _lstat
+                                or "final" in _lstat or ((_live.get("home_score") or 0) > 0 or (_live.get("away_score") or 0) > 0)
+                            )
+                            if _live_relevant:
+                                for _k in ("status", "status_state", "status_detail", "period", "clock",
+                                           "home_score", "away_score", "shots_home", "shots_away",
+                                           "saves_home", "saves_away", "linescores_home", "linescores_away"):
+                                    if _live.get(_k) is not None:
+                                        _g[_k] = _live[_k]
             except Exception:
                 pass
             for game in games_rows:
@@ -3417,7 +3432,7 @@ def _two_picks_with_results(
     spread_line: Optional[float] = None,
     settle: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
-    """Anota `result` (hit/miss/push) en los 2 picks del partido para liquidar
+    """Anota `result` (hit/miss/push) en los picks del partido para liquidar
     X/2 en finalizados. Fuente única para tarjeta, Rendimiento y Aprendizaje.
     `settle` fuerza la liquidación (p. ej. overlay en vivo) aunque no haya fila
     de predicción guardada."""
@@ -3448,32 +3463,6 @@ def _two_picks_with_results(
         pick["result"] = result
         pick["line"] = line
         picks.append(pick)
-    if not picks and not do_settle:
-        # Sin two_picks del análisis (re-cribado por edge/delta o slim sin
-        # líneas en producción): servir Total + mejor Lado por probabilidad
-        # desde los mercados del análisis en memoria, sin fila persistida.
-        _markets = [m for m in (analysis.get("markets") or []) if m.get("prob") is not None]
-        _total_rows = [m for m in _markets if m.get("market") == "total"]
-        _side_rows = [m for m in _markets if m.get("market") in ("ml", "spread")]
-        for _row in (
-            max(_total_rows, key=lambda m: float(m.get("prob") or 0), default=None),
-            max(_side_rows, key=lambda m: float(m.get("prob") or 0), default=None),
-        ):
-            if _row is None:
-                continue
-            picks.append({
-                "market": _row.get("market"),
-                "selection": _row.get("selection"),
-                "label": _row.get("label"),
-                "prob": _row.get("prob"),
-                "odds": _row.get("odds"),
-                "line": _row.get("line"),
-                "ev_pct": _row.get("ev_pct"),
-                "edge_novig": _row.get("edge_novig"),
-                "model_delta": _row.get("model_delta"),
-                "market_line": _row.get("market_line"),
-                "result": None,
-            })
     return picks
 
 
@@ -3682,7 +3671,7 @@ def _game_card(
         if total_odds is None:
             total_odds = (pred_odds.get("total:over") or {}).get("odds") or (pred_odds.get("total:under") or {}).get("odds")
 
-    # EXACTAMENTE 2 picks (Total + mejor Lado) con liquidación X/2 en finalizados.
+    # Hasta 2 picks (+EV): Total primero y el mejor secundario.
     is_final = str(game.get("status") or "").lower() == "final"
     has_score = game.get("home_score") is not None and game.get("away_score") is not None
     two_picks = _two_picks_with_results(
@@ -3921,9 +3910,9 @@ def _game_card(
         "primary_picks": analysis.get("primary_picks") or [],
         "picks": analysis.get("picks") or [],
         "two_picks": two_picks,
-        "frozen_missing": bool((not _is_pre_game(game)) and prediction is None and not two_picks),
+        "frozen_missing": bool((not _is_pre_game(game)) and not two_picks),
         "frozen_reason": ("Sin pick congelado registrado"
-                          if (not _is_pre_game(game)) and prediction is None and not two_picks else None),
+                          if (not _is_pre_game(game)) and not two_picks else None),
         "projection": projection,
         "total_line": total_line,
         "total_odds": total_odds,
@@ -3939,7 +3928,7 @@ def _game_detail(
     settlement = card["settlement"]
     started = not _is_pre_game(game)
     # Unificar en EXACTAMENTE 2 picks (Total + mejor Lado) también en el detalle.
-    picks = card.get("two_picks") or analysis["picks"]
+    picks = card.get("two_picks") or []
     primary_picks = _primary_market_picks(
         picks,
         {

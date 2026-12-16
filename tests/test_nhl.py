@@ -178,8 +178,16 @@ class TestNhlEngine:
         assert p["puck_home"] < p["ml_home"]
         assert p["over"] + p["under"] + p["total_push"] == pytest.approx(1.0, abs=1e-6)
         assert all(m["ev_pct"] is None for m in a["markets"])  # sin cuotas, sin EV inventado
-        assert 1 <= len(a["two_picks"]) <= 2
-        assert all(pk["market"] in ("ml", "puck_line", "total") for pk in a["two_picks"])
+        assert a["two_picks"] == []
+
+    def test_secondary_value_cannot_replace_total_pick(self):
+        a = analyze_nhl(
+            HOME_STRONG, AWAY_WEAK,
+            lines={"spread_home": -1.5},
+            odds={"ml:home": 2.0, "ml:away": 1.7},
+            home_abbr="BOS", away_abbr="FLA",
+        )
+        assert a["two_picks"] == []
 
     def test_total_probability_rises_with_expected_goals(self):
         low = analyze_nhl(

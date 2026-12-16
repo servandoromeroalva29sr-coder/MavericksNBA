@@ -149,7 +149,9 @@ def check_readonly_no_write(tmpdir):
     web_app.READ_ONLY = True
     web_app._NHL_STATE_CACHE.clear()
     try:
-        state = web_app.get_nhl_state({"date": ["2026-12-15"]}, connector=_OfflineConnector())
+        from tzutil import local_today
+        today = local_today().isoformat()
+        state = web_app.get_nhl_state({"date": [today]}, connector=_OfflineConnector())
         ok = len(state.get("games") or []) > 0
         out.append(_check("READ_ONLY", "state NHL desde slim sin red", ok, f"games={len(state.get('games') or [])}"))
     finally:

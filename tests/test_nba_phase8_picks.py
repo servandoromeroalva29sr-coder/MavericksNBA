@@ -1,4 +1,4 @@
-"""Tests Fase 8 — ML y spread con el mismo peso: decide el valor, slot side unico."""
+"""Tests de selección de Total obligatorio y secundario NBA."""
 import sys
 from pathlib import Path
 
@@ -31,33 +31,50 @@ class TestEqualWeight:
         proj = {"exp_margin": 6.0, "exp_total": 230.0}
         rows = [
             _row("ml", "home", 0.62, 12.0, 0.10, odds=1.95),
+            _row("ml", "away", 0.38, -20.0, -0.10, odds=1.95),
             _row("spread", "home", 0.60, 8.0, 0.06, delta=5.0, line=-3.5),
+            _row("spread", "away", 0.40, -20.0, -0.06, delta=-5.0, line=3.5),
             _row("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.0),
+            _row("total", "under", 0.40, -20.0, -0.07, delta=-10.0, line=220.0),
         ]
         picks = _primary_market_picks(rows, proj, limit=2)
         markets = [p["market"] for p in picks]
-        assert markets[0] == "ml" and "spread" not in markets
-        assert markets == ["ml", "total"]
+        assert markets == ["total", "ml"]
 
     def test_spread_wins_side_slot_when_more_valuable(self):
         proj = {"exp_margin": 6.0, "exp_total": 230.0}
         rows = [
             _row("ml", "home", 0.58, 2.0, 0.03, odds=1.95),
+            _row("ml", "away", 0.42, -20.0, -0.03, odds=1.95),
             _row("spread", "home", 0.66, 14.0, 0.12, delta=6.0, line=-2.5),
+            _row("spread", "away", 0.34, -20.0, -0.12, delta=-6.0, line=2.5),
             _row("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.0),
+            _row("total", "under", 0.40, -20.0, -0.07, delta=-10.0, line=220.0),
         ]
         picks = _primary_market_picks(rows, proj, limit=2)
         markets = [p["market"] for p in picks]
-        assert markets[0] == "spread" and "ml" not in markets
+        assert markets == ["total", "spread"]
 
     def test_symmetric_min_edge_gate_for_spread(self):
         proj = {"exp_margin": 6.0, "exp_total": 230.0}
         rows = [
             _row("ml", "home", 0.58, 2.0, 0.01, odds=1.95),          # edge <2pp: fuera
+            _row("ml", "away", 0.42, -20.0, -0.01, odds=1.95),
             _row("spread", "home", 0.66, 14.0, 0.01, delta=6.0, line=-2.5),  # edge <2pp: fuera
+            _row("spread", "away", 0.34, -20.0, -0.01, delta=-6.0, line=2.5),
             _row("total", "over", 0.60, 9.0, 0.07, delta=10.0, line=220.0),
+            _row("total", "under", 0.40, -20.0, -0.07, delta=-10.0, line=220.0),
         ]
         picks = _primary_market_picks(rows, proj, limit=2)
         markets = [p["market"] for p in picks]
         assert "ml" not in markets and "spread" not in markets
         assert markets == ["total"]
+
+    def test_no_total_value_means_no_pick_even_when_side_is_positive(self):
+        rows = [
+            _row("total", "over", 0.48, -5.0, -0.02, line=220.0),
+            _row("total", "under", 0.52, -5.0, 0.02, line=220.0),
+            _row("ml", "home", 0.62, 12.0, 0.10, odds=1.95),
+            _row("ml", "away", 0.38, -20.0, -0.10, odds=1.95),
+        ]
+        assert _primary_market_picks(rows, limit=2) == []

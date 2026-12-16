@@ -1,4 +1,4 @@
-"""Tests producción (Render/slim): picks sin predicción persistida.
+"""Tests de producción (Render/slim): picks sujetos a cuotas y EV válidos.
 
 Reproduce el arranque de Render con nba_slim.db sin filas en
 predictions para la fecha: la portada debe servir picks desde el
@@ -67,15 +67,13 @@ def _mini_db(tmp_path, monkeypatch, with_lines=False):
 
 
 class TestHomepagePicksWithoutPersistedPrediction:
-    def test_no_lines_no_prediction_serves_model_pick(self, tmp_path, monkeypatch):
+    def test_no_lines_no_prediction_does_not_invent_pick(self, tmp_path, monkeypatch):
         db = _mini_db(tmp_path, monkeypatch, with_lines=False)
         try:
             games = get_games_for_date(db, GAME_DATE)
             assert len(games) == 1
             picks = games[0]["two_picks"]
-            assert picks, "sin líneas ni predicción, la tarjeta quedaba vacía"
-            assert picks[0]["prob"] is not None
-            assert picks[0]["market"] in ("ml", "spread", "total")
+            assert picks == []
             # READ_ONLY-safe: no se persistió ninguna predicción.
             assert db.get_prediction(GAME_ID) is None
         finally:
@@ -103,7 +101,7 @@ def _mrow(market, selection, prob, ev, line=None, odds=1.91):
 
 
 class TestGameCardFallbackAndBestEvNone:
-    def test_card_fallback_when_analysis_two_picks_empty(self):
+    def test_card_does_not_fallback_to_unpriced_markets(self):
         game = {"game_id": "g1", "game_date": GAME_DATE,
                 "start_time": f"{GAME_DATE}T21:00:00", "status": "Scheduled",
                 "home_abbr": "CLE", "away_abbr": "SAS",
@@ -131,7 +129,4 @@ class TestGameCardFallbackAndBestEvNone:
         }
         card = _game_card(game, analysis, None)  # no debe explotar por ev_pct None
         assert card["best_ev"] is None
-        assert card["two_picks"], "tarjeta sin picks pese a mercados con probabilidad"
-        markets_out = [p["market"] for p in card["two_picks"]]
-        assert "total" in markets_out
-        assert any(m in ("ml", "spread") for m in markets_out)
+        assert card["two_picks"] == []

@@ -599,18 +599,75 @@ def analyze_nhl(
         _row("tt_away", "under", f"{away_abbr} Team Total Under {away_tt_line:g}", att_under, "tt_away:under", away_tt_line, att_push),
     ]
 
+    def _has_complete_pair(row: Dict[str, Any]) -> bool:
+        opposite = {"home": "away", "away": "home", "over": "under", "under": "over"}.get(
+            str(row.get("selection") or "")
+        )
+        if opposite is None:
+            return False
+        for other in markets:
+            if other["market"] != row["market"] or other["selection"] != opposite:
+                continue
+            try:
+                if float(other.get("odds")) <= 1.0 or float(row.get("odds")) <= 1.0:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if row["market"] == "ml":
+                return True
+            try:
+                if row["market"] == "puck_line":
+                    if abs(float(row["line"]) + float(other["line"])) < 1e-6:
+                        return True
+                elif abs(float(row["line"]) - float(other["line"])) < 1e-6:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    def _eligible(row: Dict[str, Any]) -> bool:
+        try:
+            if float(row.get("odds")) <= 1.0 or float(row.get("ev_pct")) <= 0.0:
+                return False
+        except (TypeError, ValueError):
+            return False
+        if row.get("odds_stale") or not row.get("market_line"):
+            return False
+        if not _has_complete_pair(row):
+            return False
+        opposite = {"home": "away", "away": "home", "over": "under", "under": "over"}.get(
+            str(row.get("selection") or "")
+        )
+        other = next(
+            (
+                item for item in markets
+                if item["market"] == row["market"] and item["selection"] == opposite
+                and _has_complete_pair(item)
+                and (row["market"] == "ml" or (
+                    row["market"] == "puck_line"
+                    and abs(float(row["line"]) + float(item["line"])) < 1e-6
+                    or row["market"] != "puck_line"
+                    and abs(float(row["line"]) - float(item["line"])) < 1e-6
+                ))
+            ),
+            None,
+        )
+        if other is None:
+            return False
+        implied = 1.0 / float(row["odds"])
+        other_implied = 1.0 / float(other["odds"])
+        return float(row.get("prob") or 0.0) > implied / (implied + other_implied)
+
     def _best(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        if not rows:
+        eligible_rows = [row for row in rows if _eligible(row)]
+        if not eligible_rows:
             return None
-        with_odds = [r for r in rows if r.get("odds")]
-        if with_odds:
-            return max(with_odds, key=lambda r: (r.get("ev_pct") if r.get("ev_pct") is not None else -1e9))
-        return max(rows, key=lambda r: float(r.get("prob") or 0.0))
+        return max(eligible_rows, key=lambda row: (float(row["ev_pct"]), float(row.get("prob") or 0.0)))
 
     total_pick = _best([m for m in markets if m["market"] == "total"])
-    side_pick = _best([m for m in markets if m["market"] in ("ml", "puck_line")])
+    side_pick = _best([m for m in markets if m["market"] in ("ml", "puck_line", "tt_home", "tt_away")])
     two_picks: List[Dict[str, Any]] = []
-    for pick_row in (total_pick, side_pick):
+    for pick_row in ((total_pick, side_pick) if total_pick is not None else ()):
         if pick_row is None:
             continue
         two_picks.append({

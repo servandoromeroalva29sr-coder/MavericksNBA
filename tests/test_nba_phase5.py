@@ -56,6 +56,18 @@ class TestClosingWindowParsing:
             db.close()
 
 
+class TestMarketHistorySchema:
+    def test_fresh_database_supports_market_history_queries(self, tmp_path):
+        from database import Database
+
+        db = Database(tmp_path / "fresh.db")
+        try:
+            assert db.get_market_consensus("missing-game") == {}
+            assert db.get_market_lines_history("missing-game") == []
+        finally:
+            db.close()
+
+
 class TestAiAgentIntReturn:
     def test_maintain_handles_int_closing(self, monkeypatch):
         import ai_agent
