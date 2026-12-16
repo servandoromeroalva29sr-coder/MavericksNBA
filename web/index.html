@@ -201,7 +201,7 @@
               {% endif %}
               <div class="odds-row">
                 {% if game.spread_line_num is not none and game.spread_odds %}<span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread }} <span class="odds-val">{{ game.spread_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">SPREAD</span> · Línea pendiente</span>{% endif %}
-                {% if game.total_line is not none and game.total_odds %}<span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">TOTAL</span> · Línea pendiente</span>{% endif %}
+                {% if game.total_line and game.total_line != '—' and game.total_odds %}<span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">TOTAL</span> · Línea pendiente</span>{% endif %}
                 {% if game.ml_home_odds and game.ml_away_odds %}<span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds }} / {{ game.ml_away_odds }}</span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">ML</span> · Línea pendiente</span>{% endif %}
               </div>
               {% if not game.two_picks %}

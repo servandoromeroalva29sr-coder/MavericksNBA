@@ -1287,15 +1287,13 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             )
         elif not _game_pre_check:
             _snap_picks = _nba_snapshot_get(gid, g["game_date"])
-            if _snap_picks:
-                _miss_total = not any(p.get("market") == "total" for p in two_picks)
-                _miss_side = not any(p.get("market") != "total" for p in two_picks)
-                for _sp in _snap_picks:
-                    if _sp.get("market") == "total" and _miss_total:
-                        two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
-                    elif _sp.get("market") != "total" and _miss_side:
-                        two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
-                two_picks = two_picks[:2]
+            if _snap_picks and not any(p.get("frozen") for p in two_picks):
+                # El snapshot pre-partido manda sobre el recálculo en vivo
+                # con cuotas incompletas (no mezclar mercados de momentos distintos).
+                two_picks = [
+                    {**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
+                    for _sp in _snap_picks
+                ][:2]
 
         # Enriquecer razones con métricas avanzadas (pace/ortg/drtg).
         home_pace_v = home_stats["pace"] if home_stats and home_stats["pace"] is not None else None
@@ -3564,15 +3562,13 @@ def _game_card(
         ])
     elif not _is_pre_game(game):
         _snap_picks = _nba_snapshot_get(game.get("game_id"), game.get("game_date"))
-        if _snap_picks:
-            _miss_total = not any((p.get("market") == "total") for p in two_picks)
-            _miss_side = not any((p.get("market") != "total") for p in two_picks)
-            for _sp in _snap_picks:
-                if _sp.get("market") == "total" and _miss_total:
-                    two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
-                elif _sp.get("market") != "total" and _miss_side:
-                    two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
-            two_picks = two_picks[:2]
+        if _snap_picks and prediction is None and not any((p.get("frozen") for p in two_picks)):
+            # Sin predicción persistida, el snapshot pre-partido en memoria
+            # reemplaza al recálculo en vivo con cuotas incompletas.
+            two_picks = [
+                {**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
+                for _sp in _snap_picks
+            ][:2]
 
     from tzutil import format_start_label as _fmt_start_label
 

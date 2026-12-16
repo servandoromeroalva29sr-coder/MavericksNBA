@@ -93,6 +93,58 @@ class TestUiV201NbaHoursAndPills:
         assert 'body[data-density-nba="compact"] .odds-cell' in css
 
 
+class TestV207SnapshotPreference:
+    def test_game_card_live_prefers_memory_snapshot_over_recomputed(self, monkeypatch):
+        import web_app
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)
+        gid = "401910777"
+        web_app._nba_snapshot_store(
+            {"game_id": gid, "game_date": "2026-12-15"},
+            [
+                {"market": "total", "selection": "over", "label": "Over 225.5", "line": 225.5,
+                 "prob": 0.58, "odds": 1.91, "ev_pct": 10.8, "reason": "pre"},
+                {"market": "spread", "selection": "home", "label": "CLE +5.5", "line": 5.5,
+                 "prob": 0.55, "odds": 1.91, "ev_pct": 5.0, "reason": "pre"},
+            ],
+        )
+        try:
+            def _row(market, selection, prob, odds, line=None):
+                return {"market": market, "selection": selection, "key": f"{market}:{selection}",
+                        "label": f"{market} {selection}", "prob": prob, "odds": odds,
+                        "ev_pct": None, "line": line, "market_line": line, "edge_novig": None,
+                        "model_delta": None, "push": 0.0}
+
+            markets = [
+                _row("ml", "away", 0.57, 1.45), _row("ml", "home", 0.43, 2.83),
+                _row("spread", "away", 0.46, 1.91, -5.5), _row("spread", "home", 0.54, 1.91, 5.5),
+                _row("total", "over", 0.42, None, 223.5), _row("total", "under", 0.58, 1.93, 223.5),
+            ]
+            game = {"game_id": gid, "game_date": "2026-12-15",
+                    "start_time": "2026-12-15T20:00:00", "status": "In Progress",
+                    "home_abbr": "CLE", "away_abbr": "SAS", "home_score": 90,
+                    "away_score": 95, "period": 4, "clock": "5:00", "source": "espn"}
+            analysis = {
+                "projection": {"exp_margin": -2.9, "exp_total": 221.7, "home_pts": 109.4, "away_pts": 112.3},
+                "probabilities": {"ml_home": 0.43, "ml_away": 0.57, "over": 0.42, "under": 0.58},
+                "markets": markets, "market_lines": {},
+                "features": {"home": {"wins": 10, "losses": 15}, "away": {"wins": 21, "losses": 5}},
+                "injuries": [], "picks": markets,
+                "two_picks": [{"market": "ml", "selection": "away", "label": "SAS",
+                               "prob": 0.57, "odds": 1.45, "ev_pct": None}],
+            }
+            card = web_app._game_card(game, analysis, None)
+            markets_out = {p.get("market") for p in card["two_picks"]}
+            assert markets_out == {"total", "spread"}  # manda el snapshot, no el ML recalculado
+            assert all(p.get("frozen") for p in card["two_picks"])
+        finally:
+            web_app._NBA_PREGAME_SNAPSHOTS.pop(gid, None)
+
+    def test_total_chip_never_renders_dash_line(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert "game.total_line != '—'" in html
+
+
 class TestV203FrozenPicksAndBake:
     def test_live_game_keeps_frozen_pregame_pick_without_current_lines(self, tmp_path, monkeypatch):
         import web_app
