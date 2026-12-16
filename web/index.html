@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1035">
+  <link rel="stylesheet" href="/style.css?v=1036">
 </head>
 <body>
   <div class="dashboard">
@@ -191,17 +191,24 @@
 
             <!-- Footer: métricas clave y 2 Picks -->
             <div class="card-footer">
+              {% set _bs = game.best_side or {} %}
+              {% if _bs.get('market') %}
               <div class="metrics-row">
-                {% set _bs = game.best_side or {} %}
-                <span class="market-badge {% if _bs.get('market') == 'spread' %}ev-positive{% endif %}">{{ (_bs.get('market') or '—')|upper }}</span>
-                <span class="market-line">{{ _bs.get('selection') or _bs.get('team') or '—' }}</span>
-                <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else '—' }}</span>
+                <span class="market-badge {% if _bs.get('market') == 'spread' %}ev-positive{% endif %}">{{ _bs.get('market')|upper }}</span>
+                <span class="market-line">{{ _bs.get('selection') or _bs.get('team') or '' }}</span>
+                <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else 'EV —' }}</span>
               </div>
+              {% endif %}
               <div class="odds-row">
-                {% if game.spread_line_num is not none %}<span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread }} <span class="odds-val">{{ game.spread_odds or '—' }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">SPREAD</span> · Línea pendiente</span>{% endif %}
-                {% if game.total_line is not none %}<span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds or '—' }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">TOTAL</span> · Línea pendiente</span>{% endif %}
-                {% if game.ml_home_odds or game.ml_away_odds %}<span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds or '—' }} / {{ game.ml_away_odds or '—' }}</span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">ML</span> · Línea pendiente</span>{% endif %}
+                {% if game.spread_line_num is not none and game.spread_odds %}<span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread }} <span class="odds-val">{{ game.spread_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">SPREAD</span> · Línea pendiente</span>{% endif %}
+                {% if game.total_line is not none and game.total_odds %}<span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">TOTAL</span> · Línea pendiente</span>{% endif %}
+                {% if game.ml_home_odds and game.ml_away_odds %}<span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds }} / {{ game.ml_away_odds }}</span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">ML</span> · Línea pendiente</span>{% endif %}
               </div>
+              {% if not game.two_picks %}
+              {% set nj_ns = namespace(n=0, items=[]) %}
+              {% for inj in game.injuries %}{% if inj.status in ['out','doubtful','injured reserve','suspended'] %}{% set nj_ns.n = nj_ns.n + 1 %}{% set _ = nj_ns.items.append(inj.team_abbr ~ ': ' ~ inj.player_name ~ ' (' ~ inj.status|upper ~ ')') %}{% endif %}{% endfor %}
+              <div class="no-picks-banner">Sin picks disponibles{% if nj_ns.n %} · <details class="injuries-compact"><summary>Bajas: {{ nj_ns.n }} OUT · Ver detalle</summary><span class="injury-list">{{ nj_ns.items|join(' · ') }}</span></details>{% endif %}</div>
+              {% endif %}
               <button class="expand-btn" type="button"
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
@@ -282,12 +289,8 @@
                 <span class="empty-text">Sin pick de ML/Spread</span>
               </div>
               {% endif %}
-              {% if not total_pick and not side_pick %}
-              <div class="pick-empty">
-                <span class="empty-text">Sin picks disponibles para este partido</span>
-              </div>
-              {% endif %}
             </div>
+            {% if game.two_picks %}
             <div class="injury-info">
               <strong>⚠️ Bajas:</strong>
               {% set all_inj = [] %}
@@ -297,15 +300,12 @@
                 {% endif %}
               {% endfor %}
               {% if all_inj|length > 0 %}
-                {% if not game.two_picks %}
-                <details class="injuries-compact"><summary>Bajas: {{ all_inj|length }} OUT · Ver detalle</summary><span class="injury-list">{{ all_inj|join(' · ') }}</span></details>
-                {% else %}
                 <span class="injury-list">{{ all_inj|join(' · ') }}</span>
-                {% endif %}
               {% else %}
                 <span class="injury-none">Sin bajas reportadas</span>
               {% endif %}
             </div>
+            {% endif %}
           </div>
           </article>
           {% endfor %}
@@ -768,7 +768,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1045" defer></script>
+  <script src="/app.js?v=1046" defer></script>
 </body>
 </html>
 

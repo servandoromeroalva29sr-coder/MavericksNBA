@@ -12,11 +12,11 @@ sys.path.insert(0, str(BASE_DIR))
 
 
 class TestClosingWindowParsing:
-    def _setup(self, tmp_path, start_time, gid="gc1"):
+    def _setup(self, tmp_path, start_time, gid="gc1", game_date=None):
         from config import local_now
         from database import Database
         db = Database(tmp_path / "mini.db")
-        today = local_now().date().isoformat()
+        today = game_date or local_now().date().isoformat()
         db.upsert_games([{"game_id": gid, "game_date": today, "start_time": start_time,
                           "home_abbr": "MIL", "away_abbr": "PHI", "status": "Scheduled",
                           "source": "espn"}])
@@ -26,8 +26,9 @@ class TestClosingWindowParsing:
 
     def test_time_only_start_time_within_window_captured(self, tmp_path):
         from config import local_now
-        start = (local_now() + timedelta(hours=1)).strftime("%H:%M")
-        db = self._setup(tmp_path, start)
+        soon = local_now() + timedelta(hours=1)
+        start = soon.strftime("%H:%M")
+        db = self._setup(tmp_path, start, game_date=soon.date().isoformat())
         try:
             assert db.capture_closing_for_scheduled() >= 1
             lines = db.get_market_lines("gc1")

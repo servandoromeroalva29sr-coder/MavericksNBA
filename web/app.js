@@ -643,6 +643,7 @@
             <span class="total-val"></span>
           </div>
           <div class="gc-pick" hidden></div>
+          <div class="gc-no-picks" hidden></div>
           <div class="gc-context"></div>
           <div class="gc-actions">
             <button class="gc-action details" type="button">Detalles</button>
@@ -797,6 +798,13 @@
           </div>`;
       } else {
         gcPick.hidden = true;
+        const gcNoPicks = card.querySelector(".gc-no-picks");
+        if (gcNoPicks) {
+          const outInj = (g.injuries || []).filter((inj) => ["out", "doubtful", "injured reserve", "suspended"].includes(String(inj.status || "").toLowerCase()));
+          const nOut = outInj.length || (g.injuries || []).length;
+          gcNoPicks.textContent = `Sin picks disponibles${nOut ? ` · Bajas: ${nOut} OUT` : ""}`;
+          gcNoPicks.hidden = false;
+        }
       }
 
       // Context
@@ -2387,6 +2395,11 @@
     });
     const target = document.querySelector(map[view] || map.schedules);
     if (target) target.hidden = false;
+    // Un solo ítem de sidebar activo según la vista (evita doble resaltado).
+    document.querySelectorAll(".sidebar-left .nav-item").forEach((n) => n.classList.remove("active"));
+    const navTarget = document.querySelector(`[data-side-view="${view}"]`)
+      || (view === "schedules" ? document.querySelector(".sidebar-left .nav-item") : null);
+    if (navTarget) navTarget.classList.add("active");
     if (view === "football") loadFootball();
     if (view === "nhl") loadNhl();
     if (view === "live") loadLiveView();

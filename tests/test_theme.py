@@ -175,6 +175,27 @@ class TestV203FrozenPicksAndBake:
         assert "nhl_daily_bake.py" in wf and "[skip ci]" in wf
 
 
+class TestV204DashesBannerSidebar:
+    def test_no_dash_per_missing_odds_side(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert "ml_home_odds or '—'" not in html
+        assert "game.ml_home_odds and game.ml_away_odds" in html  # ML solo si ambos lados
+        assert "Línea pendiente" in html
+
+    def test_no_picks_one_line_banner(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "no-picks-banner" in html and "no-picks-banner" in css
+        assert "Sin picks disponibles para este partido" not in html  # caja grande eliminada
+        assert "gc-no-picks" in js
+
+    def test_sidebar_single_active_sync(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert 'querySelectorAll(".sidebar-left .nav-item")' in js
+        assert 'classList.remove("active")' in js
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")

@@ -394,6 +394,9 @@ body[data-density-nba="compact"] .gc-total { display: none !important; }
 .odds-pending { color: #ffb703 !important; font-weight: 700; }
 .expand-btn:disabled { cursor: not-allowed; opacity: .55; }
 .injuries-compact summary { cursor: pointer; color: #b8aee0; font-weight: 700; }
+.no-picks-banner { color: #b8aee0; font-size: 12px; font-weight: 700; padding: 6px 2px; }
+.no-picks-banner .injuries-compact { display: inline; }
+.gc-no-picks { color: #b8aee0; font-size: 12px; font-weight: 700; padding: 6px 12px; }
 .picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {

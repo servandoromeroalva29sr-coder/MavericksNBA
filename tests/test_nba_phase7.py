@@ -59,13 +59,14 @@ class TestFreezeConsumer:
 
     def test_freezes_new_iso_and_old_time_only_formats(self):
         conn = self._connector()
-        soon_iso = (datetime.now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+        soon_dt = datetime.now() + timedelta(hours=1)
+        soon_iso = soon_dt.strftime("%Y-%m-%dT%H:%M:%S")
         today = datetime.now().date().isoformat()
-        soon_time = (datetime.now() + timedelta(hours=1)).strftime("%H:%M")
+        soon_time = soon_dt.strftime("%H:%M")
         far_iso = (datetime.now() + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S")
         conn._freeze_upcoming_games([
             {"game_id": "new_iso", "status": "Scheduled", "game_date": today, "start_time": soon_iso},
-            {"game_id": "old_fmt", "status": "Scheduled", "game_date": today, "start_time": soon_time},
+            {"game_id": "old_fmt", "status": "Scheduled", "game_date": soon_dt.date().isoformat(), "start_time": soon_time},
             {"game_id": "far_away", "status": "Scheduled", "game_date": today, "start_time": far_iso},
             {"game_id": "no_time", "status": "Scheduled", "game_date": today, "start_time": None},
         ])
