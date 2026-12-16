@@ -370,8 +370,27 @@ img { max-width: 100%; display: block; }
 }
 
 #date-picker {
-  display: none;
+  display: inline-block;
+  background: #150f33;
+  border: 1px solid #2c1f5e;
+  color: #b8aee0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  max-width: 152px;
+  color-scheme: dark;
 }
+#date-picker:focus { border-color: #ff2a85; outline: none; }
+.date-pill.active {
+  background: linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+}
+body[data-density-nba="compact"] .odds-row,
+body[data-density-nba="compact"] .metrics-row,
+body[data-density-nba="compact"] .odds-cell,
+body[data-density-nba="compact"] .gc-total { display: none !important; }
 
 .chip-group {
   display: flex;

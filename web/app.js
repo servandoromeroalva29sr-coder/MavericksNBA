@@ -114,8 +114,14 @@
     return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
   }
   function clockText(g) {
-    const m = String(g?.time||"").match(/(\d{1,2}:\d{2})/);
-    return m ? m[1] : (g?.time || "--:--");
+    if (g?.start_time_label) return g.start_time_label;
+    const raw = String(g?.start_time || g?.time || "");
+    const m = raw.match(/T(\d{1,2}):(\d{2})/) || raw.match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return "Hora por confirmar";
+    let h = Number(m[1]);
+    const suffix = h >= 12 ? "p.m." : "a.m.";
+    h = h % 12 || 12;
+    return `${h}:${m[2]} ${suffix}`;
   }
   function statusInfo(s) {
     const v = String(s||"").toLowerCase();
@@ -1659,6 +1665,12 @@
     if (selected.getTime() === today.getTime()) lbl.textContent = "Hoy";
     else if (selected.getTime() === tomorrow.getTime()) lbl.textContent = "Mañana";
     else lbl.textContent = selected.toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+    const yest = new Date(today);
+    yest.setDate(yest.getDate() - 1);
+    const fmtKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    document.querySelector('[data-dir="prev"]')?.classList.toggle("active", iso === fmtKey(yest));
+    lbl.classList.toggle("active", iso === fmtKey(today));
+    document.querySelector('[data-dir="next"]')?.classList.toggle("active", iso === fmtKey(tomorrow));
   }
 
   $$(".date-btn").forEach(btn => {
@@ -2812,7 +2824,21 @@
     if (typeof renderNhlAuditPanel === "function") renderNhlAuditPanel();
   }
 
+  function syncNhlDatePills() {
+    const todayIso = nhlTodayLocal || dateKey();
+    const parts = todayIso.split("-").map(Number);
+    if (parts.length !== 3 || parts.some(Number.isNaN)) return;
+    const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const base = new Date(parts[0], parts[1] - 1, parts[2]);
+    const yest = new Date(base); yest.setDate(yest.getDate() - 1);
+    const tom = new Date(base); tom.setDate(tom.getDate() + 1);
+    document.getElementById("nhl-prev")?.classList.toggle("active", nhlDate === fmt(yest));
+    document.getElementById("nhl-today")?.classList.toggle("active", nhlDate === todayIso);
+    document.getElementById("nhl-next")?.classList.toggle("active", nhlDate === fmt(tom));
+  }
+
   async function loadNhl() {
+    syncNhlDatePills();
     const box = document.getElementById("nhl-matches");
     const dateInput = document.getElementById("nhl-date");
     if (dateInput && dateInput.value !== nhlDate) dateInput.value = nhlDate;
@@ -2823,6 +2849,7 @@
       nhlGames = data.games || [];
       nhlAudit = data.audit || { n_predictions: 0, n_settled: 0, synthesized: !!data.synthesized };
       nhlTodayLocal = data.today_local || nhlTodayLocal;
+      syncNhlDatePills();
       if (!nhlDateTouched && nhlTodayLocal && nhlTodayLocal !== nhlDate) {
         nhlDate = nhlTodayLocal;
         if (dateInput) dateInput.value = nhlDate;

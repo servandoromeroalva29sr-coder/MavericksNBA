@@ -1278,10 +1278,13 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 })
             return out
 
+        from tzutil import format_start_label as _fmt_start_label_game
+
         game_dict: Dict[str, Any] = {
             "game_id": gid,
             "game_date": g["game_date"],
             "start_time": _time_only(g["start_time"] or ""),
+            "start_time_label": _fmt_start_label_game(g["start_time"]),
             "status": _norm_status(g["status"]),
             "home_score": g["home_score"],
             "away_score": g["away_score"],
@@ -3404,13 +3407,16 @@ def _game_card(
     
     # Consensus data
     consensus = analysis.get("consensus") or {}
-    
+
+    from tzutil import format_start_label as _fmt_start_label
+
     return {
         "game_id": game["game_id"],
         "date": game.get("game_date"),
         # start_time en BD ya es ISO completo (Fase 7); la UI muestra HH:MM.
         # _time_only tambien deja pasar registros viejos solo-hora intactos.
         "time": _time_only(str(game.get("start_time") or "")),
+        "start_time_label": _fmt_start_label(game.get("start_time")),
         "home": game["home_abbr"],
         "away": game["away_abbr"],
         "home_name": team_name(game["home_abbr"]),

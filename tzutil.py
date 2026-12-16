@@ -39,8 +39,11 @@ def local_today(tz=None) -> date:
 def parse_instant_utc(value) -> Optional[datetime]:
     """Parsea un instante ISO a datetime aware en UTC.
 
-    Acepta sufijo Z, offsets explícitos y naive (se asumen UTC, como
-    vienen los timestamps de ESPN). Devuelve None si no es parseable."""
+    Acepta sufijo Z, offsets explícitos y naive. Los naive guardados por
+    los conectores son hora pared del servidor de sincronización
+    (MAVERICKS_TZ en este proyecto), así que se interpretan en esa zona
+    —no como UTC— para que las etiquetas no se desplacen al servir la
+    slim desde un contenedor UTC. Devuelve None si no es parseable."""
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -51,7 +54,7 @@ def parse_instant_utc(value) -> Optional[datetime]:
         except ValueError:
             return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=get_tz())
     return dt.astimezone(timezone.utc)
 
 

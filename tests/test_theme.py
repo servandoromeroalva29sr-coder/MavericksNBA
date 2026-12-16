@@ -39,6 +39,60 @@ class TestNewLogoAssets:
         assert ".logo-img" in css and "border-radius: 50%" in css
         assert "::-webkit-scrollbar-thumb" in css
 
+class TestUiV201NbaHoursAndPills:
+    def test_nba_card_start_time_label_caracas(self, tmp_path, monkeypatch):
+        import web_app
+        from database import Database
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)  # default America/Caracas
+        path = tmp_path / "mini.db"
+        db = Database(path)
+        try:
+            db.execute(
+                "INSERT OR IGNORE INTO teams(team_id, abbreviation, full_name, city) "
+                "VALUES (1, 'CLE', 'Cleveland Cavaliers', 'Cleveland'), "
+                "(2, 'SAS', 'San Antonio Spurs', 'San Antonio')"
+            )
+            db.save_team_stats([
+                {"team_abbr": "CLE", "as_of_date": "2026-12-14", "season": "2026-27",
+                 "gp": 25, "wins": 10, "losses": 15, "pts_pg": 112.0, "pace": 101.0,
+                 "ortg": 112.0, "drtg": 114.0, "efg_pct": 52.0, "tov_pct": 14.0,
+                 "source": "espn-public", "l5_wins": 2, "l5_losses": 3},
+                {"team_abbr": "SAS", "as_of_date": "2026-12-14", "season": "2026-27",
+                 "gp": 26, "wins": 21, "losses": 5, "pts_pg": 116.0, "pace": 101.0,
+                 "ortg": 116.0, "drtg": 110.0, "efg_pct": 54.0, "tov_pct": 13.0,
+                 "source": "espn-public", "l5_wins": 4, "l5_losses": 1},
+            ])
+            db.upsert_games([{
+                "game_id": "401910115", "game_date": "2026-12-15",
+                # naive = hora pared del servidor de sync (Caracas): 8:00 p.m.
+                "start_time": "2026-12-15T20:00:00",
+                "home_abbr": "CLE", "away_abbr": "SAS", "status": "Scheduled",
+                "source": "espn",
+            }])
+            monkeypatch.setattr(web_app, "DB_PATH", path)
+            games = web_app.get_games_for_date(db, "2026-12-15")
+            assert games and games[0]["start_time_label"] == "8:00 p.m. (UTC-4)"
+            assert "00:00" not in games[0]["start_time_label"]
+        finally:
+            db.close()
+
+    def test_pills_active_calendar_and_compact_markets(self):
+        import re
+
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "Hora por confirmar" in js and "Hora por confirmar" in html
+        assert js.count('classList.toggle("active"') >= 2  # NBA + NHL sync de píldoras
+        assert "syncNhlDatePills" in js
+        assert ".date-pill.active" in css
+        picker_rule = re.search(r"#date-picker\s*\{([^}]*)\}", css)
+        assert picker_rule and "display: none" not in picker_rule.group(1)  # calendario visible
+        assert 'body[data-density-nba="compact"] .odds-row' in css
+        assert 'body[data-density-nba="compact"] .odds-cell' in css
+
+
 class TestUiV2DensityAndStrips:
     def test_date_pills_and_density_toggles_present(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
