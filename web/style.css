@@ -12,8 +12,8 @@
   --accent-green: #ff8a00;
   --accent-green-dim: rgba(255, 42, 133, 0.12);
   --accent-green-strong: #ff2a85;
-  --text-main: #F5F2FF;
-  --text-muted: #B8AEE0;
+  --text-main: #F2F7FF;
+  --text-muted: #B7C9E6;
   --text-faint: #6F6795;
   --card-border: #2C1F5E;
   --card-border-hover: rgba(255, 42, 133, 0.35);
@@ -444,14 +444,14 @@ body {
 .dashboard-float {
   position: relative;
   z-index: 2;
-  background: rgba(14, 10, 38, 0.78);
-  border: 1px solid rgba(255,255,255,.08);
+  background: linear-gradient(180deg, rgba(154,216,255,.06), transparent 28%), var(--glass-bg);
+  border: 1px solid var(--glass-border);
   border-radius: 22px;
   padding: 14px 16px;
   margin: 10px 12px 18px;
-  backdrop-filter: blur(16px) saturate(130%);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
-  box-shadow: 0 0 0 1px rgba(255,42,133,.18), 0 24px 60px rgba(0,0,0,.55), 0 0 36px rgba(255,42,133,.10);
+  backdrop-filter: blur(6px) saturate(135%);
+  -webkit-backdrop-filter: blur(6px) saturate(135%);
+  box-shadow: 0 0 0 1px rgba(125,249,255,.20), var(--glass-glow);
 }
 @media (min-width: 1100px) {
   .games-section.dashboard-float {
@@ -498,6 +498,49 @@ body {
   .games-section.dashboard-float { grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr); }
 }
 #nba-audit-panel:empty, .nhl-audit-panel:empty { display: none; }
+/* ===== v2.1.2: paleta portal cian/plata + glass transparente + anclaje al contenido ===== */
+:root {
+  --portal-cyan: #7df9ff;
+  --portal-ice: #9ad8ff;
+  --portal-silver: #dbe7ff;
+  --glass-bg: rgba(6, 12, 26, 0.42);
+  --glass-card: rgba(8, 16, 34, 0.48);
+  --glass-inner: rgba(6, 12, 26, 0.66);
+  --glass-border: rgba(154, 216, 255, 0.20);
+  --glass-border-strong: rgba(125, 249, 255, 0.40);
+  --glass-glow: 0 0 40px rgba(125, 249, 255, 0.12), 0 20px 60px rgba(0, 0, 0, 0.52);
+  --content-offset: var(--sidebar-w);
+}
+body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
+.game-card {
+  background: var(--glass-card);
+  border: 1px solid rgba(154,216,255,.16);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.game-card:hover { border-color: rgba(125,249,255,.42); box-shadow: 0 0 24px rgba(125,249,255,.12); }
+.picks-panel, .gc-picks-panel { background: var(--glass-inner); }
+.football-pick-card { background: rgba(6, 11, 24, 0.62); }
+.odds-row, .metrics-row, .gc-total { background: rgba(6, 11, 24, 0.50); }
+.top-nav {
+  background: rgba(7, 13, 28, 0.52);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgba(154,216,255,.14);
+}
+.sidebar-left { border-right: 1px solid rgba(125,249,255,.12); }
+.dashboard-portal-layer {
+  left: var(--content-offset);
+  right: 0;
+  margin-inline: auto;
+  transform: translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
+  opacity: .82;
+  filter: brightness(1.08) contrast(1.04) drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
+  transition: left .25s ease;
+}
+@media (max-width: 900px) {
+  .dashboard-portal-layer { left: 0; }
+}
 .picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {

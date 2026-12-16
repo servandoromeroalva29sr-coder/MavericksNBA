@@ -347,7 +347,7 @@ class TestUiV21PortalFloat:
         for needle in ("@keyframes portal-spin", "@keyframes portal-pulse",
                        "@keyframes portal-counter-spin", "prefers-reduced-motion",
                        ".dashboard-float", ".dashboard-portal-layer",
-                       "minmax(0, 1.65fr)", "backdrop-filter: blur(16px)"):
+                       "minmax(0, 1.55fr)", "blur(6px)"):
             assert needle in css, needle
 
     def test_parallax_js_present(self):
@@ -360,8 +360,8 @@ class TestUiV211FloatSidebarBento:
     def test_float_panel_glass_without_brand_fill(self):
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
         assert "background-clip: padding-box" not in css  # sin relleno gradiente de fondo
-        assert "rgba(14, 10, 38, 0.78)" in css  # glass índigo del float
-        assert "0 0 0 1px rgba(255,42,133,.18)" in css  # borde fino neón
+        assert "var(--glass-bg)" in css and "rgba(6, 12, 26, 0.42)" in css  # glass portal del float
+        assert "0 0 0 1px rgba(125,249,255,.20)" in css  # borde fino cian portal
 
     def test_sidebar_collapsed_rail_and_mobile_drawer(self):
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
@@ -378,6 +378,29 @@ class TestUiV211FloatSidebarBento:
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
         assert "bento-single" in css and "bento-single" in js
         assert "minmax(0, 1.55fr) minmax(300px, 0.85fr)" in css
+
+
+class TestUiV212PortalPaleta:
+    def test_glass_tokens_and_float_transparency(self):
+        import re
+
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "--glass-bg: rgba(6, 12, 26, 0.42)" in css
+        assert "--portal-cyan: #7df9ff" in css and "--portal-ice: #9ad8ff" in css
+        assert "154, 216, 255" in css or "154,216,255" in css
+        float_rule = re.search(r"\.dashboard-float\s*\{([^}]*)\}", css)
+        assert float_rule and "blur(6px)" in float_rule.group(1)
+        assert "rgba(14, 10, 38, 0.78)" not in css  # fondo opaco anterior reemplazado
+
+    def test_portal_anchored_to_content_offset(self):
+        import re
+
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "--content-offset: var(--sidebar-w)" in css
+        assert "--content-offset: var(--sidebar-w-collapsed)" in css
+        layer_rules = re.findall(r"\.dashboard-portal-layer\s*\{([^}]*)\}", css)
+        assert any("left: var(--content-offset)" in r for r in layer_rules)
+        assert any("right: 0" in r for r in layer_rules)
 
 
 class TestUiV202ScheduledScoreBadgeCompact:
