@@ -638,6 +638,36 @@ body { -webkit-tap-highlight-color: transparent; }
   body[data-density-nba="compact"] .no-picks-banner { display: none !important; }
   body[data-density-nba="compact"] .gc-no-picks { display: none !important; }
 }
+/* ===== v2.1.8: fecha limpia desktop + trends/atajos bajo el Bento ===== */
+@media (min-width: 901px) {
+  #date-label { display: none; }
+  #nba-trends { grid-column: 1 / -1; }
+  #nba-shortcuts { grid-column: 1 / -1; }
+}
+#date-picker.active { border-color: #ff2a85; color: #f5f2ff; }
+body[data-density-nba="compact"] .quarters-table,
+body[data-density-nba="compact"] .sc-quarters { display: none !important; }
+/* ===== v2.1.8: portal centrado en viewport + fecha limpia + compacto total ===== */
+.dashboard-portal-layer {
+  top: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+}
+.dashboard-portal-img { max-height: 94vh; }
+@media (min-width: 901px) {
+  #date-label { display: none; }
+  .games-section.dashboard-float { grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr); }
+  #nba-trends { grid-column: 1 / -1; }
+  #nba-shortcuts { grid-column: 1 / -1; }
+}
+#date-picker.active { border-color: #ff2a85; color: #f5f2ff; }
+body[data-density-nba="compact"] .quarters-table,
+body[data-density-nba="compact"] .sc-quarters { display: none !important; }
+.nba-shortcuts-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+@media (max-width: 900px) {
+  .dashboard-portal-layer { left: 0; }
+}
 /* ===== v2.1.6: móvil real — un solo menú, fecha sin solapes, compacto horizontal ===== */
 @media (max-width: 900px) {
   #menu-toggle { display: none !important; }

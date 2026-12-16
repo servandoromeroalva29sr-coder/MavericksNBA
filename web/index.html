@@ -106,6 +106,7 @@
             <input id="date-picker" type="date" aria-label="Seleccionar fecha">
             <button class="date-nav date-pill" data-dir="next" aria-label="Mañana">Mañana</button>
           </div>
+          <button class="date-nav date-pill" id="date-today-pill" type="button">Hoy</button>
         </div>
 
         <div class="chip-group">
@@ -216,13 +217,13 @@
               {% if not game.two_picks %}
               {% set nj_ns = namespace(n=0, items=[]) %}
               {% for inj in game.injuries %}{% if inj.status in ['out','doubtful','injured reserve','suspended'] %}{% set nj_ns.n = nj_ns.n + 1 %}{% set _ = nj_ns.items.append(inj.team_abbr ~ ': ' ~ inj.player_name ~ ' (' ~ inj.status|upper ~ ')') %}{% endif %}{% endfor %}
-              <div class="no-picks-banner">Sin picks disponibles{% if nj_ns.n %} · <details class="injuries-compact"><summary>Bajas: {{ nj_ns.n }} OUT · Ver detalle</summary><span class="injury-list">{{ nj_ns.items|join(' · ') }}</span></details>{% endif %}</div>
+              <div class="no-picks-banner">{% if game.frozen_missing %}Sin pick congelado registrado{% else %}Sin picks disponibles{% endif %}{% if nj_ns.n %} · <details class="injuries-compact"><summary>Bajas: {{ nj_ns.n }} OUT · Ver detalle</summary><span class="injury-list">{{ nj_ns.items|join(' · ') }}</span></details>{% endif %}</div>
               {% endif %}
               <button class="expand-btn" type="button"
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
                       aria-controls="picks-{{ game.game_id }}"{% if not game.two_picks %} disabled{% endif %}>
-                {% if game.two_picks %}<span class="arrow">▼</span> {{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% else %}Sin picks{% endif %}
+                {% set _posn = game.two_picks|selectattr('ev_pct', 'ne', none)|selectattr('ev_pct', 'gt', 0)|list|length %}{% if game.two_picks and _posn %}<span class="arrow">▼</span> {{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% elif game.two_picks %}<span class="arrow">▼</span> Sin picks +EV{% else %}Sin picks{% endif %}
               </button>
             </div>
 
@@ -323,6 +324,19 @@
         {% if not games %}
         <div class="empty-state">No hay partidos programados para esta fecha</div>
         {% endif %}
+        <div id="nba-trends" class="trends-grid">
+          <div class="trend-card"><h3>Forma reciente</h3><div class="empty-state">Sin datos</div></div>
+          <div class="trend-card"><h3>Cruces de hoy</h3><div class="empty-state">Sin cruces</div></div>
+          <div class="trend-card"><h3>+EV / Alertas</h3><div class="empty-state">Sin picks +EV hoy</div></div>
+        </div>
+        <div id="nba-shortcuts" class="combo-strip nba-shortcuts-row">
+          <span class="nhl-parley-title">Accesos rápidos</span>
+          <button type="button" class="sport-pill" data-nav-view="standings">Tabla de Posiciones</button>
+          <button type="button" class="sport-pill" data-nav-view="h2h">Enfrentamientos / H2H</button>
+          <button type="button" class="sport-pill" data-nav-view="matchups">Matchups</button>
+          <button type="button" class="sport-pill" data-nav-view="performance">Rendimiento</button>
+          <button type="button" class="sport-pill" data-nav-view="live">En Vivo</button>
+        </div>
       </section>
 
       <section id="football-view" class="view-section" hidden>

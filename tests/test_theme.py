@@ -522,6 +522,52 @@ class TestUiV217MobileReal:
         assert 'body[data-density-nba="compact"] .gc-no-picks { display: none !important; }' in css
 
 
+class TestUiV218PortalCentradoFechaTrends:
+    def test_portal_centered_in_viewport(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "place-items: center" in css
+        assert ".dashboard-portal-layer" in css
+
+    def test_clean_date_row_and_trends_modules(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert 'id="date-today-pill"' in html
+        assert "#date-label { display: none; }" in css  # desktop: solo input pill
+        assert 'id="nba-trends"' in html and 'data-nav-view="standings"' in html
+        assert "renderNbaTrends" in js and "date-today-pill" in js
+        assert 'body[data-density-nba="compact"] .quarters-table' in css
+
+    def test_nba_final_without_snapshot_marks_frozen_missing(self, tmp_path, monkeypatch):
+        import web_app
+        from database import Database
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)
+        path = tmp_path / "mini218.db"
+        db = Database(path)
+        gid = "401910218"
+        try:
+            db.execute(
+                "INSERT OR IGNORE INTO teams(team_id, abbreviation, full_name, city) "
+                "VALUES (1, 'CLE', 'Cleveland Cavaliers', 'Cleveland'), "
+                "(2, 'SAS', 'San Antonio Spurs', 'San Antonio')"
+            )
+            db.upsert_games([{
+                "game_id": gid, "game_date": "2026-12-15",
+                "start_time": "2026-12-15T20:00:00",
+                "home_abbr": "CLE", "away_abbr": "SAS", "status": "Final",
+                "home_score": 113, "away_score": 117, "source": "espn",
+            }])
+            web_app._NBA_PREGAME_SNAPSHOTS.pop(gid, None)
+            monkeypatch.setattr(web_app, "DB_PATH", path)
+            games = web_app.get_games_for_date(db, "2026-12-15")
+            assert games[0]["frozen_missing"] is True
+            assert games[0]["frozen_reason"] == "Sin pick congelado registrado"
+            assert games[0]["two_picks"] == []
+        finally:
+            db.close()
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")

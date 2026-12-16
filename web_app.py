@@ -1527,9 +1527,14 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "away_score": h2h["away_score"],
             })
         game_dict["h2h"] = h2h_list
-        
-        result.append(game_dict)
+        game_dict["frozen_missing"] = bool(
+            (not _game_pre_check) and (not _pred_stored) and (not two_picks)
+        )
+        game_dict["frozen_reason"] = (
+            "Sin pick congelado registrado" if game_dict["frozen_missing"] else None
+        )
 
+        result.append(game_dict)
     # Add matchup details for each game
     for game in result:
         matchup = get_matchup_details(db, game["game_id"])
@@ -3729,6 +3734,9 @@ def _game_card(
         "primary_picks": analysis.get("primary_picks") or [],
         "picks": analysis.get("picks") or [],
         "two_picks": two_picks,
+        "frozen_missing": bool((not _is_pre_game(game)) and prediction is None and not two_picks),
+        "frozen_reason": ("Sin pick congelado registrado"
+                          if (not _is_pre_game(game)) and prediction is None and not two_picks else None),
         "projection": projection,
         "total_line": total_line,
         "total_odds": total_odds,

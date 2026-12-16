@@ -808,7 +808,7 @@
         const aTrend = teamTrend(covers, g.away);
         gcPick.innerHTML = `
           <button class="gc-expand" data-id="${g.game_id}" aria-expanded="${open}" type="button">
-                <span class="exp-arrow">${open?"▲":"▼"}</span> ${orderedPicks.length} pick${orderedPicks.length !== 1 ? "s" : ""} · ${pickSummary}${orderedPicks.some((p) => p.frozen) ? " · Congelado" : ""}
+                <span class="exp-arrow">${open?"▲":"▼"}</span> ${orderedPicks.some((p) => p.ev_pct != null && Number(p.ev_pct) > 0) ? `${orderedPicks.length} pick${orderedPicks.length !== 1 ? "s" : ""}` : "Sin picks +EV"} · ${pickSummary}${orderedPicks.some((p) => p.frozen) ? " · Congelado" : ""}
           </button>
           <div class="gc-picks-panel" data-id="${g.game_id}" ${open?"":"hidden"}>
             <div class="gc-trends">
@@ -825,7 +825,9 @@
         if (gcNoPicks) {
           const outInj = (g.injuries || []).filter((inj) => ["out", "doubtful", "injured reserve", "suspended"].includes(String(inj.status || "").toLowerCase()));
           const nOut = outInj.length || (g.injuries || []).length;
-          gcNoPicks.textContent = `Sin picks disponibles${nOut ? ` · Bajas: ${nOut} OUT` : ""}`;
+          gcNoPicks.textContent = g.frozen_missing
+            ? (g.frozen_reason || "Sin pick congelado registrado")
+            : `Sin picks disponibles${nOut ? ` · Bajas: ${nOut} OUT` : ""}`;
           gcNoPicks.hidden = false;
         }
       }
@@ -1705,6 +1707,8 @@
     if (window.innerWidth < 900) {
       lbl.textContent = `${selected.getDate()}/${selected.getMonth() + 1}`;
     }
+    document.getElementById("date-today-pill")?.classList.toggle("active", iso === fmtKey(today));
+    dp?.classList.toggle("active", !(iso === fmtKey(today) || iso === fmtKey(yest) || iso === fmtKey(tomorrow)));
   }
 
   $$(".date-btn").forEach(btn => {
@@ -3346,6 +3350,7 @@
       const auditPanel = document.getElementById("nba-audit-panel");
       if (auditPanel) {
         auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} picks disponibles` : "Sin picks disponibles"}</span>`;
+        renderNbaTrends(data);
       }
       const floatSection = document.querySelector(".games-section.dashboard-float");
       if (floatSection) {
@@ -3403,6 +3408,41 @@
     });
   }
   initSidebar();
+
+  // ---- v2.1.8: píldora Hoy, atajos rápidos y tendencias NBA ----
+  document.getElementById("date-today-pill")?.addEventListener("click", () => {
+    state.date = dateKey();
+    state.days = 1;
+    syncDateLabel();
+    getState();
+  });
+  document.getElementById("nba-shortcuts")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-nav-view]");
+    if (!btn) return;
+    document.querySelector(`[data-side-view="${btn.dataset.navView}"]`)?.click();
+  });
+
+  function renderNbaTrends(data) {
+    const box = document.getElementById("nba-trends");
+    if (!box || !data) return;
+    const games = data.games || [];
+    const abbrOf2 = (g, side) => String(g[`${side}_abbr`] || (typeof g[side] === "string" ? g[side] : ((g[side] || {}).abbr)) || "");
+    const byDiff = [...games].sort((a, b) => Math.abs(((b.projection || {}).exp_margin) || 0) - Math.abs(((a.projection || {}).exp_margin) || 0)).slice(0, 4);
+    const formaRows = byDiff.length
+      ? byDiff.map((g) => `<div class="trend-row"><span>${esc(abbrOf2(g, "away"))} @ ${esc(abbrOf2(g, "home"))}</span><b>Δ ${Number(((g.projection || {}).exp_margin) || 0).toFixed(1)}</b></div>`).join("") : "";
+    const crucesRows = games.length
+      ? games.slice(0, 4).map((g) => `<div class="trend-row"><span>${esc(abbrOf2(g, "away"))} vs ${esc(abbrOf2(g, "home"))}</span><b>${esc(g.start_time_label || "")}</b></div>`).join("") + `<div class="trend-row"><span>Detalle H2H en Enfrentamientos</span></div>` : "";
+    const evPicks = [];
+    games.forEach((g) => (g.two_picks || []).forEach((p) => {
+      if (p.ev_pct != null && Number(p.ev_pct) > 0) evPicks.push({ g, p });
+    }));
+    evPicks.sort((a, b) => Number(b.p.ev_pct) - Number(a.p.ev_pct));
+    const evRows = evPicks.length
+      ? evPicks.slice(0, 4).map(({ p }) => `<div class="trend-row"><span>${esc(p.selection_label || p.label || "")}</span><b>EV +${Number(p.ev_pct).toFixed(1)}%</b></div>`).join("")
+      : `<div class="trend-row"><span>Sin picks +EV hoy</span></div>`;
+    const card = (title, rows) => `<div class="trend-card"><h3>${title}</h3>${rows || `<div class="empty-state">Sin datos</div>`}</div>`;
+    box.innerHTML = card("Forma reciente", formaRows) + card("Cruces de hoy", crucesRows) + card("+EV / Alertas", evRows);
+  }
 
   document.querySelectorAll(".sub-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
