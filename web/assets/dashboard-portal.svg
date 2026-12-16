@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-label="Portal mecánico MAVERICKS">
+  <defs>
+    <linearGradient id="steel" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="35%" stop-color="#cbd5e1"/>
+      <stop offset="55%" stop-color="#64748b"/>
+      <stop offset="75%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="steel-dark" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#94a3b8"/>
+      <stop offset="50%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#cbd5e1"/>
+    </linearGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7df9ff"/>
+      <stop offset="35%" stop-color="#38bdf8"/>
+      <stop offset="70%" stop-color="#0b0820"/>
+      <stop offset="100%" stop-color="#050310"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="55%" stop-color="#050310" stop-opacity="0"/>
+      <stop offset="82%" stop-color="#0ea5e9" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#050310" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- fondo profundo (se funde con pantalla vía mix-blend + máscara CSS) -->
+  <circle cx="400" cy="400" r="398" fill="#03020a"/>
+  <circle cx="400" cy="400" r="398" fill="url(#halo)"/>
+
+  <!-- engranaje exterior -->
+  <circle cx="400" cy="400" r="352" fill="none" stroke="url(#steel)" stroke-width="30" stroke-dasharray="22 13" opacity="0.95"/>
+  <circle cx="400" cy="400" r="332" fill="none" stroke="url(#steel-dark)" stroke-width="14"/>
+  <circle cx="400" cy="400" r="316" fill="none" stroke="#7df9ff" stroke-width="3" stroke-dasharray="4 10" opacity="0.85"/>
+
+  <!-- radios / spokes -->
+  <g stroke="url(#steel)" stroke-width="10" stroke-linecap="round" opacity="0.75">
+    <line x1="400" y1="400" x2="400" y2="118"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(30 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(60 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(90 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(120 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(150 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(180 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(210 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(240 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(270 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(300 400 400)"/>
+    <line x1="400" y1="400" x2="400" y2="118" transform="rotate(330 400 400)"/>
+  </g>
+
+  <!-- pernos -->
+  <g fill="#e2e8f0">
+    <circle cx="400" cy="104" r="11"/><circle cx="548" cy="144" r="11"/><circle cx="656" cy="252" r="11"/>
+    <circle cx="696" cy="400" r="11"/><circle cx="656" cy="548" r="11"/><circle cx="548" cy="656" r="11"/>
+    <circle cx="400" cy="696" r="11"/><circle cx="252" cy="656" r="11"/><circle cx="144" cy="548" r="11"/>
+    <circle cx="104" cy="400" r="11"/><circle cx="144" cy="252" r="11"/><circle cx="252" cy="144" r="11"/>
+  </g>
+  <g fill="#38bdf8">
+    <circle cx="400" cy="104" r="4"/><circle cx="696" cy="400" r="4"/><circle cx="400" cy="696" r="4"/><circle cx="104" cy="400" r="4"/>
+  </g>
+
+  <!-- anillos internos -->
+  <circle cx="400" cy="400" r="264" fill="none" stroke="url(#steel)" stroke-width="22"/>
+  <circle cx="400" cy="400" r="238" fill="none" stroke="#9ad8ff" stroke-width="4" stroke-dasharray="26 14" opacity="0.9"/>
+  <circle cx="400" cy="400" r="206" fill="none" stroke="url(#steel-dark)" stroke-width="16"/>
+  <circle cx="400" cy="400" r="178" fill="none" stroke="#f8fafc" stroke-width="3" stroke-dasharray="60 22" opacity="0.85"/>
+
+  <!-- arcos de brillo -->
+  <circle cx="400" cy="400" r="332" fill="none" stroke="#ffffff" stroke-width="5" stroke-dasharray="180 1900" stroke-linecap="round" opacity="0.9"/>
+  <circle cx="400" cy="400" r="264" fill="none" stroke="#7df9ff" stroke-width="6" stroke-dasharray="120 1540" stroke-linecap="round" opacity="0.95" transform="rotate(140 400 400)"/>
+  <circle cx="400" cy="400" r="206" fill="none" stroke="#ff2a85" stroke-width="4" stroke-dasharray="90 1200" stroke-linecap="round" opacity="0.65" transform="rotate(290 400 400)"/>
+
+  <!-- núcleo -->
+  <circle cx="400" cy="400" r="158" fill="url(#core)"/>
+  <circle cx="400" cy="400" r="158" fill="none" stroke="url(#steel)" stroke-width="10"/>
+  <circle cx="400" cy="400" r="118" fill="none" stroke="#7df9ff" stroke-width="3" stroke-dasharray="10 12" opacity="0.9"/>
+  <circle cx="400" cy="400" r="58" fill="#0b0820" stroke="#7df9ff" stroke-width="4"/>
+  <circle cx="400" cy="400" r="26" fill="#7df9ff" opacity="0.95"/>
+  <circle cx="400" cy="400" r="10" fill="#ffffff"/>
+</svg>

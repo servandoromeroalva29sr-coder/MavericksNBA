@@ -18,6 +18,14 @@ assets/
 !web/assets/mavericks-logo.png
 !web/assets/favicon.png
 !web/assets/mavericks-logo.svg
+!web/assets/dashboard-portal.png
+!web/assets/dashboard-portal.jpg
+!web/assets/dashboard-portal.jpeg
+!web/assets/dashboard-portal.webp
+!web/assets/dashboard-portal.svg
+!web/assets/portal-ring.png
+!web/assets/portal-animation.gif
+!web/assets/portal.mp4
 .venv/
 cache/
 backups/

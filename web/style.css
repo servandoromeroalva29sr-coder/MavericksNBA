@@ -402,6 +402,80 @@ body[data-density-nba="compact"] .gc-total { display: none !important; }
 .gc-no-picks { grid-column: 1 / -1; width: 100%; margin-top: 8px; }
 .expand-btn:disabled { pointer-events: none; cursor: not-allowed; opacity: .55; border-style: dashed; }
 .expand-btn:disabled .arrow { display: none; }
+/* ===== UI v2.1: escenario con portal + dashboard flotante Bento ===== */
+body {
+  background: radial-gradient(1200px 800px at 50% -10%, #120a2e 0%, #0b0820 45%, #060414 100%);
+}
+.dashboard-stage { position: relative; }
+.dashboard-stage > *:not(.dashboard-portal-layer) { position: relative; z-index: 1; }
+.dashboard-portal-layer {
+  position: fixed;
+  left: 50%;
+  bottom: -24vh;
+  width: min(78vw, 920px);
+  aspect-ratio: 1 / 1;
+  transform: translateX(-50%) translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
+  z-index: 0;
+  pointer-events: none;
+  opacity: .75;
+  filter: drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
+  animation: portal-pulse 6s ease-in-out infinite;
+}
+.dashboard-portal-layer::after {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  border: 2px dashed rgba(125,249,255,.35);
+  animation: portal-counter-spin 90s linear infinite;
+}
+.dashboard-portal-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  animation: portal-spin 60s linear infinite;
+  -webkit-mask-image: radial-gradient(circle, #000 55%, transparent 72%);
+  mask-image: radial-gradient(circle, #000 55%, transparent 72%);
+}
+@keyframes portal-spin { to { transform: rotate(360deg); } }
+@keyframes portal-counter-spin { to { transform: rotate(-360deg); } }
+@keyframes portal-pulse { 0%, 100% { opacity: .62; } 50% { opacity: .85; } }
+.dashboard-float {
+  position: relative;
+  z-index: 2;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  padding: 14px 16px;
+  margin: 10px 12px 18px;
+  background-image: linear-gradient(rgba(18,12,48,.72), rgba(18,12,48,.72)), linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%);
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  box-shadow: 0 24px 60px rgba(0,0,0,.55), 0 0 40px rgba(255,42,133,.12);
+}
+@media (min-width: 1100px) {
+  .games-section.dashboard-float {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.9fr);
+    gap: 12px 16px;
+    align-items: start;
+  }
+  .games-section .section-title { grid-column: 1 / -1; margin: 0; }
+  #nba-matchup-strip { grid-column: 1 / -1; }
+  .games-grid { grid-column: 1; gap: 10px; }
+  #nba-top-picks { grid-column: 2; }
+  #nba-audit-panel { grid-column: 2; margin-top: 0; }
+  .games-section .empty-state { grid-column: 1 / -1; }
+  .game-card { padding: 10px 12px; }
+}
+@media (max-width: 1099px) {
+  .dashboard-portal-layer { opacity: .45; width: min(92vw, 640px); bottom: -30vh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-portal-img, .dashboard-portal-layer::after, .dashboard-portal-layer { animation: none !important; }
+}
 .picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {

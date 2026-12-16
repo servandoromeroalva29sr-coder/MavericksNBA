@@ -3212,6 +3212,25 @@
   }
   wireDensity();
 
+  // Paralaje suave del portal (v2.1): throttle rAF, ±10px, sin bloquear scroll.
+  (() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    let rafPending = false;
+    window.addEventListener("pointermove", (e) => {
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        const layer = document.querySelector(".dashboard-portal-layer");
+        if (!layer) return;
+        const dx = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 20;
+        const dy = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * 12;
+        layer.style.setProperty("--portal-x", `${dx.toFixed(1)}px`);
+        layer.style.setProperty("--portal-y", `${dy.toFixed(1)}px`);
+      });
+    }, { passive: true });
+  })();
+
   function openNhlGame(gameId) {
     if (!gameId) return;
     nhlOpenIds.add(gameId);
@@ -3285,6 +3304,10 @@
       top.innerHTML = picks.length
         ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} · ${p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—"}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
         : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">No hay combinadas disponibles ahora</span>`;
+      const auditPanel = document.getElementById("nba-audit-panel");
+      if (auditPanel) {
+        auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} top pick(s)` : "Sin top picks"}</span>`;
+      }
     }
   }
 

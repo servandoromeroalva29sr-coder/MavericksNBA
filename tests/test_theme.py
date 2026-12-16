@@ -328,6 +328,34 @@ class TestV205GcRouteParity:
         assert "EV pendiente" in html
 
 
+class TestUiV21PortalFloat:
+    def test_portal_asset_and_layer_present(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert "dashboard-portal-layer" in html
+        assert "/assets/dashboard-portal.png" in html
+        assert "/assets/dashboard-portal.svg" in html  # fallback onerror
+        svg = BASE_DIR / "web" / "assets" / "dashboard-portal.svg"
+        assert svg.exists() and svg.stat().st_size > 1_000
+        assert "games-section dashboard-float" in html
+        assert 'id="nba-audit-panel"' in html
+        dockerignore = (BASE_DIR / ".dockerignore").read_text(encoding="utf-8")
+        assert "!web/assets/dashboard-portal.png" in dockerignore
+        assert "!web/assets/dashboard-portal.svg" in dockerignore
+
+    def test_portal_animations_bento_and_reduced_motion(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        for needle in ("@keyframes portal-spin", "@keyframes portal-pulse",
+                       "@keyframes portal-counter-spin", "prefers-reduced-motion",
+                       ".dashboard-float", ".dashboard-portal-layer",
+                       "minmax(0, 1.65fr)", "backdrop-filter: blur(16px)"):
+            assert needle in css, needle
+
+    def test_parallax_js_present(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "--portal-x" in js and "prefers-reduced-motion" in js
+        assert "nba-audit-panel" in js
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
