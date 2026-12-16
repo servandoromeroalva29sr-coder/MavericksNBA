@@ -711,7 +711,7 @@
         : `<label>ML</label><b class="odds-pending">Línea pendiente</b>`;
       if (g.ml_away_odds != null) aMl.classList.add("has-line");
       const aScore = awayRow.querySelector(".team-score");
-      aScore.textContent = showScore ? (g.away_score ?? "—") : "";
+      aScore.textContent = showScore ? (g.away_score ?? "") : "";
       aScore.style.display = showScore ? "block" : "none";
 
       // Home team
@@ -748,7 +748,7 @@
           : `<label>O/U</label><b class="odds-pending">Línea pendiente</b>`);
       if (hasTotal) hTotal.classList.add("has-line");
       const hScore = homeRow.querySelector(".team-score");
-      hScore.textContent = showScore ? (g.home_score ?? "—") : "";
+      hScore.textContent = showScore ? (g.home_score ?? "") : "";
       hScore.style.display = showScore ? "block" : "none";
 
       // Total
@@ -769,11 +769,11 @@
           const rows = orderedPicks.map(p => {
             const isTotal = p.market === "total";
             const marketLabel = p.market === "total" ? "TOTAL" : (p.market === "spread" ? "SPREAD" : (p.market === "ml" ? "ML" : String(p.market || "").toUpperCase()));
-            const labelText = String(p.label || "—");
+            const labelText = String(p.label || "");
             const lineNum = p.line != null ? n(p.line,1) : null;
             const lineSuffix = (lineNum != null && !labelText.includes(lineNum)) ? ` ${lineNum}` : "";
             const labelWords = labelText.split(/\s+/).filter(Boolean);
-            const selMain = labelWords[0] || "—";
+            const selMain = labelWords[0] || marketLabel;
             const selSecondary = [labelWords.slice(1).join(" "), lineSuffix.trim()].filter(Boolean).join(" ");
             const selectionHtml = `<span class="gc-pick-selection"><span class="gc-pick-sel-main">${esc(selMain)}</span>${selSecondary ? ` <span class="gc-pick-sel-line">${esc(selSecondary)}</span>` : ""}</span>`;
             const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob, 1)}</span>` : "";
@@ -798,7 +798,7 @@
         const aTrend = teamTrend(covers, g.away);
         gcPick.innerHTML = `
           <button class="gc-expand" data-id="${g.game_id}" aria-expanded="${open}" type="button">
-            <span class="exp-arrow">${open?"▲":"▼"}</span> ${twoPicks.length} pick${twoPicks.length !== 1 ? "s" : ""} · ${pickSummary}
+            <span class="exp-arrow">${open?"▲":"▼"}</span> ${twoPicks.length} pick${twoPicks.length !== 1 ? "s" : ""} · ${pickSummary}${twoPicks.some((p) => p.frozen) ? " · Congelado" : ""}
           </button>
           <div class="gc-picks-panel" data-id="${g.game_id}" ${open?"":"hidden"}>
             <div class="gc-trends">

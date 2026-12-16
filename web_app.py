@@ -1273,6 +1273,30 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     "reason": _fp_reason,
                 })
 
+        # Snapshot en memoria: guardar picks si es pre-partido; recuperarlos
+        # congelados si ya está en vivo/final y faltan slots (READ_ONLY sin
+        # predicción persistida en la slim).
+        _game_pre_check = _is_pre_game({
+            "status": g["status"], "start_time": g["start_time"], "game_date": g["game_date"],
+        })
+        if _game_pre_check and two_picks:
+            _nba_snapshot_store(
+                {"game_id": gid, "game_date": g["game_date"]},
+                [{k: p.get(k) for k in ("market", "selection", "label", "line", "prob", "odds", "ev_pct", "reason", "odds_missing")}
+                 for p in two_picks],
+            )
+        elif not _game_pre_check:
+            _snap_picks = _nba_snapshot_get(gid, g["game_date"])
+            if _snap_picks:
+                _miss_total = not any(p.get("market") == "total" for p in two_picks)
+                _miss_side = not any(p.get("market") != "total" for p in two_picks)
+                for _sp in _snap_picks:
+                    if _sp.get("market") == "total" and _miss_total:
+                        two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
+                    elif _sp.get("market") != "total" and _miss_side:
+                        two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
+                two_picks = two_picks[:2]
+
         # Enriquecer razones con métricas avanzadas (pace/ortg/drtg).
         home_pace_v = home_stats["pace"] if home_stats and home_stats["pace"] is not None else None
         home_ortg_v = home_stats["ortg"] if home_stats and home_stats["ortg"] is not None else None
@@ -3311,6 +3335,46 @@ def _pick_reason(
     return (text + ".") if text else ""
 
 
+_NBA_PREGAME_SNAPSHOTS: Dict[str, Dict[str, Any]] = {}
+
+
+def _nba_snapshot_store(game: Dict[str, Any], picks: List[Dict[str, Any]]) -> None:
+    """Guarda en memoria los picks pre-partido por game_id (READ_ONLY-safe).
+
+    En producción la slim puede no traer la predicción del día; este
+    snapshot permite servir el pick congelado cuando el juego pasa a
+    vivo y las cuotas en vivo llegan incompletas."""
+    if not picks:
+        return
+    gid = str(game.get("game_id") or "")
+    if not gid:
+        return
+    import copy as _copy
+
+    _NBA_PREGAME_SNAPSHOTS[gid] = {
+        "date": str(game.get("game_date") or ""),
+        "picks": _copy.deepcopy(picks),
+        "ts": datetime.now().astimezone().isoformat(timespec="minutes"),
+    }
+    try:
+        _cutoff = (date.fromisoformat(local_today().isoformat()) - timedelta(days=2)).isoformat()
+    except Exception:
+        _cutoff = ""
+    for _k in [k for k, v in list(_NBA_PREGAME_SNAPSHOTS.items()) if _cutoff and (v.get("date") or "") < _cutoff]:
+        _NBA_PREGAME_SNAPSHOTS.pop(_k, None)
+
+
+def _nba_snapshot_get(game_id: Any, game_date: Any = None) -> Optional[List[Dict[str, Any]]]:
+    import copy as _copy
+
+    snap = _NBA_PREGAME_SNAPSHOTS.get(str(game_id or ""))
+    if not snap:
+        return None
+    if game_date and snap.get("date") and str(snap["date"]) != str(game_date):
+        return None
+    return _copy.deepcopy(snap.get("picks") or [])
+
+
 def _game_card(
     game: Dict[str, Any],
     analysis: Dict[str, Any],
@@ -3490,6 +3554,25 @@ def _game_card(
     
     # Consensus data
     consensus = analysis.get("consensus") or {}
+
+    # Snapshot pre-partido en memoria: guardar si es pre, recuperar si es
+    # en vivo/final y los picks actuales quedaron vacíos/incompletos.
+    if _is_pre_game(game) and two_picks:
+        _nba_snapshot_store(game, [
+            {k: p.get(k) for k in ("market", "selection", "label", "line", "prob", "odds", "ev_pct", "reason")}
+            for p in two_picks if isinstance(p, dict)
+        ])
+    elif not _is_pre_game(game):
+        _snap_picks = _nba_snapshot_get(game.get("game_id"), game.get("game_date"))
+        if _snap_picks:
+            _miss_total = not any((p.get("market") == "total") for p in two_picks)
+            _miss_side = not any((p.get("market") != "total") for p in two_picks)
+            for _sp in _snap_picks:
+                if _sp.get("market") == "total" and _miss_total:
+                    two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
+                elif _sp.get("market") != "total" and _miss_side:
+                    two_picks.append({**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"})
+            two_picks = two_picks[:2]
 
     from tzutil import format_start_label as _fmt_start_label
 
