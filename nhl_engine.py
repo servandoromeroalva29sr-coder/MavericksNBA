@@ -572,7 +572,7 @@ def analyze_nhl(
         o = odds.get(odds_key)
         return {
             "key": f"{market}:{selection}", "market": market, "selection": selection,
-            "label": label, "prob": prob, "odds": o,
+            "label": label, "prob": prob, "odds": round(float(o), 2) if o is not None else None,
             "ev_pct": _ev_pct(prob, o, push), "line": line,
             "market_line": bool(market_lines_present.get("spread_home") if market in ("ml", "puck_line")
                                 else market_lines_present.get("total") if market == "total"

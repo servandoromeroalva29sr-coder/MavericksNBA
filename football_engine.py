@@ -1998,7 +1998,7 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
             "prob": round(float(p_win), 4), "push": round(float(p_push), 4),
             "p_model_raw": round(float(_raw_map.get(f"{market}:{selection}", p_win)), 4),
             "no_odds_model": bool(market == "BTTS" and odds is None),
-            "odds": odds, "ev_pct": (round(ev * 100.0, 1) if ev is not None else None),
+            "odds": (round(float(odds), 2) if odds is not None else None), "ev_pct": (round(ev * 100.0, 1) if ev is not None else None),
             "kelly": round(kelly, 4),
             "stake_factor": filt["stake_factor"], "action": filt["action"],
             "filter_reasons": filt["reasons"],

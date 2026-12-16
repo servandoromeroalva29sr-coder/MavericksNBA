@@ -615,6 +615,15 @@ def get_learning_insights(db: Database, days: int = 7) -> List[Dict[str, Any]]:
     return lessons
 
 
+def _round_odds(value: Any) -> Optional[float]:
+    """Redondeo consistente de cuota decimal a 2 decimales para payloads."""
+    try:
+        d = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(d, 2) if d > 1 else None
+
+
 def _format_odds(decimal_odds: Any) -> str:
     """Convierte cuota decimal (ej. 1.91) a formato americano (ej. -110, +150)."""
     try:
@@ -3619,6 +3628,21 @@ def _game_card(
                 {**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
                 for _sp in _snap_picks
             ][:2]
+
+    # Redondeo consistente de cuotas numéricas en el payload (2 decimales);
+    # el EV ya fue calculado con el valor crudo, esto solo afecta la salida.
+    for _r in markets:
+        if isinstance(_r, dict):
+            _r["odds"] = _round_odds(_r.get("odds"))
+    spread_odds = _round_odds(spread_odds)
+    total_odds = _round_odds(total_odds)
+    ml_home_odds = _round_odds(ml_home_odds)
+    ml_away_odds = _round_odds(ml_away_odds)
+    home_tt_odds = _round_odds(home_tt_odds)
+    away_tt_odds = _round_odds(away_tt_odds)
+    for _p in two_picks:
+        if isinstance(_p, dict):
+            _p["odds"] = _round_odds(_p.get("odds"))
 
     from tzutil import format_start_label as _fmt_start_label
 
