@@ -1,0 +1,75 @@
+name: NHL daily bake
+
+# Hornea nhl_slim.db dos veces al día (07:00 y 15:00 UTC = 03:00 y 11:00
+# Caracas): liquida los juegos de ayer y analiza hoy con el motor v1.3.
+# Si cambia el archivo, commitea con [skip ci] y Render redespliega solo.
+on:
+  schedule:
+    - cron: "0 7 * * *"
+    - cron: "0 15 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Fecha hoy YYYY-MM-DD en America/Caracas (vacío = hoy)"
+        required: false
+        type: string
+      dry_run:
+        description: "Solo imprimir comandos (no ejecutar ni commitear)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nhl-daily-bake
+  cancel-in-progress: false
+
+jobs:
+  bake:
+    runs-on: ubuntu-latest
+    env:
+      MAVERICKS_TZ: America/Caracas
+      MAVERICKS_NO_BACKUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Dry run
+        if: ${{ inputs.dry_run }}
+        run: python scripts/nhl_daily_bake.py --dry-run
+      - name: Hornear nhl_slim.db (ayer + hoy)
+        if: ${{ !inputs.dry_run }}
+        run: python scripts/nhl_daily_bake.py ${{ inputs.date != '' && format('--date {0}', inputs.date) || '' }}
+      - name: Validar slim
+        if: ${{ !inputs.dry_run }}
+        run: |
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          p = Path("nhl_slim.db")
+          assert p.exists() and p.stat().st_size > 10_000, "nhl_slim.db ausente o muy pequeña"
+          conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+          ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+          assert ok == "ok", f"integrity_check: {ok}"
+          n = conn.execute("SELECT COUNT(*) FROM nhl_games").fetchone()[0]
+          print(f"nhl_slim.db OK: {p.stat().st_size} bytes, {n} juegos")
+          assert n > 0
+          PY
+      - name: Commit si cambió
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f nhl_slim.db
+          if git diff --cached --quiet; then
+            echo "Sin cambios en nhl_slim.db; no hay commit."
+          else
+            FECHA=$(python -c "from tzutil import local_today; print(local_today().isoformat())")
+            git commit -m "chore(nhl): auto-bake nhl_slim.db $FECHA [skip ci]"
+            git push
+          fi

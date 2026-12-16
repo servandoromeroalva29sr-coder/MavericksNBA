@@ -134,4 +134,15 @@ snapshots de juegos Finales, guarda predicciones+snapshots y
 exporta `nhl_slim.db` para Render READ_ONLY; sin slim nueva, la web
 sintetiza en vivo con caché).
 
+Automatización diaria (GitHub Actions): el workflow
+`.github/workflows/nhl-daily-bake.yml` corre a las **07:00 y 15:00 UTC**
+(03:00 y 11:00 Caracas), liquida ayer y hornea hoy con
+`scripts/nhl_daily_bake.py`, valida la slim y commitea solo si cambió
+(`chore(nhl): auto-bake nhl_slim.db … [skip ci]`, disparando el deploy
+de Render). Manual: pestaña Actions → *NHL daily bake* → *Run workflow*
+(opcionalmente con `date` y `dry_run`). Requiere permiso
+`contents: write` (declarado en el workflow; en ajustes del repo →
+Actions → Workflow permissions debe permitir escritura). Render sigue
+en `MAVERICKS_READ_ONLY=1`: nunca escribe la slim desplegada.
+
 Tests: `python -m pytest tests/test_nhl.py -v`

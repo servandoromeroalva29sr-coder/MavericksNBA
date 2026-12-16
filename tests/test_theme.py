@@ -93,6 +93,88 @@ class TestUiV201NbaHoursAndPills:
         assert 'body[data-density-nba="compact"] .odds-cell' in css
 
 
+class TestV203FrozenPicksAndBake:
+    def test_live_game_keeps_frozen_pregame_pick_without_current_lines(self, tmp_path, monkeypatch):
+        import web_app
+        from database import Database
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)
+        path = tmp_path / "mini.db"
+        db = Database(path)
+        try:
+            db.execute(
+                "INSERT OR IGNORE INTO teams(team_id, abbreviation, full_name, city) "
+                "VALUES (1, 'CLE', 'Cleveland Cavaliers', 'Cleveland'), "
+                "(2, 'SAS', 'San Antonio Spurs', 'San Antonio')"
+            )
+            db.save_team_stats([
+                {"team_abbr": "CLE", "as_of_date": "2026-12-14", "season": "2026-27",
+                 "gp": 25, "wins": 10, "losses": 15, "pts_pg": 112.0, "pace": 101.0,
+                 "ortg": 112.0, "drtg": 114.0, "efg_pct": 52.0, "tov_pct": 14.0,
+                 "source": "espn-public", "l5_wins": 2, "l5_losses": 3},
+                {"team_abbr": "SAS", "as_of_date": "2026-12-14", "season": "2026-27",
+                 "gp": 26, "wins": 21, "losses": 5, "pts_pg": 116.0, "pace": 101.0,
+                 "ortg": 116.0, "drtg": 110.0, "efg_pct": 54.0, "tov_pct": 13.0,
+                 "source": "espn-public", "l5_wins": 4, "l5_losses": 1},
+            ])
+            db.upsert_games([{
+                "game_id": "401910115", "game_date": "2026-12-15",
+                "start_time": "2026-12-15T20:00:00",
+                "home_abbr": "CLE", "away_abbr": "SAS", "status": "In Progress",
+                "home_score": 50, "away_score": 45, "source": "espn",
+            }])
+            db.upsert_prediction({
+                "game_id": "401910115", "exp_margin": -2.0, "exp_total": 224.0,
+                "home_pts": 111.0, "away_pts": 113.0, "home_poss": 100.0, "away_poss": 100.0,
+                "prob_home_ml": 0.40, "prob_away_ml": 0.60,
+                "prob_home_spread": 0.45, "prob_away_spread": 0.55,
+                "prob_over": 0.58, "prob_under": 0.42,
+                "prob_home_tt_over": 0.5, "prob_home_tt_under": 0.5,
+                "prob_away_tt_over": 0.52, "prob_away_tt_under": 0.48,
+                "spread_line": 4.5, "total_line": 225.5,
+                "home_tt_line": 110.5, "away_tt_line": 112.5,
+                "odds": {"total:over": 1.91, "total:under": 1.91, "ml:home": 2.62,
+                         "ml:away": 1.515, "spread:home": 1.95, "spread:away": 1.87},
+                "ev": {},
+            })
+            monkeypatch.setattr(web_app, "DB_PATH", path)
+            games = web_app.get_games_for_date(db, "2026-12-15")
+            picks = games[0]["two_picks"]
+            assert picks, "en vivo sin líneas actuales no debe vaciar los picks"
+            assert any(p.get("frozen") for p in picks)  # pick pre-partido congelado
+            assert any(p.get("odds") for p in picks)  # cuota del snapshot, no inventada
+        finally:
+            db.close()
+
+    def test_template_pending_lines_and_compact_injuries(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert "Línea pendiente" in html
+        assert "injuries-compact" in html and "Ver detalle" in html
+        assert "odds-pending" in html
+
+    def test_daily_bake_script_and_workflow(self, capsys):
+        import importlib.util
+        from datetime import date
+
+        spec = importlib.util.spec_from_file_location(
+            "nhl_daily_bake", BASE_DIR / "scripts" / "nhl_daily_bake.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        dates = mod.dates_for(date(2026, 12, 16))
+        assert dates["ayer"].isoformat() == "2026-12-15"
+        assert dates["hoy"].isoformat() == "2026-12-16"
+        assert dates["manana"].isoformat() == "2026-12-17"
+        cmds = mod.build_commands(dates)
+        assert len(cmds) == 2 and cmds[0][-2] == "2026-12-15" and "--slim" in cmds[0]
+        assert len(mod.build_commands(dates, include_tomorrow=True)) == 3
+        assert mod.main(["--dry-run", "--date", "2026-12-16"]) == 0
+        assert "[dry-run]" in capsys.readouterr().out
+        wf = (BASE_DIR / ".github" / "workflows" / "nhl-daily-bake.yml").read_text(encoding="utf-8")
+        assert "contents: write" in wf
+        assert "0 7 * * *" in wf and "workflow_dispatch" in wf
+        assert "nhl_daily_bake.py" in wf and "[skip ci]" in wf
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
