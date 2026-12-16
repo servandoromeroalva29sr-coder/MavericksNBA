@@ -93,6 +93,28 @@ class TestUiV201NbaHoursAndPills:
         assert 'body[data-density-nba="compact"] .odds-cell' in css
 
 
+class TestUiV202ScheduledScoreBadgeCompact:
+    def test_scheduled_scores_not_written_by_polling(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        # El polling ya no escribe el 0 de BD en programados.
+        assert "g.away_score != null) awayScoreEl.textContent = String(g.away_score)" not in js
+        assert "_kindLiveFinal" in js
+        assert "stateEl.textContent = g.start_time_label || clockText(g)" in js
+
+    def test_picks_badge_coherent_server_and_js(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        seg = html[html.index('class="expand-btn"'):html.index('class="expand-btn"') + 600]
+        assert "Sin picks" in seg and "disabled" in seg
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "${twoPicks.length} pick" in js  # conteo real, no "2 picks" fijo
+
+    def test_hidden_panels_respected_and_compact_no_autoexpand(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert ".picks-panel[hidden]" in css and ".gc-picks-panel[hidden]" in css
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert 'densityState.nhl === "expanded"' in js
+
+
 class TestUiV2DensityAndStrips:
     def test_date_pills_and_density_toggles_present(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")

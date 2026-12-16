@@ -785,7 +785,7 @@
         const aTrend = teamTrend(covers, g.away);
         gcPick.innerHTML = `
           <button class="gc-expand" data-id="${g.game_id}" aria-expanded="${open}" type="button">
-            <span class="exp-arrow">${open?"▲":"▼"}</span> 2 picks · ${pickSummary}
+            <span class="exp-arrow">${open?"▲":"▼"}</span> ${twoPicks.length} pick${twoPicks.length !== 1 ? "s" : ""} · ${pickSummary}
           </button>
           <div class="gc-picks-panel" data-id="${g.game_id}" ${open?"":"hidden"}>
             <div class="gc-trends">
@@ -2292,8 +2292,10 @@
       if (!card) continue;
       const awayScoreEl = card.querySelector('.side-away .team-score, [data-side="away"] .team-score');
       const homeScoreEl = card.querySelector('.side-home .team-score, [data-side="home"] .team-score');
-      if (awayScoreEl && g.away_score != null) awayScoreEl.textContent = String(g.away_score);
-      if (homeScoreEl && g.home_score != null) homeScoreEl.textContent = String(g.home_score);
+      const _stLow = String(g.status || "").toLowerCase();
+      const _kindLiveFinal = _stLow.includes("final") || ["live", "in_progress", "in progress", "progress"].includes(_stLow);
+      if (awayScoreEl) awayScoreEl.textContent = _kindLiveFinal ? String(g.away_score ?? "") : "";
+      if (homeScoreEl) homeScoreEl.textContent = _kindLiveFinal ? String(g.home_score ?? "") : "";
 
       const stateEl = card.querySelector(".center-cell .game-state, .gc-status");
       const st = String(g.status || "").toLowerCase();
@@ -2310,9 +2312,9 @@
             stateEl.className = "game-state live";
             stateEl.innerHTML = `<span class="live-dot"></span>${esc(g.period || "")}º <span class="game-clock">${esc(g.clock || "")}</span>`;
           }
-        } else if (g.start_time && !isGc) {
+        } else if (!isGc) {
           stateEl.className = "game-state";
-          stateEl.textContent = String(g.start_time);
+          stateEl.textContent = g.start_time_label || clockText(g);
         }
       }
       if (g.status) card.dataset.status = g.status;
@@ -2856,8 +2858,9 @@
         return loadNhl();
       }
       if (typeof densityState !== "undefined" && densityState.nhl === "expanded") nhlGames.forEach((g) => nhlOpenIds.add(g.game_id));
-      // Auto-expandir el primer partido con pick si ninguno está abierto.
-      if (![...nhlOpenIds].some((id) => nhlGames.some((g) => g.game_id === id))) {
+      // Auto-expandir el primer partido con pick solo en modo Expandido
+      // (en Compacto nada se abre solo; la expansión manual sigue disponible).
+      if (densityState.nhl === "expanded" && ![...nhlOpenIds].some((id) => nhlGames.some((g) => g.game_id === id))) {
         const firstPick = nhlGames.find((g) => (g.picks && g.picks.length) || (g.two_picks || []).length);
         if (firstPick) nhlOpenIds.add(firstPick.game_id);
       }

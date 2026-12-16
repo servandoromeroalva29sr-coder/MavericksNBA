@@ -391,6 +391,7 @@ body[data-density-nba="compact"] .odds-row,
 body[data-density-nba="compact"] .metrics-row,
 body[data-density-nba="compact"] .odds-cell,
 body[data-density-nba="compact"] .gc-total { display: none !important; }
+.picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {
   display: flex;

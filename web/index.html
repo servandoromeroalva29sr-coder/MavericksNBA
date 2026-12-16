@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1034">
+  <link rel="stylesheet" href="/style.css?v=1035">
 </head>
 <body>
   <div class="dashboard">
@@ -205,14 +205,14 @@
               <button class="expand-btn" type="button"
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
-                      aria-controls="picks-{{ game.game_id }}">
-                <span class="arrow">▼</span> 2 Picks
+                      aria-controls="picks-{{ game.game_id }}"{% if not game.two_picks %} disabled{% endif %}>
+                <span class="arrow">▼</span> {% if game.two_picks %}{{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% else %}Sin picks{% endif %}
               </button>
             </div>
 
           <div class="picks-panel" id="picks-{{ game.game_id }}" hidden>
             <div class="picks-header">
-              <span class="picks-title">2 Picks</span>
+              <span class="picks-title">{% if game.two_picks %}{{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% else %}Sin picks disponibles{% endif %}</span>
               <button class="refresh-injuries-btn" type="button" data-game-id="{{ game.game_id }}" title="Actualizar bajas desde ESPN">
                 🔄
               </button>
@@ -764,7 +764,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1044" defer></script>
+  <script src="/app.js?v=1045" defer></script>
 </body>
 </html>
 
