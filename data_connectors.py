@@ -1820,11 +1820,15 @@ def _nhl_paced_json(url: str, source: str = "nhl", ttl_key: str = "schedule_near
 
 
 def _nhl_abbr(team: Dict[str, Any]) -> str:
-    """Sigla NHL tal cual la publica ESPN (TB, SJ, LA, UTA...), sin alias NBA."""
+    """Sigla NHL tal cual la publica ESPN (TB, SJ, LA, UTA...), sin alias NBA.
+
+    El endpoint de equipos lista a Utah como "UTAH"; se canonicaliza a
+    la sigla usada en scoreboard ("UTA")."""
     if not isinstance(team, dict):
         return ""
     raw = team.get("abbreviation") or team.get("shortDisplayName") or ""
-    return str(raw).strip().upper()
+    abbr = str(raw).strip().upper()
+    return {"UTAH": "UTA", "UTH": "UTA"}.get(abbr, abbr)
 
 
 def _parse_nhl_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
@@ -1842,7 +1846,32 @@ def _parse_nhl_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[s
     home_abbr = _nhl_abbr(home_team)
     away_abbr = _nhl_abbr(away_team)
     status_obj = ((event.get("status") or {}).get("type") or {})
+
+    def _score_value(comp: Dict[str, Any]) -> Optional[int]:
+        raw = comp.get("score") if isinstance(comp, dict) else None
+        if isinstance(raw, dict):
+            return _as_int(raw.get("value")) if raw.get("value") is not None else _as_int(raw.get("displayValue"))
+        return _as_int(raw)
+
+    _home_score_pre = _score_value(home)
+    _away_score_pre = _score_value(away)
     status = _state(_as_dict(status_obj))
+    if not (isinstance(status_obj, dict) and status_obj.get("state")):
+        # Schedule ESPN: sin status; inferir por marcador + hora del juego.
+        _inst_pre = parse_instant_utc(event.get("date"))
+        if _home_score_pre is not None and _away_score_pre is not None and _inst_pre is not None:
+            from datetime import datetime as _dt, timezone as _tz
+
+            _now = _dt.now(_tz.utc)
+            if _inst_pre < _now - timedelta(hours=3):
+                status = "Final"
+                status_obj = {"state": "post", "shortDetail": "Final"}
+            elif _inst_pre <= _now:
+                status = "In Progress"
+                status_obj = {"state": "in", "shortDetail": "En juego"}
+            else:
+                status = "Scheduled"
+                status_obj = {"state": "pre", "shortDetail": "Programado"}
     event_id = str(event.get("id") or "")
     _instant_utc = parse_instant_utc(event.get("date"))
     _local_date = local_date_of(_instant_utc)
@@ -1863,13 +1892,63 @@ def _parse_nhl_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[s
         "home_name": home_team.get("displayName") or home_team.get("shortDisplayName") or home_abbr,
         "away_name": away_team.get("displayName") or away_team.get("shortDisplayName") or away_abbr,
         "status": status,
+        "status_state": str(status_obj.get("state") or "") if isinstance(status_obj, dict) else "",
         "status_detail": str(status_obj.get("shortDetail") or status_obj.get("detail") or status) if isinstance(status_obj, dict) else status,
-        "home_score": _as_int(home.get("score")) if isinstance(home, dict) else None,
-        "away_score": _as_int(away.get("score")) if isinstance(away, dict) else None,
+        "home_score": _home_score_pre,
+        "away_score": _away_score_pre,
         "period": _as_int((event.get("status") or {}).get("period")) if isinstance(event.get("status"), dict) else None,
         "clock": str((event.get("status") or {}).get("displayClock")) if isinstance(event.get("status"), dict) and (event.get("status") or {}).get("displayClock") is not None else None,
         "venue": (competition.get("venue") or {}).get("fullName") if isinstance(competition.get("venue"), dict) else None,
         "source": "espn-nhl",
+    }
+    # Live v1.4: tiros (saves del rival + goles propios), líneas por
+    # periodo y portero probable/confirmado desde probables del scoreboard.
+    def _comp_stat(comp: Dict[str, Any], stat_name: str) -> Optional[float]:
+        for item in (comp.get("statistics") or []):
+            if isinstance(item, dict) and str(item.get("name") or "") == stat_name:
+                return _number(item.get("displayValue") or item.get("value"))
+        return None
+
+    def _goalie_from_probables(comp: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        for prob in (comp.get("probables") or []):
+            if not isinstance(prob, dict):
+                continue
+            athlete = prob.get("athlete") if isinstance(prob.get("athlete"), dict) else {}
+            if not athlete:
+                continue
+            st = prob.get("status") if isinstance(prob.get("status"), dict) else {}
+            confirmed = str(st.get("type") or st.get("name") or "").lower() == "confirmed"
+            return {
+                "name": str(athlete.get("displayName") or athlete.get("fullName") or ""),
+                "position": "G",
+                "starter": True,
+                "confirmed": confirmed,
+                "save_pct": None,
+                "source": "scoreboard-probables",
+            }
+        return None
+
+    game["linescores_home"] = [
+        _as_int(ls.get("value")) for ls in (home.get("linescores") or []) if isinstance(ls, dict)
+    ] if isinstance(home, dict) else []
+    game["linescores_away"] = [
+        _as_int(ls.get("value")) for ls in (away.get("linescores") or []) if isinstance(ls, dict)
+    ] if isinstance(away, dict) else []
+    _saves_home = _comp_stat(home, "saves") if isinstance(home, dict) else None
+    _saves_away = _comp_stat(away, "saves") if isinstance(away, dict) else None
+    game["saves_home"] = _as_int(_saves_home)
+    game["saves_away"] = _as_int(_saves_away)
+    game["shots_home"] = (
+        _as_int(_saves_away + game["home_score"])
+        if (_saves_away is not None and game["home_score"] is not None) else None
+    )
+    game["shots_away"] = (
+        _as_int(_saves_home + game["away_score"])
+        if (_saves_home is not None and game["away_score"] is not None) else None
+    )
+    game["goalies"] = {
+        "home": _goalie_from_probables(home) if isinstance(home, dict) else None,
+        "away": _goalie_from_probables(away) if isinstance(away, dict) else None,
     }
     return game, _parse_espn_odds(event, home_abbr, away_abbr)
 
@@ -1928,6 +2007,9 @@ def _parse_nhl_team_stats(payload: Any, abbr: str) -> Optional[Dict[str, Any]]:
         "gp": gp,
         "wins": _as_int(values.get("wins")),
         "losses": _as_int(values.get("losses")),
+        "otl": _as_int(values.get("overtimeLosses")),
+        "goals_for_total": _as_int(values.get("goals")),
+        "goals_against_total": _as_int(values.get("goalsAgainst")),
         "goals_for_pg": gf_pg,
         "goals_against_pg": ga_pg,
         "save_pct": save_pct,
@@ -2134,6 +2216,137 @@ def _parse_nhl_injuries(payload: Any) -> List[Dict[str, Any]]:
     return legacy
 
 
+NHL_CONFERENCE_DIVISION: Dict[str, Tuple[str, str]] = {
+    "BOS": ("Eastern", "Atlantic"), "BUF": ("Eastern", "Atlantic"),
+    "DET": ("Eastern", "Atlantic"), "FLA": ("Eastern", "Atlantic"),
+    "MTL": ("Eastern", "Atlantic"), "OTT": ("Eastern", "Atlantic"),
+    "TB": ("Eastern", "Atlantic"), "TOR": ("Eastern", "Atlantic"),
+    "CAR": ("Eastern", "Metropolitan"), "CBJ": ("Eastern", "Metropolitan"),
+    "NJ": ("Eastern", "Metropolitan"), "NYI": ("Eastern", "Metropolitan"),
+    "NYR": ("Eastern", "Metropolitan"), "PHI": ("Eastern", "Metropolitan"),
+    "PIT": ("Eastern", "Metropolitan"), "WSH": ("Eastern", "Metropolitan"),
+    "CHI": ("Western", "Central"), "COL": ("Western", "Central"),
+    "DAL": ("Western", "Central"), "MIN": ("Western", "Central"),
+    "NSH": ("Western", "Central"), "STL": ("Western", "Central"),
+    "UTA": ("Western", "Central"), "WPG": ("Western", "Central"),
+    "ANA": ("Western", "Pacific"), "CGY": ("Western", "Pacific"),
+    "EDM": ("Western", "Pacific"), "LA": ("Western", "Pacific"),
+    "SJ": ("Western", "Pacific"), "SEA": ("Western", "Pacific"),
+    "VAN": ("Western", "Pacific"), "VGK": ("Western", "Pacific"),
+}
+
+
+def _nhl_season_for(day) -> int:
+    """Año de término de temporada NHL para una fecha (ago→año siguiente)."""
+    try:
+        return day.year + 1 if day.month >= 8 else day.year
+    except AttributeError:
+        return 2027
+
+
+def _parse_nhl_standings_payload(payload: Any) -> List[Dict[str, Any]]:
+    """Parser tolerante de standings ESPN (site.web children/entries).
+
+    Hoy ese endpoint devuelve children vacíos para hockey; si en el
+    futuro trae entradas, se mapean stats por nombre. Sin entradas -> []."""
+    payload = _as_dict(payload)
+    rows: List[Dict[str, Any]] = []
+
+    def _walk(node: Any, conf: str, div: str) -> None:
+        if isinstance(node, dict):
+            entries = ((node.get("standings") or {}).get("entries") if isinstance(node.get("standings"), dict) else None) \
+                or node.get("entries")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    team = entry.get("team") if isinstance(entry.get("team"), dict) else {}
+                    abbr = _nhl_abbr(team)
+                    if not abbr:
+                        continue
+                    vals: Dict[str, float] = {}
+                    for item in (entry.get("stats") or []):
+                        if isinstance(item, dict) and item.get("name"):
+                            v = _number(item.get("value"))
+                            if v is None:
+                                v = _number(item.get("displayValue"))
+                            if v is not None:
+                                vals[str(item["name"])] = v
+                    c_conf, c_div = NHL_CONFERENCE_DIVISION.get(abbr, (conf, div))
+                    rows.append({
+                        "team_abbr": abbr,
+                        "team_name": str(team.get("displayName") or abbr),
+                        "conference": c_conf, "division": c_div,
+                        "gp": _as_int(vals.get("gamesPlayed") or vals.get("games")),
+                        "wins": _as_int(vals.get("wins")),
+                        "losses": _as_int(vals.get("losses")),
+                        "otl": _as_int(vals.get("overtimeLosses") or vals.get("otl")),
+                        "pts": _as_int(vals.get("points")),
+                        "gf": _as_int(vals.get("goalsFor")),
+                        "ga": _as_int(vals.get("goalsAgainst")),
+                        "pp_pct": None, "pk_pct": None, "streak": None,
+                    })
+                return
+            node_name = str(node.get("name") or node.get("abbreviation") or "")
+            next_conf, next_div = conf, div
+            if node_name in ("Eastern", "Western"):
+                next_conf = node_name
+            elif node_name in ("Atlantic", "Metropolitan", "Central", "Pacific"):
+                next_div = node_name
+            for child in (node.get("children") or []):
+                _walk(child, next_conf, next_div)
+        elif isinstance(node, list):
+            for child in node:
+                _walk(child, conf, div)
+
+    _walk(payload, "", "")
+    return rows
+
+
+def _build_nhl_standings_rows(stats_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Standings desde team stats (fallback): PTS=2W+OTL, grupos y playoff."""
+    rows: List[Dict[str, Any]] = []
+    for s in stats_rows or []:
+        abbr = str(s.get("team_abbr") or "")
+        if not abbr:
+            continue
+        conf, div = NHL_CONFERENCE_DIVISION.get(abbr, ("NHL", "NHL"))
+        gp = _as_int(s.get("gp")) or 0
+        gf = s.get("goals_for_total")
+        if gf is None and s.get("goals_for_pg") is not None and gp:
+            gf = round(float(s["goals_for_pg"]) * gp)
+        ga = s.get("goals_against_total")
+        if ga is None and s.get("goals_against_pg") is not None and gp:
+            ga = round(float(s["goals_against_pg"]) * gp)
+        wins = _as_int(s.get("wins")) or 0
+        otl = _as_int(s.get("otl")) or 0
+        rows.append({
+            "team_abbr": abbr, "team_name": abbr,
+            "conference": conf, "division": div,
+            "gp": gp, "wins": wins, "losses": _as_int(s.get("losses")),
+            "otl": otl, "pts": 2 * wins + otl,
+            "gf": _as_int(gf) if gf is not None else None,
+            "ga": _as_int(ga) if ga is not None else None,
+            "pp_pct": None, "pk_pct": None, "streak": None,
+        })
+    by_conf: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_conf.setdefault(r["conference"], []).append(r)
+    for conf_rows in by_conf.values():
+        conf_rows.sort(key=lambda r: (-(r["pts"] or 0), -(r["wins"] or 0), -(r["gf"] or 0)))
+        for i, r in enumerate(conf_rows, start=1):
+            r["conf_rank"] = i
+            r["playoff"] = i <= 8
+        by_div: Dict[str, List[Dict[str, Any]]] = {}
+        for r in conf_rows:
+            by_div.setdefault(r["division"], []).append(r)
+        for div_rows in by_div.values():
+            div_rows.sort(key=lambda r: (-(r["pts"] or 0), -(r["wins"] or 0)))
+            for i, r in enumerate(div_rows, start=1):
+                r["div_rank"] = i
+    return rows
+
+
 class NHLConnector:
     """Conector ESPN NHL secuencial con caché TTL en memoria.
 
@@ -2214,6 +2427,129 @@ class NHLConnector:
             str(game.get("away_abbr") or ""),
         )
 
+    def fetch_teams(self) -> Dict[str, str]:
+        """Mapa sigla NHL -> espn_id desde el endpoint de equipos (cacheado)."""
+        payload = _as_dict(self._get(f"{NHL_ESPN}/teams", ttl_sec=3600))
+        out: Dict[str, str] = {}
+        try:
+            leagues = (((payload.get("sports") or [{}])[0].get("leagues") or [{}])[0])
+            for item in (leagues.get("teams") or []):
+                team = item.get("team") if isinstance(item, dict) else {}
+                abbr = _nhl_abbr(team or {})
+                if abbr and team.get("id") is not None:
+                    out[abbr] = str(team["id"])
+        except Exception:
+            pass
+        return out
+
+    def fetch_standings(self) -> Dict[str, Any]:
+        """Tabla NHL: ESPN standings si trae entradas; si no, fallback
+        calculado desde team stats (32 equipos, cacheado por el conector)."""
+        season = _nhl_season_for(tz_local_today())
+        payload = self._get(
+            f"https://site.web.api.espn.com/apis/v2/sports/hockey/league/standings?season={season}",
+            ttl_sec=3600,
+        )
+        rows = _parse_nhl_standings_payload(payload)
+        if len(rows) >= 30:
+            return {"rows": rows, "source": "espn-standings", "season": season}
+        stats_rows: List[Dict[str, Any]] = []
+        for abbr, espn_id in self.fetch_teams().items():
+            row = self.fetch_team_stats(espn_id, abbr)
+            if row:
+                stats_rows.append(row)
+        rows = _build_nhl_standings_rows(stats_rows)
+        return {"rows": rows, "source": "espn-stats-fallback", "season": season}
+
+    def fetch_team_schedule(self, espn_id: Any, season: Optional[int] = None) -> List[Dict[str, Any]]:
+        if espn_id in (None, ""):
+            return []
+        season = season or _nhl_season_for(tz_local_today())
+        payload = _as_dict(self._get(f"{NHL_ESPN}/teams/{espn_id}/schedule?season={season}", ttl_sec=3600))
+        games: List[Dict[str, Any]] = []
+        for event in (payload.get("events") or []):
+            if not isinstance(event, dict):
+                continue
+            try:
+                game, _lines = _parse_nhl_event(event, "")
+            except Exception:
+                continue
+            if game.get("game_id"):
+                games.append(game)
+        games.sort(key=lambda g: str(g.get("start_time_utc") or ""))
+        return games
+
+    def fetch_h2h(self, home_abbr: str, away_abbr: str) -> Dict[str, Any]:
+        """Últimos cruces directos (Final) entre dos equipos vía schedules."""
+        home_abbr = str(home_abbr or "").upper()
+        away_abbr = str(away_abbr or "").upper()
+        teams = self.fetch_teams()
+        season = _nhl_season_for(tz_local_today())
+        mutual: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for abbr in (home_abbr, away_abbr):
+            for game in self.fetch_team_schedule(teams.get(abbr), season=season):
+                if game["game_id"] in seen_ids:
+                    continue
+                pair = {str(game.get("home_abbr") or ""), str(game.get("away_abbr") or "")}
+                if pair != {home_abbr, away_abbr}:
+                    continue
+                if game.get("status") != "Final" or game.get("home_score") is None:
+                    continue
+                seen_ids.add(game["game_id"])
+                mutual.append(game)
+        mutual.sort(key=lambda g: str(g.get("start_time_utc") or ""), reverse=True)
+        recent = mutual[:10]
+        played = len(recent)
+        home_wins = away_wins = 0
+        total_goals = 0
+        over55 = over65 = 0
+        for g in recent:
+            hs = int(g["home_score"])
+            as_ = int(g["away_score"])
+            total_goals += hs + as_
+            if hs + as_ > 5.5:
+                over55 += 1
+            if hs + as_ > 6.5:
+                over65 += 1
+            winner_is_home = hs > as_
+            # Serie desde la perspectiva pedida (home_abbr de la consulta).
+            winner_abbr = g["home_abbr"] if winner_is_home else g["away_abbr"]
+            if winner_abbr == home_abbr:
+                home_wins += 1
+            elif winner_abbr == away_abbr:
+                away_wins += 1
+        streak = None
+        if recent:
+            last_winner = recent[0]["home_abbr"] if int(recent[0]["home_score"]) > int(recent[0]["away_score"]) else recent[0]["away_abbr"]
+            streak_n = 0
+            for g in recent:
+                w = g["home_abbr"] if int(g["home_score"]) > int(g["away_score"]) else g["away_abbr"]
+                if w != last_winner:
+                    break
+                streak_n += 1
+            streak = f"{last_winner} x{streak_n}"
+        return {
+            "home_abbr": home_abbr, "away_abbr": away_abbr,
+            "games": [
+                {
+                    "game_id": g["game_id"], "game_date_local": g.get("game_date_local") or g.get("game_date"),
+                    "home_abbr": g.get("home_abbr"), "away_abbr": g.get("away_abbr"),
+                    "home_score": g.get("home_score"), "away_score": g.get("away_score"),
+                    "total_goals": (int(g["home_score"]) + int(g["away_score"])),
+                    "winner_abbr": g["home_abbr"] if int(g["home_score"]) > int(g["away_score"]) else g["away_abbr"],
+                }
+                for g in recent
+            ],
+            "summary": {
+                "played": played, "home_wins": home_wins, "away_wins": away_wins,
+                "avg_total": (total_goals / played) if played else None,
+                "over55_pct": (over55 / played) if played else None,
+                "over65_pct": (over65 / played) if played else None,
+                "current_streak": streak,
+            },
+        }
+
     def sync_date(self, conn: Any, day: str) -> Dict[str, Any]:
         """Sincroniza scoreboard+líneas hoy, stats, bajas y porteros.
 
@@ -2268,8 +2604,15 @@ class NHLConnector:
                         "goalie_delta": _assessment["goalie_delta"],
                     })
                     goalies_saved += 1
+        standings_saved = 0
+        try:
+            standings = self.fetch_standings()
+            standings_saved = nhl_db.save_standings(conn, standings.get("rows") or [], season=standings.get("season"))
+        except Exception as exc:
+            LOG.debug("Standings NHL no persistidas: %s", exc)
         return {
             "games": len(games), "stats_saved": stats_saved,
             "injuries": len(injuries), "goalies_saved": goalies_saved,
+            "standings_saved": standings_saved,
             "date": day,
         }

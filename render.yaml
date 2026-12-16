@@ -23,3 +23,7 @@ services:
         value: "180"
       - key: MAVERICKS_SYNC_TOKEN
         sync: false
+      - key: MAVERICKS_NHL_ADVANCED_SOURCE
+        value: "none"
+      - key: MAVERICKS_NHL_ADVANCED_URL
+        sync: false

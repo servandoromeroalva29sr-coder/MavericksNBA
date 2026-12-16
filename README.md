@@ -106,4 +106,32 @@ python run_engine.py nhl 2026-12-15 --slim   # genera nhl_slim.db (45 días, VAC
 En Render conviene hornear a diario en local y commitear el slim
 (nunca bloquea: sin slim, la síntesis en vivo sigue funcionando).
 
+v1.4: scores en vivo en `/nhl` y en **En Vivo** (selector NBA/NHL,
+auto-refresh 30s solo con juegos `in` y pestaña visible, caché live
+20–30s), **Tabla de Posiciones** NHL por conferencia/división
+(`/api/nhl/standings`, desde `nhl_standings` o fallback calculado
+desde team stats — el endpoint de standings de ESPN no expone
+entradas hoy), **Enfrentamientos/Matchups** NHL con selector
+(`/api/nhl/h2h?home=&away=` desde schedules de ESPN, con fallback a
+cruces en BD) y **Rendimiento/Aprendizaje** NHL conectados a
+`nhl_snapshots` (`/api/nhl/performance` y `/api/nhl/learning`:
+Brier, log-loss, ROI, CLV, calibración, desglose por mercado y estado
+congelado/sintetizado; vacío controlado `n=0` estilizado).
+
+Métricas avanzadas opcionales (`nhl_advanced.py`):
+`MAVERICKS_NHL_ADVANCED_SOURCE` (`none` por defecto, `moneypuck`,
+`nst` o `custom`) + `MAVERICKS_NHL_ADVANCED_URL` (endpoint JSON
+propio `{SIGLA: {xgf_pg, xga_pg, corsi_pct, fenwick_pct, hdcf_pct,
+pdo, pp_pct, pk_pct, goalies:{Nombre:{gsax}}}}`, timeout 4s, caché
+1h). Con datos reales el payload marca `metrics_source="external"`
+y el modelo los prioriza (xG, Corsi, GSAx de portero); si la fuente
+falla o falta la URL, degrada en silencio a los proxies ESPN
+(`metrics_source="proxy"`). Sin player props.
+
+Flujo diario NHL: `python run_engine.py nhl YYYY-MM-DD --slim`
+(sincroniza scoreboard/stats/lesiones/porteros/standings, liquida
+snapshots de juegos Finales, guarda predicciones+snapshots y
+exporta `nhl_slim.db` para Render READ_ONLY; sin slim nueva, la web
+sintetiza en vivo con caché).
+
 Tests: `python -m pytest tests/test_nhl.py -v`

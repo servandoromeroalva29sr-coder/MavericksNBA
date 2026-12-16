@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1031">
+  <link rel="stylesheet" href="/style.css?v=1032">
 </head>
 <body>
   <div class="dashboard">
@@ -33,7 +33,7 @@
         <a class="nav-item active" href="/">
           <span class="nav-label">Dashboard</span>
         </a>
-        <a class="nav-item" href="#">
+        <a class="nav-item" href="#" data-side-view="live">
           <span class="nav-label">En Vivo</span>
         </a>
         <a class="nav-item" href="#" data-side-view="performance">
@@ -350,6 +350,11 @@
 
       <section id="standings-view" class="view-section" hidden>
         <h2 class="section-title">Standings</h2>
+        <div class="sport-pillrow" data-sport-scope="standings">
+          <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
+          <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+        </div>
+        <div data-sport-panel="standings-nba">
         {% set has_conf = standings_full|selectattr('conf')|list|length > 0 %}
         {% if has_conf %}
         {% set east = standings_full|selectattr('conf','equalto','East')|list %}
@@ -388,6 +393,18 @@
           </tbody>
         </table>
         {% endif %}
+        </div>
+        <div data-sport-panel="standings-nhl" id="standings-nhl" hidden></div>
+      </section>
+
+      <section id="live-view" class="view-section" hidden>
+        <h2 class="section-title">En Vivo</h2>
+        <div class="sport-pillrow" data-sport-scope="live">
+          <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
+          <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+        </div>
+        <div data-sport-panel="live-nba" id="live-nba"></div>
+        <div data-sport-panel="live-nhl" id="live-nhl" hidden></div>
       </section>
 
       <section id="stats-view" class="view-section" hidden>
@@ -413,6 +430,11 @@
 
       <section id="performance-view" class="view-section" hidden>
         <h2 class="section-title">Rendimiento</h2>
+        <div class="sport-pillrow" data-sport-scope="performance">
+          <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
+          <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+        </div>
+        <div data-sport-panel="performance-nba">
         {% set pm = perf_history.metrics or {} %}
         {% set bym = pm.by_market or {} %}
         <div class="perf-kpis" id="performance-content">
@@ -457,10 +479,17 @@
           {% endfor %}
           </tbody>
         </table>
+        </div>
+        <div data-sport-panel="performance-nhl" id="performance-nhl" hidden></div>
       </section>
 
       <section id="learning-view" class="view-section" hidden>
         <h2 class="section-title">Aprendizaje</h2>
+        <div class="sport-pillrow" data-sport-scope="learning">
+          <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
+          <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+        </div>
+        <div data-sport-panel="learning-nba">
         <div class="lessons">
         {% for l in learning %}
           <div class="lesson-card">
@@ -472,6 +501,8 @@
           <div class="empty-state">Sin partidos liquidados para generar lecciones</div>
         {% endfor %}
         </div>
+        </div>
+        <div data-sport-panel="learning-nhl" id="learning-nhl" hidden></div>
       </section>
 
       <section id="odds-view" class="view-section" hidden>
@@ -498,6 +529,11 @@
 
       <section id="h2h-view" class="view-section" hidden>
         <h2 class="section-title">Enfrentamientos Directos (H2H)</h2>
+        <div class="sport-pillrow" data-sport-scope="h2h">
+          <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
+          <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+        </div>
+        <div data-sport-panel="h2h-nba">
         {% if games %}
         <div class="h2h-view-container">
           {% for game in games %}
@@ -535,10 +571,25 @@
         {% else %}
         <div class="empty-state">No hay partidos programados para esta fecha</div>
         {% endif %}
+        </div>
+        <div data-sport-panel="h2h-nhl" id="h2h-nhl" hidden>
+          <div class="nhl-h2h-controls">
+            <select id="nhl-h2h-home" class="nhl-date-input" aria-label="Equipo local"></select>
+            <span class="nhl-vs">@</span>
+            <select id="nhl-h2h-away" class="nhl-date-input" aria-label="Equipo visitante"></select>
+            <button id="nhl-h2h-btn" class="football-pill active" type="button">Consultar H2H</button>
+          </div>
+          <div id="nhl-h2h-result"></div>
+        </div>
       </section>
 
       <section id="matchups-view" class="view-section" hidden>
         <h2 class="section-title">Enfrentamientos (Matchups)</h2>
+        <div class="sport-pillrow" data-sport-scope="matchups">
+          <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
+          <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+        </div>
+        <div data-sport-panel="matchups-nba">
         {% if games %}
         <div class="matchups-grid">
           {% for game in games %}
@@ -667,6 +718,8 @@
         {% else %}
         <div class="empty-state">No hay partidos programados para esta fecha</div>
         {% endif %}
+        </div>
+        <div data-sport-panel="matchups-nhl" id="matchups-nhl" hidden></div>
       </section>
     </main>
 
@@ -692,7 +745,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1041" defer></script>
+  <script src="/app.js?v=1042" defer></script>
 </body>
 </html>
 

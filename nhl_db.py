@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS nhl_team_stats (
     gp INTEGER,
     wins INTEGER,
     losses INTEGER,
+    otl INTEGER,
     goals_for_pg REAL,
     goals_against_pg REAL,
     save_pct REAL,
@@ -155,6 +156,17 @@ CREATE TABLE IF NOT EXISTS nhl_snapshots (
     UNIQUE (game_id, market, selection, snapshot_date)
 );
 CREATE INDEX IF NOT EXISTS idx_nhl_snapshots_result ON nhl_snapshots(result);
+CREATE TABLE IF NOT EXISTS nhl_standings (
+    team_abbr TEXT PRIMARY KEY,
+    season INTEGER,
+    conference TEXT DEFAULT '',
+    division TEXT DEFAULT '',
+    gp INTEGER, wins INTEGER, losses INTEGER, otl INTEGER, pts INTEGER,
+    gf INTEGER, ga INTEGER, diff INTEGER,
+    pp_pct REAL, pk_pct REAL, streak TEXT DEFAULT '',
+    conf_rank INTEGER, div_rank INTEGER, playoff INTEGER DEFAULT 0,
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS nhl_goalies (
     game_id TEXT NOT NULL,
     team_abbr TEXT NOT NULL,
@@ -182,6 +194,7 @@ CREATE TABLE IF NOT EXISTS nhl_injuries_log (
 _MIGRATION_COLUMNS: Dict[str, Dict[str, str]] = {
     "nhl_games": {"start_time_utc": "TEXT"},
     "nhl_team_stats": {
+        "otl": "INTEGER",
         "sog_pg": "REAL", "shots_against_pg": "REAL", "blocked_pg": "REAL",
         "saves_pg": "REAL", "shooting_pct": "REAL", "pp_goals_pg": "REAL",
         "pim_pg": "REAL", "faceoff_pct": "REAL", "ot_losses_pg": "REAL",
@@ -360,13 +373,13 @@ def save_team_stats(conn, rows_list) -> int:
         if not s.get("team_abbr"):
             continue
         conn.execute(
-            "INSERT INTO nhl_team_stats(team_abbr, as_of_date, season, gp, wins, losses,"
+            "INSERT INTO nhl_team_stats(team_abbr, as_of_date, season, gp, wins, losses, otl,"
             " goals_for_pg, goals_against_pg, save_pct, shots_for_pg, sog_pg, shots_against_pg,"
             " blocked_pg, saves_pg, shooting_pct, pp_goals_pg, pim_pg, faceoff_pct, ot_losses_pg,"
             " corsi_pct_proxy, pdo_proxy, xgf_proxy, xga_proxy, metrics_source, source, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            f" VALUES ({','.join(['?'] * 27)})"
             " ON CONFLICT(team_abbr, as_of_date) DO UPDATE SET season=excluded.season,"
-            " gp=excluded.gp, wins=excluded.wins, losses=excluded.losses,"
+            " gp=excluded.gp, wins=excluded.wins, losses=excluded.losses, otl=excluded.otl,"
             " goals_for_pg=excluded.goals_for_pg, goals_against_pg=excluded.goals_against_pg,"
             " save_pct=excluded.save_pct, shots_for_pg=excluded.shots_for_pg,"
             " sog_pg=excluded.sog_pg, shots_against_pg=excluded.shots_against_pg,"
@@ -379,7 +392,7 @@ def save_team_stats(conn, rows_list) -> int:
             " source=excluded.source, updated_at=excluded.updated_at",
             (
                 str(s["team_abbr"]), str(s.get("as_of_date") or ""), str(s.get("season") or ""),
-                s.get("gp"), s.get("wins"), s.get("losses"), s.get("goals_for_pg"),
+                s.get("gp"), s.get("wins"), s.get("losses"), s.get("otl"), s.get("goals_for_pg"),
                 s.get("goals_against_pg"), s.get("save_pct"), s.get("shots_for_pg"),
                 s.get("sog_pg"), s.get("shots_against_pg"), s.get("blocked_pg"), s.get("saves_pg"),
                 s.get("shooting_pct"), s.get("pp_goals_pg"), s.get("pim_pg"), s.get("faceoff_pct"),
@@ -652,7 +665,7 @@ def backtest_metrics(conn) -> Dict[str, Any]:
         return {
             "n_settled": 0, "n_bets": 0, "hit_rate": None, "brier": None,
             "log_loss": None, "roi_per_unit": None, "avg_clv_pct": None,
-            "by_market": {}, "calibration": [],
+            "by_market": {}, "by_state": {}, "calibration": [],
             "message": "Sin snapshots liquidados para NHL",
         }
     bets = [r for r in settled if r["result"] in ("hit", "miss")]
@@ -709,6 +722,29 @@ def backtest_metrics(conn) -> Dict[str, Any]:
             "avg_prob": sum(float(r["model_prob"]) for r in brows) / len(brows),
             "hit_rate": sum(1 for r in brows if r["result"] == "hit") / len(brows),
         })
+    def _slice(rows_slice):
+        sb = [r for r in rows_slice if r["result"] in ("hit", "miss")]
+        sh = sum(1 for r in sb if r["result"] == "hit")
+        spnl = 0.0
+        sn = 0
+        for r in rows_slice:
+            if r.get("odds") is None:
+                continue
+            sn += 1
+            if r["result"] == "hit":
+                spnl += float(r["odds"]) - 1.0
+            elif r["result"] == "miss":
+                spnl -= 1.0
+        return {
+            "n": len(rows_slice),
+            "hit_rate": (sh / len(sb)) if sb else None,
+            "roi_per_unit": (spnl / sn) if sn else None,
+        }
+
+    by_state = {
+        "frozen": _slice([r for r in settled if r.get("frozen")]),
+        "synthesized": _slice([r for r in settled if not r.get("frozen")]),
+    }
     return {
         "n_settled": len(settled), "n_bets": len(bets), "hits": hits,
         "pushes": sum(1 for r in settled if r["result"] == "push"),
@@ -718,9 +754,75 @@ def backtest_metrics(conn) -> Dict[str, Any]:
         "roi_per_unit": (pnl / roi_n) if roi_n else None,
         "avg_clv_pct": (sum(clv_vals) / len(clv_vals)) if clv_vals else None,
         "by_market": by_market,
+        "by_state": by_state,
         "calibration": calibration,
         "message": "",
     }
+
+
+def save_standings(conn, rows, season=None) -> int:
+    now = _now_iso()
+    count = 0
+    if season is not None:
+        # Reemplazo por temporada: evita filas huérfanas de siglas viejas (UTAH→UTA).
+        try:
+            conn.execute("DELETE FROM nhl_standings WHERE season=?", (season,))
+        except sqlite3.Error:
+            pass
+    for r in rows or []:
+        abbr = str(r.get("team_abbr") or "").upper()
+        if not abbr:
+            continue
+        diff = None
+        if r.get("gf") is not None and r.get("ga") is not None:
+            diff = int(r["gf"]) - int(r["ga"])
+        conn.execute(
+            "INSERT INTO nhl_standings(team_abbr, season, conference, division, gp, wins,"
+            " losses, otl, pts, gf, ga, diff, pp_pct, pk_pct, streak, conf_rank, div_rank,"
+            " playoff, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(team_abbr) DO UPDATE SET season=excluded.season,"
+            " conference=excluded.conference, division=excluded.division, gp=excluded.gp,"
+            " wins=excluded.wins, losses=excluded.losses, otl=excluded.otl, pts=excluded.pts,"
+            " gf=excluded.gf, ga=excluded.ga, diff=excluded.diff, pp_pct=excluded.pp_pct,"
+            " pk_pct=excluded.pk_pct, streak=excluded.streak, conf_rank=excluded.conf_rank,"
+            " div_rank=excluded.div_rank, playoff=excluded.playoff, updated_at=excluded.updated_at",
+            (
+                abbr, season, str(r.get("conference") or ""), str(r.get("division") or ""),
+                r.get("gp"), r.get("wins"), r.get("losses"), r.get("otl"), r.get("pts"),
+                r.get("gf"), r.get("ga"), diff, r.get("pp_pct"), r.get("pk_pct"),
+                str(r.get("streak") or ""), r.get("conf_rank"), r.get("div_rank"),
+                1 if r.get("playoff") else 0, now,
+            ),
+        )
+        count += 1
+    _commit(conn)
+    return count
+
+
+def get_standings(conn) -> List[Dict[str, Any]]:
+    try:
+        rows = conn.execute(
+            "SELECT * FROM nhl_standings ORDER BY conference, division,"
+            " COALESCE(conf_rank, 99), pts DESC"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(r) for r in rows]
+
+
+def recent_snapshots(conn, limit: int = 10) -> List[Dict[str, Any]]:
+    try:
+        rows = conn.execute(
+            "SELECT s.*, g.home_abbr, g.away_abbr, g.home_score, g.away_score"
+            " FROM nhl_snapshots s LEFT JOIN nhl_games g ON g.game_id = s.game_id"
+            " WHERE s.result IN ('hit', 'miss', 'push')"
+            " ORDER BY COALESCE(s.created_at, ''), s.id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(r) for r in rows]
 
 
 def export_slim(source_conn, dest_path) -> Path:
@@ -760,6 +862,11 @@ def export_slim(source_conn, dest_path) -> Path:
             " SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER"
             " (PARTITION BY team_abbr ORDER BY as_of_date DESC) AS rn"
             " FROM nhl_team_stats) WHERE rn <= 3)")
+        try:
+            dest_conn.execute(
+                "DELETE FROM nhl_standings WHERE season != (SELECT MAX(season) FROM nhl_standings)")
+        except sqlite3.Error:
+            pass
         dest_conn.commit()
         dest_conn.isolation_level = None
         dest_conn.execute("VACUUM")

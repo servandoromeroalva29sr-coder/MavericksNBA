@@ -487,6 +487,7 @@ class TestNhlSnapshotsBacktest:
             assert m["brier"] is not None and 0.0 <= m["brier"] <= 1.0
             assert m["log_loss"] is not None and m["log_loss"] > 0
             assert m["roi_per_unit"] is not None
+            assert m["by_state"]["frozen"]["n"] >= 1
             assert m["calibration"]
             slim_path = tmp_path / "nhl_slim_test.db"
             nhl_db.export_slim(conn, slim_path)
@@ -535,6 +536,164 @@ class TestNhlPolish131:
         assert "EV combinado aprox.:" in js
         assert "En recopilación (n=0" in js
         assert "nhl-performance-badge" in js
+
+
+class TestNhlLiveParserV14:
+    def test_live_event_fields_and_shots(self):
+        import copy
+
+        ev = copy.deepcopy(_espn_event())
+        ev["status"] = {"type": {"state": "in", "name": "STATUS_IN_PROGRESS",
+                                 "shortDetail": "2nd - 12:34"}, "period": 2, "displayClock": "12:34"}
+        comps = ev["competitions"][0]["competitors"]
+        comps[0]["score"] = "1"  # FLA away
+        comps[1]["score"] = "2"  # BOS home
+        comps[0]["statistics"] = [{"name": "saves", "displayValue": "25"}]
+        comps[1]["statistics"] = [{"name": "saves", "displayValue": "28"}]
+        comps[0]["linescores"] = [{"value": 0}, {"value": 1}, {"value": 0}]
+        comps[1]["linescores"] = [{"value": 1}, {"value": 1}, {"value": 0}]
+        comps[1]["probables"] = [{
+            "name": "probableStartingGoalie",
+            "athlete": {"displayName": "Jeremy Swayman", "position": "G"},
+            "status": {"type": "confirmed", "name": "Confirmed"},
+        }]
+        game, _lines = _parse_nhl_event(ev, DATE)
+        assert game["status"] == "In Progress"
+        assert game["status_state"] == "in"
+        assert game["period"] == 2 and game["clock"] == "12:34"
+        assert game["home_score"] == 2 and game["away_score"] == 1
+        assert game["shots_home"] == 27 and game["shots_away"] == 29
+        assert game["linescores_home"] == [1, 1, 0]
+        assert game["goalies"]["home"]["name"] == "Jeremy Swayman"
+        assert game["goalies"]["home"]["confirmed"] is True
+
+    def test_schedule_shape_score_dict_and_inferred_final(self):
+        import copy
+
+        ev = copy.deepcopy(_espn_event())
+        ev.pop("status", None)
+        ev["date"] = "2026-10-15T23:00:00Z"  # pasado -> Final inferido
+        comps = ev["competitions"][0]["competitors"]
+        comps[0]["score"] = {"value": 0.0, "displayValue": "0"}  # FLA away
+        comps[1]["score"] = {"value": 3.0, "displayValue": "3"}  # BOS home
+        game, _lines = _parse_nhl_event(ev, DATE)
+        assert game["status"] == "Final"
+        assert game["status_state"] == "post"
+        assert game["home_score"] == 3 and game["away_score"] == 0
+
+    def test_parse_event_none_safe(self):
+        game, lines = _parse_nhl_event(None, DATE)  # type: ignore[arg-type]
+        assert game["game_id"] == ""
+        assert lines == []
+
+
+class TestNhlStandingsV14:
+    def test_build_rows_playoff_cutoff(self):
+        from data_connectors import _build_nhl_standings_rows
+
+        east = ["BOS", "BUF", "DET", "FLA", "MTL", "OTT", "TB", "TOR", "CAR", "CBJ"]
+        stats = [
+            {"team_abbr": a, "gp": 30, "wins": 20 - i, "losses": 8, "otl": 2,
+             "goals_for_total": 90, "goals_against_total": 80}
+            for i, a in enumerate(east)
+        ]
+        rows = _build_nhl_standings_rows(stats)
+        by_team = {r["team_abbr"]: r for r in rows}
+        assert by_team["BOS"]["pts"] == 42
+        assert by_team["BOS"]["playoff"] is True
+        assert by_team["CBJ"]["conf_rank"] == 10
+        assert by_team["CBJ"]["playoff"] is False
+        assert by_team["BOS"]["conference"] == "Eastern"
+
+    def test_fetch_standings_fallback_when_site_web_empty(self):
+        conn = NHLConnector()
+        conn._get = lambda url, ttl_sec=300: {}  # noqa: SLF001 - seam de test
+        conn.fetch_teams = lambda: {"BOS": "1", "FLA": "26"}  # noqa: SLF001
+        conn.fetch_team_stats = lambda espn_id, abbr: {  # noqa: SLF001
+            "team_abbr": abbr, "gp": 30, "wins": 18, "losses": 10, "otl": 2,
+            "goals_for_pg": 3.2, "goals_against_pg": 2.9,
+            "goals_for_total": 96, "goals_against_total": 87,
+        }
+        out = conn.fetch_standings()
+        assert out["source"] == "espn-stats-fallback"
+        assert {r["team_abbr"] for r in out["rows"]} == {"BOS", "FLA"}
+        assert out["rows"][0]["pts"] == 38
+
+
+class TestNhlH2hV14:
+    def _fake_connector(self):
+        conn = NHLConnector()
+        conn.fetch_teams = lambda: {"BOS": "1", "FLA": "26"}  # noqa: SLF001
+        games_bos = [
+            {"game_id": "g1", "game_date_local": "2026-11-01", "start_time_utc": "2026-11-02T00:00:00Z",
+             "home_abbr": "BOS", "away_abbr": "FLA", "home_score": 3, "away_score": 2, "status": "Final"},
+            {"game_id": "g2", "game_date_local": "2026-10-01", "start_time_utc": "2026-10-02T00:00:00Z",
+             "home_abbr": "FLA", "away_abbr": "BOS", "home_score": 4, "away_score": 1, "status": "Final"},
+            {"game_id": "g3", "game_date_local": "2026-12-15", "start_time_utc": "2026-12-16T00:00:00Z",
+             "home_abbr": "BOS", "away_abbr": "FLA", "home_score": None, "away_score": None, "status": "Scheduled"},
+        ]
+        conn.fetch_team_schedule = lambda espn_id, season=None: list(games_bos)  # noqa: SLF001
+        return conn
+
+    def test_h2h_summary(self):
+        out = self._fake_connector().fetch_h2h("BOS", "FLA")
+        assert out["summary"]["played"] == 2
+        assert out["summary"]["home_wins"] == 1 and out["summary"]["away_wins"] == 1
+        assert out["summary"]["avg_total"] == pytest.approx(5.0)
+        assert out["summary"]["current_streak"] == "BOS x1"
+
+    def test_h2h_empty(self):
+        conn = NHLConnector()
+        conn.fetch_teams = lambda: {"BOS": "1", "FLA": "26"}  # noqa: SLF001
+        conn.fetch_team_schedule = lambda espn_id, season=None: []  # noqa: SLF001
+        out = conn.fetch_h2h("BOS", "FLA")
+        assert out["games"] == [] and out["summary"]["played"] == 0
+
+
+class TestNhlAdvancedAdapter:
+    def test_none_source_uses_proxy(self, monkeypatch):
+        import nhl_advanced
+
+        monkeypatch.setenv("MAVERICKS_NHL_ADVANCED_SOURCE", "none")
+        assert nhl_advanced.get_advanced_metrics("BOS") is None
+
+    def test_custom_source_external_and_failure_fallback(self, monkeypatch):
+        import nhl_advanced
+
+        monkeypatch.setenv("MAVERICKS_NHL_ADVANCED_SOURCE", "custom")
+        monkeypatch.setenv("MAVERICKS_NHL_ADVANCED_URL", "https://example.invalid/adv.json")
+        nhl_advanced._CACHE.clear()  # noqa: SLF001
+        payload = {"BOS": {"xgf_pg": 3.4, "xga_pg": 2.8, "corsi_pct": 0.53,
+                           "goalies": {"Jeremy Swayman": {"gsax": 0.5}}}}
+        adv = nhl_advanced.get_advanced_metrics("BOS", fetcher=lambda url: payload)
+        assert adv["xgf_pg"] == 3.4
+        assert nhl_advanced.goalie_gsax_from_advanced(adv, "Jeremy Swayman") == 0.5
+        nhl_advanced._CACHE.clear()  # noqa: SLF001
+
+        def boom(url):
+            raise RuntimeError("fuente caída")
+
+        assert nhl_advanced.get_advanced_metrics("BOS", fetcher=boom) is None
+
+    def test_engine_external_source_overrides_proxy(self):
+        a = analyze_nhl(HOME_STRONG, AWAY_WEAK,
+                        advanced_home={"xgf_pg": 4.5, "xga_pg": 2.2},
+                        home_abbr="BOS", away_abbr="FLA")
+        assert a["metrics_source"] == "external"
+        assert a["metrics_home"]["xgf_proxy"] == 4.5
+        assert a["metrics_home"]["source"] == "external"
+
+
+class TestNhlV14Ui:
+    def test_live_and_sport_selector_strings(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        for needle in ("nhlShouldAutoRefresh", "wireSportSelector", "loadLiveNhl",
+                       "loadNhlStandings", "loadNhlMatchups", "loadNhlLearning",
+                       "data-sport-scope", "document.visibilityState"):
+            assert needle in js, needle
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert 'id="live-view"' in html
+        assert html.count("data-sport-scope=") >= 6
 
 
 class TestNhlSidebar:

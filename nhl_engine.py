@@ -81,7 +81,7 @@ def _norm_pct(v: Optional[float]) -> Optional[float]:
     return v / 100.0 if v > 1.5 else v
 
 
-def team_metrics_profile(stats: Dict[str, Any]) -> Dict[str, Any]:
+def team_metrics_profile(stats: Dict[str, Any], advanced: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Proxies avanzados por equipo desde stats base (tolerante a faltantes).
 
     fórmulas (documentadas):
@@ -126,6 +126,35 @@ def team_metrics_profile(stats: Dict[str, Any]) -> Dict[str, Any]:
     pk_pct = _clamp(LEAGUE_PK_PCT + (sv - LEAGUE_SAVE_PCT) * 1.2, 0.70, 0.88) if sv is not None else LEAGUE_PK_PCT
     xgf = gf * (0.75 + 0.25 * (sog / LEAGUE_SOG_PG)) * (0.94 + 0.27 * pp_pct)
     xga = ga * (0.75 + 0.25 * (sog_against / LEAGUE_SOG_PG)) * (0.94 + 0.27 * (1.0 - pk_pct))
+    profile_source = str(stats.get("metrics_source") or "proxy")
+    fenwick_pct = sog / (sog + sog_against) if (sog + sog_against) > 0 else 0.5
+    hdcf_pct = None
+    if advanced:
+        # Fuente externa real (MoneyPuck/NST/custom): pisa los proxies campo a campo.
+        def _adv(key):
+            v = advanced.get(key)
+            try:
+                return float(v) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        if _adv("xgf_pg") is not None:
+            xgf = _adv("xgf_pg")
+        if _adv("xga_pg") is not None:
+            xga = _adv("xga_pg")
+        if _adv("corsi_pct") is not None:
+            cf_pct = _norm_pct(_adv("corsi_pct"))
+        if _adv("fenwick_pct") is not None:
+            fenwick_pct = _norm_pct(_adv("fenwick_pct"))
+        if _adv("hdcf_pct") is not None:
+            hdcf_pct = _norm_pct(_adv("hdcf_pct"))
+        if _adv("pdo") is not None:
+            pdo = _adv("pdo")
+        if _adv("pp_pct") is not None:
+            pp_pct = _norm_pct(_adv("pp_pct"))
+        if _adv("pk_pct") is not None:
+            pk_pct = _norm_pct(_adv("pk_pct"))
+        profile_source = "external"
     return {
         "gp": gp, "gf_pg": gf, "ga_pg": ga, "save_pct": sv,
         "sog_pg": sog, "shots_against_pg": sog_against,
@@ -136,7 +165,8 @@ def team_metrics_profile(stats: Dict[str, Any]) -> Dict[str, Any]:
         "pp_goals_pg": pp_goals_pg,
         "pim_pg": _f(stats, "pim_pg", 9.0),
         "xgf_proxy": xgf, "xga_proxy": xga,
-        "source": str(stats.get("metrics_source") or "proxy"),
+        "fenwick_pct": fenwick_pct, "hdcf_pct": hdcf_pct,
+        "source": profile_source,
     }
 
 
@@ -153,6 +183,19 @@ def goalie_assessment(goalie: Optional[Dict[str, Any]], team_stats: Dict[str, An
     if goalie:
         save_pct = _norm_pct(_f(goalie, "save_pct"))
         confirmed = bool(goalie.get("confirmed"))
+        # GSAx real de fuente externa (inyectado por el llamador): manda sobre el proxy.
+        _real_gsax = goalie.get("gsax_proxy")
+        if _real_gsax is not None:
+            try:
+                gsax_real = _clamp(float(_real_gsax), -0.6, 0.6)
+                delta_real = _clamp(-gsax_real, -0.45, 0.45)
+                if not confirmed:
+                    delta_real *= 0.5
+                return {"gsax_proxy": gsax_real, "goalie_delta": delta_real,
+                        "save_pct": save_pct, "confirmed": confirmed,
+                        "expected_sa": _f(team_stats or {}, "shots_against_pg", LEAGUE_SOG_PG) or LEAGUE_SOG_PG}
+            except (TypeError, ValueError):
+                pass
     if save_pct is None:
         save_pct = _norm_pct(_f(team_stats or {}, "save_pct"))
     if save_pct is None:
@@ -222,11 +265,13 @@ def expected_goals(
     away_injuries: Optional[List[Dict[str, Any]]] = None,
     home_games_last4: Optional[int] = None,
     away_games_last4: Optional[int] = None,
+    advanced_home: Optional[Dict[str, Any]] = None,
+    advanced_away: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, float]:
     home_stats = home_stats or {}
     away_stats = away_stats or {}
-    hp = team_metrics_profile(home_stats)
-    ap = team_metrics_profile(away_stats)
+    hp = team_metrics_profile(home_stats, advanced_home)
+    ap = team_metrics_profile(away_stats, advanced_away)
 
     def _pdo_shrink(gf: float, pdo: Optional[float]) -> float:
         if pdo is None:
@@ -283,7 +328,7 @@ def expected_goals(
         "gsax_away": away_g["gsax_proxy"],
         "metrics_home": hp,
         "metrics_away": ap,
-        "metrics_source": hp["source"] if hp["source"] == ap["source"] else "proxy",
+        "metrics_source": "external" if "external" in (hp["source"], ap["source"]) else (hp["source"] if hp["source"] == ap["source"] else "proxy"),
         "shrinkage_weight": w,
     }
 
@@ -454,6 +499,8 @@ def analyze_nhl(
     away_injuries: Optional[List[Dict[str, Any]]] = None,
     home_games_last4: Optional[int] = None,
     away_games_last4: Optional[int] = None,
+    advanced_home: Optional[Dict[str, Any]] = None,
+    advanced_away: Optional[Dict[str, Any]] = None,
     odds_timestamp: Optional[str] = None,
     odds_age_min: Optional[float] = None,
     odds_stale_minutes: float = 120.0,
@@ -474,6 +521,7 @@ def analyze_nhl(
         home_rest_days=home_rest_days, away_rest_days=away_rest_days,
         home_injuries=home_injuries, away_injuries=away_injuries,
         home_games_last4=home_games_last4, away_games_last4=away_games_last4,
+        advanced_home=advanced_home, advanced_away=advanced_away,
     )
     exp_home = exp["exp_home_goals"]
     exp_away = exp["exp_away_goals"]

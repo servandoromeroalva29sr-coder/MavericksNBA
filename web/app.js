@@ -2364,6 +2364,7 @@
       matchups: "#matchups-view",
       football: "#football-view",
       nhl: "#nhl-view",
+      live: "#live-view",
     };
     Object.values(map).forEach((sel) => {
       const el = document.querySelector(sel);
@@ -2373,6 +2374,12 @@
     if (target) target.hidden = false;
     if (view === "football") loadFootball();
     if (view === "nhl") loadNhl();
+    if (view === "live") loadLiveView();
+    if (view === "standings" && sportState.standings === "NHL") loadNhlStandings();
+    if (view === "performance" && sportState.performance === "NHL") loadNhlPerformanceView();
+    if (view === "learning" && sportState.learning === "NHL") loadNhlLearning();
+    if (view === "h2h" && sportState.h2h === "NHL") loadNhlH2hTeams();
+    if (view === "matchups" && sportState.matchups === "NHL") loadNhlMatchups();
     document.body.classList.toggle("view-nhl", view === "nhl");
     const subtitle = document.querySelector(".sidebar-header .subtitle");
     if (subtitle) subtitle.textContent = view === "nhl" ? "NHL" : "NBA";
@@ -2754,11 +2761,13 @@
     const total60Html = totalLineVal != null
       ? `<div class="nhl-total-lines">Total 60: Over ${esc(totalLineVal)} ${fmtP(probs.over_60)} · Total completo: Over ${esc(totalLineVal)} ${fmtP(probs.over_full)}</div>` : "";
     const staleHtml = g.odds_stale ? `<span class="nhl-stale-badge">Cuota vieja</span>` : "";
+    const shotsHtml = (g.shots_home != null && g.shots_away != null)
+      ? `<div class="nhl-total-lines">Tiros: ${esc(g.home_abbr)} ${esc(g.shots_home)} - ${esc(g.shots_away)} ${esc(g.away_abbr)}</div>` : "";
     const datePart = footballShortDate(String(g.game_date_local || String(g.start_time || "").slice(0, 10))).toUpperCase();
     const timePart = g.start_time_label || footballTimePart(g.start_time) || "";
     const audit = nhlAudit || {};
     const auditLine = `<div class="football-audit-note">Auditoría NHL: n=${audit.n_settled != null ? audit.n_settled : 0}${audit.synthesized ? " · sintetizado" : ""}</div>`;
-    return `<div class="football-detail-head"><div class="football-detail-comp">NHL · ${esc(datePart)}${timePart ? " · " + esc(timePart) : ""} · ${esc(stTxt.toUpperCase())}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.home_name || g.home_abbr)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${esc(g.away_name || g.away_abbr)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${lamH != null ? Number(lamH).toFixed(3) : "—"} - ${lamA != null ? Number(lamA).toFixed(3) : "—"}</div></div>${bar}<div class="football-picks">${picksHtml}</div><div class="nhl-context"><div class="nhl-goalies">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}</div>${goalieAdjHtml ? `<div class="nhl-goalie-adjs">${goalieAdjHtml}</div>` : ""}${metricsHtml}${total60Html}${staleHtml}${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}<div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div></div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">NHL · ${esc(datePart)}${timePart ? " · " + esc(timePart) : ""} · ${esc(stTxt.toUpperCase())}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.home_name || g.home_abbr)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${esc(g.away_name || g.away_abbr)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${lamH != null ? Number(lamH).toFixed(3) : "—"} - ${lamA != null ? Number(lamA).toFixed(3) : "—"}</div></div>${bar}<div class="football-picks">${picksHtml}</div><div class="nhl-context"><div class="nhl-goalies">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}</div>${goalieAdjHtml ? `<div class="nhl-goalie-adjs">${goalieAdjHtml}</div>` : ""}${metricsHtml}${shotsHtml}${total60Html}${staleHtml}${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}<div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div></div>${auditLine}`;
   }
 
   function nhlRowHtml(g) {
@@ -2893,6 +2902,201 @@
       renderNhl();
     });
   });
+
+  // ---- NHL v1.4: selector de deporte por sección + live/standings/H2H ----
+  const sportState = { live: "NBA", standings: "NBA", performance: "NBA", learning: "NBA", h2h: "NBA", matchups: "NBA" };
+
+  function wireSportSelector(scope, onNhl) {
+    document.querySelectorAll(`[data-sport-scope="${scope}"] .sport-pill`).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sport = btn.dataset.sport || "NBA";
+        sportState[scope] = sport;
+        document.querySelectorAll(`[data-sport-scope="${scope}"] .sport-pill`).forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(`[data-sport-panel="${scope}-nba"], [data-sport-panel="${scope}-nhl"]`).forEach((p) => {
+          p.hidden = p.dataset.sportPanel !== `${scope}-${sport.toLowerCase()}`;
+        });
+        if (sport === "NHL" && onNhl) onNhl();
+        if (sport === "NBA" && scope === "live") loadLiveView();
+      });
+    });
+  }
+
+  function nhlShouldAutoRefresh(games, visible) {
+    return !!visible && (games || []).some((g) => g.is_live);
+  }
+
+  // Auto-refresh NHL: 30s solo con juegos en vivo y pestaña visible (un solo intervalo).
+  setInterval(() => {
+    const nhlViewEl = document.getElementById("nhl-view");
+    if (nhlShouldAutoRefresh(nhlGames, document.visibilityState === "visible") && nhlViewEl && !nhlViewEl.hidden) loadNhl();
+  }, 30000);
+
+  async function loadLiveView() {
+    if (sportState.live === "NHL") return loadLiveNhl();
+    const box = document.getElementById("live-nba");
+    if (!box) return;
+    try {
+      const resp = await fetch("/api/state");
+      const data = await resp.json();
+      const live = (data.games || []).filter((g) => {
+        const s = String(g.status || "").toLowerCase();
+        return s.includes("live") || s.includes("progress");
+      });
+      box.innerHTML = live.length
+        ? live.map((g) => `<div class="nhl-live-row"><span class="football-badge">NBA</span><span>${esc(g.away_abbr || (g.away || {}).abbr || "")} ${esc(g.away_score ?? "—")} - ${esc(g.home_score ?? "—")} ${esc(g.home_abbr || (g.home || {}).abbr || "")}</span><span class="nhl-live-clock">${esc(g.clock_display || g.status_detail || "EN VIVO")}</span></div>`).join("")
+        : `<div class="empty-state">No hay juegos NBA en vivo ahora</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="empty-state">No hay juegos NBA en vivo ahora</div>`;
+    }
+  }
+
+  async function loadLiveNhl() {
+    const box = document.getElementById("live-nhl");
+    if (!box) return;
+    try {
+      const resp = await fetch(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}&fresh=1`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error("NHL live no disponible");
+      const now = Date.now();
+      const games = (data.games || []).filter((g) => {
+        if (g.is_live) return true;
+        const t = Date.parse(g.start_time_utc || g.start_time || "");
+        return !Number.isNaN(t) && t - now >= 0 && t - now <= 2 * 3600 * 1000;
+      });
+      nhlTodayLocal = data.today_local || nhlTodayLocal;
+      box.innerHTML = games.length
+        ? games.map((g) => {
+            const score = (g.score_home != null && g.score_away != null) ? `${esc(g.score_away)} - ${esc(g.score_home)}` : esc(g.start_time_label || "");
+            return `<button type="button" class="football-row nhl-live-row" data-nhl-live-open="${esc(g.game_id)}"><span class="football-status-pill ${g.is_live ? "live nhl-live-pill" : ""}">${g.is_live ? "EN VIVO" : "Programado"}</span><span class="football-center"><span class="football-badge">NHL</span><span class="football-team home">${esc(g.away_name || g.away_abbr)}</span><span class="football-score">${score}</span><span class="football-team away">${esc(g.home_name || g.home_abbr)}</span></span><span class="football-action"><span class="football-hint">${esc(g.status_detail || g.clock || g.start_time_label || "")}</span><span class="football-arrowbtn">▸</span></span></button>`;
+          }).join("")
+        : `<div class="empty-state">No hay juegos NHL en vivo ahora</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="empty-state">No hay juegos NHL en vivo ahora</div>`;
+    }
+  }
+
+  document.getElementById("live-nhl")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-nhl-live-open]");
+    if (!btn) return;
+    nhlOpenIds.add(btn.dataset.nhlLiveOpen);
+    showView("nhl");
+    setTimeout(() => document.querySelector(`.nhl-matchwrap[data-nhl-game="${btn.dataset.nhlLiveOpen}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 350);
+  });
+
+  async function loadNhlStandings() {
+    const box = document.getElementById("standings-nhl");
+    if (!box) return;
+    try {
+      const resp = await fetch("/api/nhl/standings");
+      const data = await resp.json();
+      if (!resp.ok || !(data.groups || []).length) throw new Error("sin standings");
+      const pct = (v) => (v != null ? `${(Number(v) * 100).toFixed(1)}%` : "—");
+      box.innerHTML = data.groups.map((g) => `<h3 class="conf-title">Conferencia ${esc(g.conference === "Eastern" ? "Este" : g.conference === "Western" ? "Oeste" : g.conference)}</h3>` + g.divisions.map((d) => `<h4 class="nhl-div-title">${esc(d.division)}</h4><table class="data-table"><thead><tr><th>#</th><th>Equipo</th><th>GP</th><th>W</th><th>L</th><th>OTL</th><th>PTS</th><th>GF</th><th>GA</th><th>DIFF</th><th>PP%</th><th>PK%</th></tr></thead><tbody>${d.rows.map((r) => `<tr class="${r.playoff ? "standings-playoff" : ""}"><td>${esc(r.div_rank ?? r.conf_rank ?? "")}</td><td class="t-team">${footballLogoHtml(r.team_name || r.team_abbr, `https://a.espncdn.com/i/teamlogos/nhl/500/${String(r.team_abbr || "").toLowerCase()}.png`, null)} ${esc(r.team_abbr)}</td><td>${esc(r.gp ?? "—")}</td><td>${esc(r.wins ?? "—")}</td><td>${esc(r.losses ?? "—")}</td><td>${esc(r.otl ?? "—")}</td><td><b>${esc(r.pts ?? "—")}</b></td><td>${esc(r.gf ?? "—")}</td><td>${esc(r.ga ?? "—")}</td><td>${esc(r.diff ?? ((r.gf ?? 0) - (r.ga ?? 0)))}</td><td>${pct(r.pp_pct)}</td><td>${pct(r.pk_pct)}</td></tr>`).join("")}</tbody></table>`).join("")).join("");
+    } catch (e) {
+      box.innerHTML = `<div class="empty-state">Sin datos de posiciones NHL</div>`;
+    }
+  }
+
+  async function loadNhlPerformanceView() {
+    const box = document.getElementById("performance-nhl");
+    if (!box) return;
+    try {
+      const resp = await fetch("/api/nhl/performance");
+      const m = await resp.json();
+      if (!resp.ok || !m.n_settled) {
+        box.innerHTML = `<span class="nhl-performance-badge">Auditoría NHL · En recopilación (n=0 snapshots liquidados)${nhlAudit.synthesized ? " · sintetizado" : ""}</span>`;
+        return;
+      }
+      const num = (v, d) => (v != null ? Number(v).toFixed(d) : "—");
+      const byMarket = Object.entries(m.by_market || {}).map(([k, v]) => `<tr><td class="t-team">${esc(k)}</td><td>${esc(v.n)}</td><td>${v.hit_rate != null ? `${(Number(v.hit_rate) * 100).toFixed(1)}%` : "—"}</td><td>${v.roi_per_unit != null ? `${Number(v.roi_per_unit) >= 0 ? "+" : ""}${Number(v.roi_per_unit).toFixed(2)}u` : "—"}</td></tr>`).join("");
+      const calib = (m.calibration || []).map((c) => `<tr><td>${esc(c.bucket)}</td><td>${esc(c.n)}</td><td>${(Number(c.avg_prob) * 100).toFixed(1)}%</td><td>${(Number(c.hit_rate) * 100).toFixed(1)}%</td></tr>`).join("");
+      box.innerHTML = `<div class="perf-kpis"><div class="perf-kpi"><label>Liquidados</label><b>${m.n_settled}</b><span>snapshots</span></div><div class="perf-kpi"><label>Acierto</label><b>${m.hit_rate != null ? `${(Number(m.hit_rate) * 100).toFixed(1)}%` : "—"}</b><span>${esc(m.hits ?? 0)} aciertos · ${esc(m.pushes ?? 0)} pushes</span></div><div class="perf-kpi"><label>Brier</label><b>${num(m.brier, 3)}</b><span>calibración</span></div><div class="perf-kpi"><label>Log-Loss</label><b>${num(m.log_loss, 3)}</b><span>menor es mejor</span></div><div class="perf-kpi"><label>ROI / unidad</label><b>${m.roi_per_unit != null ? `${Number(m.roi_per_unit) >= 0 ? "+" : ""}${Number(m.roi_per_unit).toFixed(2)}u` : "—"}</b><span>plano 1u</span></div><div class="perf-kpi"><label>CLV medio</label><b>${m.avg_clv_pct != null ? `${Number(m.avg_clv_pct) >= 0 ? "+" : ""}${Number(m.avg_clv_pct).toFixed(1)}%` : "—"}</b><span>vs cierre</span></div></div>${byMarket ? `<table class="data-table"><thead><tr><th>Mercado</th><th>n</th><th>Acierto</th><th>ROI</th></tr></thead><tbody>${byMarket}</tbody></table>` : ""}${calib ? `<h3 class="conf-title">Calibración por buckets</h3><table class="data-table"><thead><tr><th>Bucket</th><th>n</th><th>Prob. media</th><th>Acierto</th></tr></thead><tbody>${calib}</tbody></table>` : ""}`;
+    } catch (e) {
+      box.innerHTML = `<span class="nhl-performance-badge">Auditoría NHL · En recopilación (n=0 snapshots liquidados)</span>`;
+    }
+  }
+
+  async function loadNhlLearning() {
+    const box = document.getElementById("learning-nhl");
+    if (!box) return;
+    try {
+      const resp = await fetch("/api/nhl/learning");
+      const d = await resp.json();
+      if (!resp.ok) throw new Error("learning no disponible");
+      const params = d.params || {};
+      const recent = (d.recent_snapshots || []).map((r) => `<div class="lesson-card"><div class="lesson-head"><b>${esc(r.matchup || "")}</b><span>${esc(r.result || "")}</span></div><div class="lesson-cmp">${esc(r.market || "")} ${esc(r.selection || "")} · Prob. ${r.prob != null ? `${(Number(r.prob) * 100).toFixed(1)}%` : "—"} · CLV ${r.clv_pct != null ? `${Number(r.clv_pct) >= 0 ? "+" : ""}${Number(r.clv_pct).toFixed(1)}%` : "—"}</div></div>`).join("");
+      box.innerHTML = `<div class="lessons"><div class="lesson-card"><div class="lesson-head"><b>Modelo NHL ${esc(d.model_version || "")}</b><span>parámetros</span></div><div class="lesson-text">Shrinkage: ${esc(params.shrinkage || "—")}<br>Regresión PDO: ${esc(params.pdo_regression || "—")}<br>Dixon-Coles rho: ${esc(params.dixon_coles_rho ?? "—")} · Share OT: ${esc(params.ot_decision_share ?? "—")} · Base OT local: ${esc(params.ot_home_base ?? "—")}<br>Portero: ${esc(params.goalie || "—")}<br>${(params.settlement || []).map((s) => `· ${esc(s)}`).join("<br>")}</div></div>${recent || `<div class="empty-state">Aún no hay snapshots liquidados: cuando se liquiden, aquí verás calibración, Brier/log-loss y CLV por pick.</div>`}</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="empty-state">Aprendizaje NHL no disponible por ahora</div>`;
+    }
+  }
+
+  let nhlH2hTeamsLoaded = false;
+  async function loadNhlH2hTeams() {
+    if (nhlH2hTeamsLoaded) return;
+    nhlH2hTeamsLoaded = true;
+    try {
+      const resp = await fetch("/api/nhl/standings");
+      const data = await resp.json();
+      const rows = data.rows || [];
+      const opts = rows.map((r) => `<option value="${esc(r.team_abbr)}">${esc(r.team_abbr)} — ${esc(r.team_name || r.team_abbr)}</option>`).join("");
+      const homeSel = document.getElementById("nhl-h2h-home");
+      const awaySel = document.getElementById("nhl-h2h-away");
+      if (homeSel && awaySel && opts) {
+        homeSel.innerHTML = opts;
+        awaySel.innerHTML = opts;
+        const g0 = (nhlGames || [])[0];
+        if (g0) { homeSel.value = g0.home_abbr; awaySel.value = g0.away_abbr; }
+      }
+    } catch (e) { /* selects quedan vacíos; el botón mostrará estado vacío */ }
+  }
+
+  async function loadNhlH2h() {
+    const box = document.getElementById("nhl-h2h-result");
+    if (!box) return;
+    const home = (document.getElementById("nhl-h2h-home") || {}).value || "";
+    const away = (document.getElementById("nhl-h2h-away") || {}).value || "";
+    box.innerHTML = `<div class="empty-state">Consultando…</div>`;
+    try {
+      const resp = await fetch(`/api/nhl/h2h?home=${encodeURIComponent(home)}&away=${encodeURIComponent(away)}`);
+      const d = await resp.json();
+      if (!resp.ok) throw new Error(d.error || "H2H no disponible");
+      const s = d.summary || {};
+      const rows = (d.games || []).map((g) => `<tr><td>${esc(g.game_date_local || "")}</td><td>${esc(g.away_score)} - ${esc(g.home_score)}</td><td class="winner">${esc(g.winner_abbr || "")}</td><td>${esc(g.total_goals)}</td></tr>`).join("");
+      box.innerHTML = (d.games || []).length
+        ? `<div class="nhl-h2h-summary">Récord: ${esc(s.home_wins ?? 0)}-${esc(s.away_wins ?? 0)} · Prom. goles ${s.avg_total != null ? Number(s.avg_total).toFixed(2) : "—"} · Over 5.5: ${s.over55_pct != null ? `${(Number(s.over55_pct) * 100).toFixed(0)}%` : "—"} · Over 6.5: ${s.over65_pct != null ? `${(Number(s.over65_pct) * 100).toFixed(0)}%` : "—"} · Racha: ${esc(s.current_streak || "—")}</div><table class="h2h-table"><thead><tr><th>Fecha</th><th>Resultado</th><th>Ganador</th><th>Total goles</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="empty-state">Sin enfrentamientos finales recientes entre ${esc(home)} y ${esc(away)}</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="empty-state">Sin enfrentamientos finales recientes</div>`;
+    }
+  }
+  document.getElementById("nhl-h2h-btn")?.addEventListener("click", loadNhlH2h);
+
+  async function loadNhlMatchups() {
+    const box = document.getElementById("matchups-nhl");
+    if (!box) return;
+    try {
+      const resp = await fetch(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}`);
+      const data = await resp.json();
+      if (!resp.ok) throw new Error("matchups no disponibles");
+      const games = data.games || [];
+      box.innerHTML = games.length
+        ? `<div class="matchups-grid">${games.map((g) => {
+            const pick = (g.picks && g.picks[0]) || (g.two_picks || [])[0] || null;
+            return `<div class="matchup-small-card"><div class="matchup-title-section"><span class="matchup-title-text">${esc(g.away_abbr)} @ ${esc(g.home_abbr)}</span></div><div class="summary-cards-row"><div class="summary-card-box"><span class="summary-card-label">λ</span><span class="summary-card-value">${g.projection && g.projection.exp_away_goals != null ? Number(g.projection.exp_away_goals).toFixed(2) : "—"}-${g.projection && g.projection.exp_home_goals != null ? Number(g.projection.exp_home_goals).toFixed(2) : "—"}</span></div><div class="summary-card-box"><span class="summary-card-label">ML local</span><span class="summary-card-value">${g.probabilities && g.probabilities.ml_home != null ? `${(Number(g.probabilities.ml_home) * 100).toFixed(1)}%` : "—"}</span></div><div class="summary-card-box"><span class="summary-card-label">Top pick</span><span class="summary-card-value">${pick ? esc(pick.selection_label || pick.label || "") : "—"}</span></div></div><div class="nhl-matchup-context">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}${(g.injuries || []).length ? `<div class="nhl-injuries">${g.injuries.map((inj) => `<span class="nhl-injury-chip">OUT ${esc(inj.name || inj.player_name || "")}${inj.is_goalie ? " (POR)" : ""}</span>`).join("")}</div>` : ""}</div></div>`;
+          }).join("")}</div>`
+        : `<div class="empty-state">No hay partidos NHL para esta fecha</div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="empty-state">No hay partidos NHL para esta fecha</div>`;
+    }
+  }
+
+  wireSportSelector("live", loadLiveNhl);
+  wireSportSelector("standings", loadNhlStandings);
+  wireSportSelector("performance", loadNhlPerformanceView);
+  wireSportSelector("learning", loadNhlLearning);
+  wireSportSelector("h2h", loadNhlH2hTeams);
+  wireSportSelector("matchups", loadNhlMatchups);
 
   document.querySelectorAll(".sub-tab").forEach((tab) => {
     tab.addEventListener("click", () => {

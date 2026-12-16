@@ -2904,6 +2904,20 @@ body { background: #080617; }
 ::-webkit-scrollbar-track { background: #0b0820; }
 ::-webkit-scrollbar-thumb { background: #3a2a78; border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: #ff2a85; }
+/* ===== NHL v1.4: selector de deporte, live, standings y paneles ===== */
+.sport-pillrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 14px; }
+.sport-pill { background: #150f33; border: 1px solid #2c1f5e; color: #b8aee0; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 800; cursor: pointer; }
+.sport-pill:hover { border-color: #ff2a85; color: #f5f2ff; }
+.sport-pill.active { background: linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%); border-color: transparent; color: #fff; }
+.nhl-live-pill { animation: nhl-live-pulse 1.6s ease-in-out infinite; }
+@keyframes nhl-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+.nhl-live-row { width: 100%; margin-bottom: 8px; }
+.nhl-live-clock { color: #8be86b; font-weight: 800; font-size: 12px; }
+.nhl-div-title { color: #b8aee0; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; margin: 12px 0 6px; }
+.standings-playoff td { background: rgba(255,42,133,.10); box-shadow: inset 3px 0 0 #ff2a85; }
+.nhl-h2h-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.nhl-h2h-summary { color: #8be86b; font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+.nhl-matchup-context { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 /* ===== Pulido NHL v1.3.1: header logo + barra global única + badge auditoría ===== */
 .logo-img-sm { width: 38px; height: 38px; }
 body.view-nhl .date-filter-bar { display: none; }

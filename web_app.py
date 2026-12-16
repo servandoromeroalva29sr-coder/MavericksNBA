@@ -1581,6 +1581,90 @@ def _nhl_start_label(start_time: Any) -> str:
     return format_start_label(start_time)
 
 
+def _nhl_standings_groups(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Agrupa filas de standings por conferencia/división (orden playoff)."""
+    groups: Dict[str, Dict[str, Any]] = {}
+    for r in rows or []:
+        conf = str(r.get("conference") or "NHL")
+        div = str(r.get("division") or "NHL")
+        g = groups.setdefault(conf, {"conference": conf, "divisions": {}})
+        g["divisions"].setdefault(div, []).append(r)
+    out = []
+    for conf in ("Eastern", "Western", "NHL"):
+        if conf not in groups:
+            continue
+        divisions = []
+        for div in ("Atlantic", "Metropolitan", "Central", "Pacific", "NHL"):
+            drows = groups[conf]["divisions"].get(div)
+            if drows:
+                divisions.append({
+                    "division": div,
+                    "rows": sorted(drows, key=lambda r: (r.get("conf_rank") or 99, -(r.get("pts") or 0))),
+                })
+        out.append({"conference": conf, "divisions": divisions})
+    for conf, g in groups.items():
+        if conf not in {o["conference"] for o in out}:
+            out.append({"conference": conf, "divisions": [
+                {"division": d, "rows": rs} for d, rs in g["divisions"].items()]})
+    return out
+
+
+def _nhl_h2h_from_db(conn, home_abbr: str, away_abbr: str) -> Optional[Dict[str, Any]]:
+    """H2H desde nhl_games Finales persistidos (None si no hay cruces)."""
+    try:
+        rows = conn.execute(
+            "SELECT * FROM nhl_games WHERE status='Final' AND home_score IS NOT NULL"
+            " AND ((home_abbr=? AND away_abbr=?) OR (home_abbr=? AND away_abbr=?))"
+            " ORDER BY game_date DESC, start_time DESC LIMIT 10",
+            (home_abbr, away_abbr, away_abbr, home_abbr),
+        ).fetchall()
+    except Exception:
+        return None
+    if not rows:
+        return None
+    games = []
+    home_wins = away_wins = over55 = over65 = 0
+    total_goals = 0
+    for r in rows:
+        d = dict(r)
+        hs, as_ = int(d["home_score"]), int(d["away_score"])
+        total_goals += hs + as_
+        winner = d["home_abbr"] if hs > as_ else d["away_abbr"]
+        if winner == home_abbr:
+            home_wins += 1
+        elif winner == away_abbr:
+            away_wins += 1
+        over55 += 1 if hs + as_ > 5.5 else 0
+        over65 += 1 if hs + as_ > 6.5 else 0
+        games.append({
+            "game_id": d["game_id"], "game_date_local": d.get("game_date"),
+            "home_abbr": d["home_abbr"], "away_abbr": d["away_abbr"],
+            "home_score": hs, "away_score": as_, "total_goals": hs + as_,
+            "winner_abbr": winner,
+        })
+    streak = None
+    if games:
+        last_winner = games[0]["winner_abbr"]
+        streak_n = 0
+        for g in games:
+            if g["winner_abbr"] != last_winner:
+                break
+            streak_n += 1
+        streak = f"{last_winner} x{streak_n}"
+    played = len(games)
+    return {
+        "home_abbr": home_abbr, "away_abbr": away_abbr, "games": games,
+        "summary": {
+            "played": played, "home_wins": home_wins, "away_wins": away_wins,
+            "avg_total": (total_goals / played) if played else None,
+            "over55_pct": (over55 / played) if played else None,
+            "over65_pct": (over65 / played) if played else None,
+            "current_streak": streak,
+        },
+        "source": "nhl_db",
+    }
+
+
 def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str) -> Dict[str, Any]:
     """Estado NHL sin caché (ver get_nhl_state). Un GET nunca escribe."""
     import nhl_db
@@ -1625,7 +1709,11 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     for ln in (lines_list or [])
                 }
                 try:
-                    goalies_live[str(game["game_id"])] = connector.fetch_goalies_for_game(game) or {}
+                    _scoreboard_goalies = game.get("goalies") or {}
+                    if _scoreboard_goalies.get("home") or _scoreboard_goalies.get("away"):
+                        goalies_live[str(game["game_id"])] = _scoreboard_goalies
+                    else:
+                        goalies_live[str(game["game_id"])] = connector.fetch_goalies_for_game(game) or {}
                 except Exception:
                     goalies_live[str(game["game_id"])] = {}
             try:
@@ -1633,6 +1721,30 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
             except Exception:
                 injuries_all = []
         else:
+            # Overlay en vivo (memoria): la slim horneada trae el snapshot
+            # pre-partido; si hay juegos de hoy sin finalizar se refrescan
+            # marcador/reloj/tiros desde el scoreboard (cacheado 60s).
+            try:
+                from tzutil import local_today as _tz_today_overlay
+
+                if date_str == _tz_today_overlay().isoformat() and any(
+                    str(g.get("status") or "").lower() != "final" for g in games_rows
+                ):
+                    _live_by_id = {}
+                    for _lg, _llines in connector.fetch_scoreboard(date_str):
+                        _live_by_id[str(_lg["game_id"])] = _lg
+                        if _lg.get("goalies"):
+                            goalies_live[str(_lg["game_id"])] = _lg.get("goalies") or {}
+                    for _g in games_rows:
+                        _live = _live_by_id.get(str(_g["game_id"]))
+                        if _live:
+                            for _k in ("status", "status_state", "status_detail", "period", "clock",
+                                       "home_score", "away_score", "shots_home", "shots_away",
+                                       "saves_home", "saves_away", "linescores_home", "linescores_away"):
+                                if _live.get(_k) is not None:
+                                    _g[_k] = _live[_k]
+            except Exception:
+                pass
             for game in games_rows:
                 lines_by_game[str(game["game_id"])] = nhl_db.get_market_lines(conn, game["game_id"])
             all_abbrs = sorted({str(g.get("home_abbr") or "") for g in games_rows}
@@ -1707,6 +1819,19 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
 
             home_goalie_card = _goalie("home", home_abbr, home_stats)
             away_goalie_card = _goalie("away", away_abbr, away_stats)
+            # Métricas avanzadas opcionales (external) con fallback proxy silencioso.
+            _adv_home = _adv_away = None
+            try:
+                import nhl_advanced
+
+                _adv_home = nhl_advanced.get_advanced_metrics(home_abbr)
+                _adv_away = nhl_advanced.get_advanced_metrics(away_abbr)
+                for _gcard, _adv in ((home_goalie_card, _adv_home), (away_goalie_card, _adv_away)):
+                    _real_gsax = nhl_advanced.goalie_gsax_from_advanced(_adv, str(_gcard.get("name") or ""))
+                    if _real_gsax is not None:
+                        _gcard["gsax_proxy"] = _real_gsax
+            except Exception:
+                _adv_home = _adv_away = None
             from datetime import timezone as _tz_utc
 
             from tzutil import get_tz as _get_tz, parse_instant_utc as _parse_instant
@@ -1729,6 +1854,7 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 home_injuries=_home_inj, away_injuries=_away_inj,
                 home_games_last4=(None if synthesized else nhl_db.count_games_last4(conn, home_abbr, date_str)),
                 away_games_last4=(None if synthesized else nhl_db.count_games_last4(conn, away_abbr, date_str)),
+                advanced_home=_adv_home, advanced_away=_adv_away,
                 odds_timestamp=_odds_ts, odds_age_min=_odds_age,
             )
             home_goalie_card.update({
@@ -1812,6 +1938,13 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 "status": status_raw,
                 "status_detail": str(game.get("status_detail") or ""),
                 "is_live": ("progress" in status_low or "live" in status_low),
+                "status_state": str(game.get("status_state") or ("in" if ("progress" in status_low or "live" in status_low) else "post" if status_low == "final" else "pre")),
+                "status_detail": str(game.get("status_detail") or ""),
+                "score_home": game.get("home_score"), "score_away": game.get("away_score"),
+                "shots_home": game.get("shots_home"), "shots_away": game.get("shots_away"),
+                "linescores_home": game.get("linescores_home") or [],
+                "linescores_away": game.get("linescores_away") or [],
+                "live_updated_at": datetime.now().astimezone().isoformat(timespec="minutes"),
                 "home_abbr": home_abbr, "away_abbr": away_abbr,
                 "home_name": str(game.get("home_name") or home_abbr),
                 "away_name": str(game.get("away_name") or away_abbr),
@@ -2011,8 +2144,10 @@ def get_nhl_state(query: Dict[str, Any], connector: Any = None) -> Dict[str, Any
     if use_cache:
         if len(_NHL_STATE_CACHE) > 32:
             _NHL_STATE_CACHE.clear()
+        # Con juegos en vivo el TTL baja a 25s para refrescar marcadores.
+        _ttl = 25 if any(g.get("is_live") for g in (payload.get("games") or [])) else _nhl_cache_ttl()
         _NHL_STATE_CACHE[cache_key] = (
-            time.monotonic() + _nhl_cache_ttl(),
+            time.monotonic() + _ttl,
             _copy.deepcopy(payload),
         )
     return payload
@@ -3960,6 +4095,93 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                     finally:
                         _conn.close()
                     self._json(200, _summary)
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path == "/api/nhl/standings":
+                try:
+                    import nhl_db
+
+                    _conn = nhl_db.connect(readonly=True)
+                    try:
+                        _rows = nhl_db.get_standings(_conn)
+                    finally:
+                        _conn.close()
+                    _source = "nhl_db"
+                    if len(_rows) < 30:
+                        _fetched = _nhl_connector().fetch_standings()
+                        _rows = _fetched.get("rows") or []
+                        _source = _fetched.get("source") or "espn-stats-fallback"
+                    self._json(200, {
+                        "sport": "NHL", "source": _source,
+                        "groups": _nhl_standings_groups(_rows), "rows": _rows,
+                    })
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path == "/api/nhl/h2h":
+                try:
+                    import nhl_db
+
+                    _q = parse_qs(parsed.query)
+                    _home = str((_q.get("home") or [""])[0]).upper().strip()
+                    _away = str((_q.get("away") or [""])[0]).upper().strip()
+                    if not _home.isalpha() or not _away.isalpha() or _home == _away:
+                        self._json(400, {"error": "Indica ?home=ABC&away=XYZ válidos y distintos."})
+                        return
+                    _conn = nhl_db.connect(readonly=True)
+                    try:
+                        _result = _nhl_h2h_from_db(_conn, _home, _away)
+                    finally:
+                        _conn.close()
+                    if _result is None:
+                        _result = _nhl_connector().fetch_h2h(_home, _away)
+                        _result["source"] = _result.get("source") or "espn-schedule"
+                    _result["sport"] = "NHL"
+                    self._json(200, _result)
+                except Exception as exc:
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            if parsed.path == "/api/nhl/learning":
+                try:
+                    import nhl_db
+                    from nhl_engine import MODEL_VERSION as _NHL_MODEL_VERSION
+
+                    _conn = nhl_db.connect(readonly=True)
+                    try:
+                        _metrics = nhl_db.backtest_metrics(_conn)
+                        _recent = nhl_db.recent_snapshots(_conn, limit=10)
+                    finally:
+                        _conn.close()
+                    self._json(200, {
+                        "sport": "NHL",
+                        "model_version": _NHL_MODEL_VERSION,
+                        "params": {
+                            "shrinkage": "w = clamp(12/(gp+12), 0.12, 0.35) hacia la media de liga",
+                            "pdo_regression": "ataque x clamp(1-(PDO-100)*0.004, 0.85, 1.08)",
+                            "dixon_coles_rho": -0.08,
+                            "ot_decision_share": 0.62,
+                            "ot_home_base": 0.54,
+                            "goalie": "GSAx proxy (save%-.905)*SA esperados; delta acotado ±0.45 (±50% si no confirmado)",
+                            "settlement": [
+                                "ML 3 vías: probabilidades de regulación (60 min)",
+                                "ML 2 vías y Puck Line: incluyen OT/SO (ganador +1)",
+                                "Total 60: goles de regulación; Total completo: +gol OT, shootout no suma",
+                            ],
+                        },
+                        "metrics": _metrics,
+                        "calibration": _metrics.get("calibration") or [],
+                        "recent_snapshots": [
+                            {
+                                "matchup": f"{r.get('away_abbr') or '?'} @ {r.get('home_abbr') or '?'}",
+                                "market": r.get("market"), "selection": r.get("selection"),
+                                "prob": r.get("model_prob"), "odds": r.get("odds"),
+                                "result": r.get("result"), "clv_pct": r.get("clv_pct"),
+                                "home_score": r.get("home_score"), "away_score": r.get("away_score"),
+                            }
+                            for r in _recent
+                        ],
+                    })
                 except Exception as exc:
                     self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
                 return
