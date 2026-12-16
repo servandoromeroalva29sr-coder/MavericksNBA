@@ -576,6 +576,12 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
   .portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
   .portal-particles circle, .portal-inner-core, .dashboard-portal-layer::before { animation: none !important; }
 }
+/* ===== v2.1.4: scrollbar fina de franjas + footer sin recorte ===== */
+.combo-strip { scrollbar-width: thin; scrollbar-color: rgba(125,249,255,.35) transparent; }
+.combo-strip::-webkit-scrollbar { height: 5px; }
+.combo-strip::-webkit-scrollbar-thumb { background: rgba(125,249,255,.35); border-radius: 99px; }
+.combo-strip::-webkit-scrollbar-track { background: transparent; }
+.dashboard-float { overflow: visible; padding-bottom: 20px; }
 /* A5: caja de pick cristal frío (menta solo en EV+) */
 .football-pick-card { background: rgba(8, 16, 34, 0.72); }
 .football-pick-card:has(.football-ev-pos) { border-color: rgba(139,232,107,.55); }

@@ -434,6 +434,24 @@ class TestUiV213PortalAndTopPicks:
         assert "_bs.get('market') == 'ml'" in html
 
 
+class TestV214StripTopInformativoYGuiones:
+    def test_strip_abbr_helper_and_no_zero_zero(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "abbrOf" in js and "_hasRealScore" in js
+        assert "data-nba-open" in js
+
+    def test_server_plus_ev_rule_and_informativo_tags(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert html.count("Informativo (-EV)") >= 2  # total + side en template
+        assert "_bs.get('odds') != '—'" in html  # métricas sin guion de cuota
+
+    def test_strip_scrollbar_and_footer_clearance_css(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert ".combo-strip::-webkit-scrollbar" in css
+        assert "scrollbar-width: thin" in css
+        assert ".dashboard-float { padding-bottom" not in css  # sin reglas rotas de padding
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")

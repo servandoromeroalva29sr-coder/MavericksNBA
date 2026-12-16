@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1041">
+  <link rel="stylesheet" href="/style.css?v=1042">
 </head>
 <body>
   <div class="dashboard">
@@ -201,7 +201,7 @@
               {% if _bs.get('market') %}
               <div class="metrics-row">
                 <span class="market-badge {% if _bs.get('market') == 'spread' %}ev-positive{% endif %}">{{ _bs.get('market')|upper }}</span>
-                <span class="market-line">{{ _bs.get('selection') or _bs.get('team') or '' }}{% if _bs.get('odds') %} {{ _bs.get('odds')|format_odds }}{% endif %}</span>
+                <span class="market-line">{{ _bs.get('selection') or _bs.get('team') or '' }}{% if _bs.get('odds') and _bs.get('odds') != '—' %} {{ _bs.get('odds')|format_odds }}{% endif %}</span>
                 <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else 'EV pendiente' }}</span>
               </div>
               {% endif %}
@@ -244,7 +244,7 @@
               {% if total_pick %}
               <div class="pick-card pick-total-card">
                 <div class="pick-left">
-                  <span class="pick-type-badge">ALTA / BAJA · TOTAL</span>
+                  <span class="pick-type-badge">ALTA / BAJA · TOTAL{% if total_pick.ev_pct is not none and total_pick.ev_pct <= 0 %} · Informativo (-EV){% endif %}</span>
                   <span class="pick-selection"><span class="pick-sel-main">{{ total_pick.selection|upper }}</span> <span class="pick-sel-line">{{ total_pick.line }}</span></span>
                 </div>
                 <div class="pick-nums pick-right">
@@ -268,7 +268,7 @@
               {% if side_pick %}
               <div class="pick-card pick-side-card">
                 <div class="pick-left">
-                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}ML{% elif side_pick.market == 'spread' %}SPREAD{% else %}{{ side_pick.market|replace('_', ' ')|upper }}{% endif %}</span>
+                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}ML{% elif side_pick.market == 'spread' %}SPREAD{% else %}{{ side_pick.market|replace('_', ' ')|upper }}{% endif %}{% if side_pick.ev_pct is not none and side_pick.ev_pct <= 0 %} · Informativo (-EV){% endif %}</span>
                   {% set side_parts = side_pick.label.split(' ') %}
                   <span class="pick-selection"><span class="pick-sel-main">{{ side_parts[0] }}</span>{% if side_parts|length > 1 %} <span class="pick-sel-line">{{ side_parts[1:]|join(' ') }}</span>{% endif %}</span>
                 </div>
@@ -775,7 +775,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1051" defer></script>
+  <script src="/app.js?v=1052" defer></script>
 </body>
 </html>
 

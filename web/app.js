@@ -657,7 +657,10 @@
 
     const frag = document.createDocumentFragment();
     for (const g of filtered) {
-      const info = statusInfo(g.status);
+      let info = statusInfo(g.status);
+      if (info.kind === "scheduled" && ((g.home_score || 0) > 0 || (g.away_score || 0) > 0)) {
+        info = { kind: "live", label: "EN VIVO", cls: "live" };
+      }
       const frozen = info.kind === "live" || info.kind === "final";
       const hasSpread = g.spread_line != null;
       const hasTotal = g.total_line != null;
@@ -2316,7 +2319,8 @@
       const awayScoreEl = card.querySelector('.side-away .team-score, [data-side="away"] .team-score');
       const homeScoreEl = card.querySelector('.side-home .team-score, [data-side="home"] .team-score');
       const _stLow = String(g.status || "").toLowerCase();
-      const _kindLiveFinal = _stLow.includes("final") || ["live", "in_progress", "in progress", "progress"].includes(_stLow);
+      const _hasScore = (g.home_score || 0) > 0 || (g.away_score || 0) > 0;
+      const _kindLiveFinal = _stLow.includes("final") || ["live", "in_progress", "in progress", "progress"].includes(_stLow) || _hasScore;
       if (awayScoreEl) awayScoreEl.textContent = _kindLiveFinal ? String(g.away_score ?? "") : "";
       if (homeScoreEl) homeScoreEl.textContent = _kindLiveFinal ? String(g.home_score ?? "") : "";
 
@@ -2327,7 +2331,7 @@
         if (st.includes("final")) {
           stateEl.className = isGc ? "gc-status final" : "game-state final";
           stateEl.textContent = "FINAL";
-        } else if (["live", "in_progress", "in progress", "progress"].includes(st)) {
+        } else if (["live", "in_progress", "in progress", "progress"].includes(st) || _hasScore) {
           if (isGc) {
             stateEl.className = "gc-status live";
             stateEl.textContent = `${g.period ? "Q" + g.period : "LIVE"}${g.clock ? " · " + g.clock : ""}`;
@@ -3291,12 +3295,13 @@
   });
 
   function renderNbaStrips(data) {
+    const abbrOf = (g, side) => String(g[`${side}_abbr`] || (typeof g[side] === "string" ? g[side] : ((g[side] || {}).abbr)) || "");
     const strip = document.getElementById("nba-matchup-strip");
     if (strip && data && data.games) {
       strip.innerHTML = data.games.length
         ? `<span class="nhl-parley-title">Enfrentamientos de hoy</span>` + data.games.slice(0, 12).map((g) => {
-            const away = g.away_abbr || (g.away || {}).abbr || "";
-            const home = g.home_abbr || (g.home || {}).abbr || "";
+            const away = abbrOf(g, "away");
+            const home = abbrOf(g, "home");
             const _stLow = String(g.status || "").toLowerCase();
             const _isLiveG = _stLow.includes("live") || _stLow.includes("progress");
             const _isFinalG = _stLow.includes("final");
@@ -3315,7 +3320,7 @@
       if (!picks.length && data.games) {
         const fromGames = [];
         data.games.forEach((g) => {
-          const matchup = `${g.away_abbr || (g.away || {}).abbr || g.away || ""} @ ${g.home_abbr || (g.home || {}).abbr || g.home || ""}`;
+          const matchup = `${abbrOf(g, "away")} @ ${abbrOf(g, "home")}`;
           (g.two_picks || []).forEach((p) => fromGames.push({
             matchup, market: p.market, market_label: p.market_label || "",
             label: p.selection_label || p.label || "", selection_label: p.selection_label || p.label || "",
@@ -3326,7 +3331,7 @@
         picks = fromGames.slice(0, 3);
       }
       top.innerHTML = picks.length
-        ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} · ${p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—"}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
+        ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} ${p.prob != null ? ` · ${(Number(p.prob) * 100).toFixed(1)}%` : ""}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
         : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">No hay combinadas disponibles ahora</span>`;
       const auditPanel = document.getElementById("nba-audit-panel");
       if (auditPanel) {

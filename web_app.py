@@ -1139,11 +1139,15 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 key=lambda x: x["ev_pct"],
                 reverse=True,
             )
-        dos_picks = []
+        _dos_cands = []
         if total_candidates:
-            dos_picks.append(total_candidates[0])
+            _dos_cands.append(total_candidates[0])
         if side_candidates:
-            dos_picks.append(side_candidates[0])
+            _dos_cands.append(side_candidates[0])
+        # Regla +EV (v2.1.4): si solo un candidato es positivo, es el único
+        # principal; el -EV no se rellena como recomendado.
+        _dos_pos = [c for c in _dos_cands if c.get("ev_pct") is not None and c["ev_pct"] > 0]
+        dos_picks = _dos_pos if len(_dos_pos) == 1 else _dos_cands
 
         # Construir two_picks con formato esperado por la UI
         two_picks = []
