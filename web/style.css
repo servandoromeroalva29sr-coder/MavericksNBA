@@ -613,6 +613,49 @@ body { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 380px) {
   .perf-kpis { grid-template-columns: 1fr !important; }
 }
+/* ===== v2.1.6: móvil real — un solo menú, fecha sin solapes, compacto horizontal ===== */
+@media (max-width: 900px) {
+  #menu-toggle { display: none !important; }
+  .main-content { padding-top: env(safe-area-inset-top) !important; }
+  .top-nav { padding: 8px 12px; gap: 8px; }
+  .top-brand .logo-img { width: 34px; height: 34px; }
+  .date-filter-bar { flex-wrap: nowrap !important; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; padding-bottom: 6px; }
+  .date-filter-bar::-webkit-scrollbar { display: none; }
+  .date-filter-bar > * { flex: 0 0 auto; scroll-snap-align: start; }
+  .date-controls { display: flex; gap: 8px; flex-wrap: nowrap; align-items: center; }
+  .date-center { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
+  .date-pill { white-space: nowrap; }
+  #date-picker { flex: 0 0 auto; max-width: 138px; }
+  .chip-group { display: flex; flex-wrap: nowrap; gap: 8px; }
+  .chip { white-space: nowrap; }
+  .dashboard-float { padding: 12px; }
+  .combo-strip { scroll-snap-type: x mandatory; padding: 6px 2px 10px; }
+  .combo-strip > * { scroll-snap-align: start; }
+}
+@media (max-width: 768px) {
+  body[data-density-nba="compact"] .game-card {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 6px;
+    padding: 10px 12px;
+    text-align: left !important;
+  }
+  body[data-density-nba="compact"] .team-row {
+    display: grid !important;
+    grid-template-columns: auto 1fr auto auto !important;
+    align-items: center;
+    gap: 8px;
+  }
+  body[data-density-nba="compact"] .center-cell { order: -1; text-align: left; }
+  body[data-density-nba="compact"] .gc-head { display: flex; justify-content: space-between; }
+  body[data-density-nba="compact"] .quarters-table,
+  body[data-density-nba="compact"] .sc-quarters,
+  body[data-density-nba="compact"] .gc-trends,
+  body[data-density-nba="compact"] .gc-actions,
+  body[data-density-nba="compact"] .gc-context { display: none !important; }
+  .dashboard-portal-layer { width: min(92vw, 520px); opacity: .5; filter: brightness(1.05); }
+  .dashboard-portal-layer::before { display: none; }
+}
 /* A5: caja de pick cristal frío (menta solo en EV+) */
 .football-pick-card { background: rgba(8, 16, 34, 0.72); }
 .football-pick-card:has(.football-ev-pos) { border-color: rgba(139,232,107,.55); }

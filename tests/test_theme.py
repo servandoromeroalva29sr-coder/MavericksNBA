@@ -474,6 +474,35 @@ class TestUiV215StripsInicioResponsive:
         assert "overflow-x: clip" in css
 
 
+class TestUiV216MobileReal:
+    def test_single_menu_toggle_and_no_top_gap(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert "#menu-toggle { display: none !important; }" in css  # solo queda #sidebar-toggle
+        assert 'id="sidebar-toggle"' in html
+        assert "padding-top: env(safe-area-inset-top) !important" in css
+
+    def test_date_pills_single_scroll_row_no_overlap(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert ".date-filter-bar { flex-wrap: nowrap !important; overflow-x: auto;" in css
+        assert ".date-center { display: flex; gap: 8px;" in css
+        assert ".chip-group { display: flex; flex-wrap: nowrap;" in css
+
+    def test_compact_mobile_horizontal_rows(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert 'body[data-density-nba="compact"] .team-row' in css
+        assert "grid-template-columns: auto 1fr auto auto !important" in css
+        assert 'body[data-density-nba="compact"] .quarters-table' in css  # detalle oculto en compacto
+
+    def test_no_picks_banner_one_line_and_mobile_portal(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "Sin picks disponibles hoy" in html and "Sin picks disponibles hoy" in js
+        assert ".dashboard-portal-layer::before { display: none; }" in css  # scan oculto <768px
+        assert ".portal-particles { display: none; }" in css  # partículas ocultas en móvil
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")

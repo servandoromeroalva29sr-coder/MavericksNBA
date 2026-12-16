@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1043">
+  <link rel="stylesheet" href="/style.css?v=1044">
 </head>
 <body>
   <div class="dashboard">
@@ -127,7 +127,7 @@
         {% set _allpicks = [] %}
         {% for game in games %}{% for p in game.two_picks or [] %}{% if p.ev_pct is not none and p.ev_pct > 0 %}{% set _ = _allpicks.append({'matchup': game.away.abbr ~ ' @ ' ~ game.home.abbr, 'p': p, 'label': game.start_time_label}) %}{% endif %}{% endfor %}{% endfor %}
         {% set _toppicks = _allpicks|sort(attribute='p.ev_pct', reverse=true) %}
-        <div id="nba-top-picks" class="combo-strip"><span class="nhl-parley-title">🏀 Top Picks NBA</span>{% for e in _toppicks[:3] %}<span class="matchup-chip"><b>{{ e.matchup }}</b> · {{ e.p.market_label or e.p.market|upper }} {{ e.p.selection_label or e.p.label }} · Prob {{ (e.p.prob*100)|round(1) }}%{% if e.p.odds %} · Cuota {{ e.p.odds }}{% endif %} · EV {{ e.p.ev_pct|format_ev }} · {{ e.label }}</span>{% endfor %}{% if not _toppicks %}<span class="audit-badge">No hay combinadas disponibles ahora</span>{% endif %}</div>
+        <div id="nba-top-picks" class="combo-strip"><span class="nhl-parley-title">🏀 Top Picks NBA</span>{% for e in _toppicks[:3] %}<span class="matchup-chip"><b>{{ e.matchup }}</b> · {{ e.p.market_label or e.p.market|upper }} {{ e.p.selection_label or e.p.label }} · Prob {{ (e.p.prob*100)|round(1) }}%{% if e.p.odds %} · Cuota {{ e.p.odds }}{% endif %} · EV {{ e.p.ev_pct|format_ev }} · {{ e.label }}</span>{% endfor %}{% if not _toppicks %}<span class="audit-badge">Sin picks disponibles hoy</span>{% endif %}</div>
         <div id="nba-audit-panel" class="nhl-audit-panel">{% if games %}<span class="audit-badge">Auditoría NBA · {{ today }} · {{ games|length }} juegos</span><span class="nhl-performance-line">{{ _toppicks|length }} picks disponibles</span>{% endif %}</div>
         <div class="games-grid" aria-label="Partidos NBA">
           {% for game in games %}
@@ -778,7 +778,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1053" defer></script>
+  <script src="/app.js?v=1054" defer></script>
 </body>
 </html>
 

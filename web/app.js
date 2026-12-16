@@ -3339,7 +3339,7 @@
       }
       top.innerHTML = picks.length
         ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} ${p.prob != null ? ` · ${(Number(p.prob) * 100).toFixed(1)}%` : ""}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
-        : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">No hay combinadas disponibles ahora</span>`;
+        : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">Sin picks disponibles hoy</span>`;
       const auditPanel = document.getElementById("nba-audit-panel");
       if (auditPanel) {
         auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} picks disponibles` : "Sin picks disponibles"}</span>`;
