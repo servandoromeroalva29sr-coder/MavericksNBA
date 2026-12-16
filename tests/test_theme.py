@@ -222,10 +222,10 @@ class TestV203FrozenPicksAndBake:
             web_app._nba_snapshot_store(
                 {"game_id": gid, "game_date": "2026-12-15"},
                 [
-                    {"market": "total", "selection": "over", "label": "Over 225.5", "line": 225.5,
+                    {"market": "total", "selection": "over", "label": "Over 232.5", "line": 232.5,
                      "prob": 0.58, "odds": 1.91, "ev_pct": 10.8, "reason": "pre"},
-                    {"market": "spread", "selection": "away", "label": "SAS -4.5", "line": -4.5,
-                     "prob": 0.55, "odds": 1.87, "ev_pct": 2.9, "reason": "pre"},
+                    {"market": "spread", "selection": "home", "label": "CLE +5.5", "line": 5.5,
+                     "prob": 0.55, "odds": 1.91, "ev_pct": 5.0, "reason": "pre"},
                 ],
             )
             monkeypatch.setattr(web_app, "DB_PATH", path)
@@ -233,9 +233,30 @@ class TestV203FrozenPicksAndBake:
             picks = games[0]["two_picks"]
             assert picks and all(p.get("frozen") for p in picks)
             assert {p["market"] for p in picks} == {"total", "spread"}
+            by_market = {p["market"]: p for p in picks}
+            assert by_market["total"]["line"] == 232.5 and by_market["total"]["selection"] == "over"
+            assert by_market["spread"]["line"] == 5.5 and by_market["spread"]["selection"] == "home"
         finally:
             web_app._NBA_PREGAME_SNAPSHOTS.pop(gid, None)
             db.close()
+
+    def test_memory_snapshot_ttl_purges_old_entries(self):
+        import web_app
+        from datetime import datetime, timedelta
+
+        old_ts = (datetime.now().astimezone() - timedelta(hours=25)).isoformat(timespec="minutes")
+        web_app._NBA_PREGAME_SNAPSHOTS["old-game"] = {"date": "2026-12-14", "picks": [], "ts": old_ts}
+        try:
+            web_app._nba_snapshot_store(
+                {"game_id": "new-game", "game_date": "2026-12-15"},
+                [{"market": "total", "selection": "over", "label": "Over 232.5", "line": 232.5,
+                  "prob": 0.58, "odds": 1.91, "ev_pct": 10.8}],
+            )
+            assert "old-game" not in web_app._NBA_PREGAME_SNAPSHOTS  # >24h purgado
+            assert web_app._NBA_PREGAME_SNAPSHOTS["new-game"]["ts"]
+        finally:
+            web_app._NBA_PREGAME_SNAPSHOTS.pop("new-game", None)
+            web_app._NBA_PREGAME_SNAPSHOTS.pop("old-game", None)
 
     def test_template_pending_lines_and_compact_injuries(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")

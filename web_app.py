@@ -3354,12 +3354,19 @@ def _nba_snapshot_store(game: Dict[str, Any], picks: List[Dict[str, Any]]) -> No
         "picks": _copy.deepcopy(picks),
         "ts": datetime.now().astimezone().isoformat(timespec="minutes"),
     }
-    try:
-        _cutoff = (date.fromisoformat(local_today().isoformat()) - timedelta(days=2)).isoformat()
-    except Exception:
-        _cutoff = ""
-    for _k in [k for k, v in list(_NBA_PREGAME_SNAPSHOTS.items()) if _cutoff and (v.get("date") or "") < _cutoff]:
-        _NBA_PREGAME_SNAPSHOTS.pop(_k, None)
+    # TTL 24h: purga por timestamp (respaldo en memoria entre horneados).
+    _cutoff_dt = datetime.now().astimezone() - timedelta(hours=24)
+    for _k, _v in list(_NBA_PREGAME_SNAPSHOTS.items()):
+        if _k == gid:
+            continue
+        try:
+            _ts = datetime.fromisoformat(str(_v.get("ts") or ""))
+        except ValueError:
+            continue
+        if _ts.tzinfo is None:
+            _ts = _ts.replace(tzinfo=_cutoff_dt.tzinfo)
+        if _ts < _cutoff_dt:
+            _NBA_PREGAME_SNAPSHOTS.pop(_k, None)
 
 
 def _nba_snapshot_get(game_id: Any, game_date: Any = None) -> Optional[List[Dict[str, Any]]]:
@@ -3562,7 +3569,7 @@ def _game_card(
         ])
     elif not _is_pre_game(game):
         _snap_picks = _nba_snapshot_get(game.get("game_id"), game.get("game_date"))
-        if _snap_picks and prediction is None and not any((p.get("frozen") for p in two_picks)):
+        if _snap_picks and (prediction is None or not two_picks) and not any((p.get("frozen") for p in two_picks)):
             # Sin predicción persistida, el snapshot pre-partido en memoria
             # reemplaza al recálculo en vivo con cuotas incompletas.
             two_picks = [
