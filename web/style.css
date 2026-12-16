@@ -440,7 +440,7 @@ body {
 }
 @keyframes portal-spin { to { transform: rotate(360deg); } }
 @keyframes portal-counter-spin { to { transform: rotate(-360deg); } }
-@keyframes portal-pulse { 0%, 100% { opacity: .62; } 50% { opacity: .85; } }
+@keyframes portal-pulse { 0%, 100% { opacity: .78; } 50% { opacity: .9; } }
 .dashboard-float {
   position: relative;
   z-index: 2;
@@ -449,8 +449,8 @@ body {
   border-radius: 22px;
   padding: 14px 16px;
   margin: 10px 12px 18px;
-  backdrop-filter: blur(6px) saturate(135%);
-  -webkit-backdrop-filter: blur(6px) saturate(135%);
+  backdrop-filter: blur(3px) saturate(135%);
+  -webkit-backdrop-filter: blur(3px) saturate(135%);
   box-shadow: 0 0 0 1px rgba(125,249,255,.20), var(--glass-glow);
 }
 @media (min-width: 1100px) {
@@ -503,7 +503,7 @@ body {
   --portal-cyan: #7df9ff;
   --portal-ice: #9ad8ff;
   --portal-silver: #dbe7ff;
-  --glass-bg: rgba(6, 12, 26, 0.42);
+  --glass-bg: rgba(6, 12, 26, 0.24);
   --glass-card: rgba(8, 16, 34, 0.48);
   --glass-inner: rgba(6, 12, 26, 0.66);
   --glass-border: rgba(154, 216, 255, 0.20);
@@ -534,7 +534,7 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
   right: 0;
   margin-inline: auto;
   transform: translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
-  opacity: .82;
+  opacity: .88;
   filter: brightness(1.08) contrast(1.04) drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
   transition: left .25s ease;
 }
@@ -3318,3 +3318,14 @@ body[data-density-live="expanded"] .nhl-live-detail { display: inline; }
 .nhl-parley:empty { display: none; }
 .nhl-parley-title { color: #b8aee0; font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
 .nhl-parley-legs { display: flex; flex-wrap: wrap; gap: 6px; }
+/* ===== v2.2.0: fecha sin solapes en anchos medios + chips sin corte ===== */
+.date-controls { gap: 8px; }
+.date-center { flex-shrink: 0; }
+@media (max-width: 1200px) {
+  .date-filter-bar { row-gap: 8px; }
+}
+.matchup-chip { max-width: min(100%, 340px); }
+.matchup-chip > *, .matchup-chip b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gc-pick-result.rs-won { color: #8be86b; font-weight: 800; }
+.gc-pick-result.rs-lost { color: #ff5c7a; font-weight: 800; }
+.gc-pick-result.rs-push { color: #b7c9e6; font-weight: 800; }

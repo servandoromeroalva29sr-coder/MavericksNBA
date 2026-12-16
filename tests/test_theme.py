@@ -360,7 +360,7 @@ class TestUiV211FloatSidebarBento:
     def test_float_panel_glass_without_brand_fill(self):
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
         assert "background-clip: padding-box" not in css  # sin relleno gradiente de fondo
-        assert "var(--glass-bg)" in css and "rgba(6, 12, 26, 0.42)" in css  # glass portal del float
+        assert "var(--glass-bg)" in css and "rgba(6, 12, 26, 0.24)" in css  # glass portal del float
         assert "0 0 0 1px rgba(125,249,255,.20)" in css  # borde fino cian portal
 
     def test_sidebar_collapsed_rail_and_mobile_drawer(self):
@@ -385,11 +385,11 @@ class TestUiV212PortalPaleta:
         import re
 
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
-        assert "--glass-bg: rgba(6, 12, 26, 0.42)" in css
+        assert "--glass-bg: rgba(6, 12, 26, 0.24)" in css
         assert "--portal-cyan: #7df9ff" in css and "--portal-ice: #9ad8ff" in css
         assert "154, 216, 255" in css or "154,216,255" in css
         float_rule = re.search(r"\.dashboard-float\s*\{([^}]*)\}", css)
-        assert float_rule and "blur(6px)" in float_rule.group(1)
+        assert float_rule and "blur(3px)" in float_rule.group(1)
         assert "rgba(14, 10, 38, 0.78)" not in css  # fondo opaco anterior reemplazado
 
     def test_portal_anchored_to_content_offset(self):
@@ -566,6 +566,90 @@ class TestUiV218PortalCentradoFechaTrends:
             assert games[0]["two_picks"] == []
         finally:
             db.close()
+
+
+class TestV220FrozenSettlementAdmin:
+    def test_nba_final_pick_shows_settlement_labels(self, tmp_path, monkeypatch):
+        import web_app
+        from database import Database
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)
+        path = tmp_path / "mini220.db"
+        db = Database(path)
+        try:
+            db.execute(
+                "INSERT OR IGNORE INTO teams(team_id, abbreviation, full_name, city) "
+                "VALUES (1, 'CLE', 'Cleveland Cavaliers', 'Cleveland'), "
+                "(2, 'SAS', 'San Antonio Spurs', 'San Antonio')"
+            )
+            db.save_team_stats([
+                {"team_abbr": "CLE", "as_of_date": "2026-12-14", "season": "2026-27",
+                 "gp": 25, "wins": 10, "losses": 15, "pts_pg": 112.0, "pace": 101.0,
+                 "ortg": 112.0, "drtg": 114.0, "efg_pct": 52.0, "tov_pct": 14.0,
+                 "source": "espn-public", "l5_wins": 2, "l5_losses": 3},
+                {"team_abbr": "SAS", "as_of_date": "2026-12-14", "season": "2026-27",
+                 "gp": 26, "wins": 21, "losses": 5, "pts_pg": 116.0, "pace": 101.0,
+                 "ortg": 116.0, "drtg": 110.0, "efg_pct": 54.0, "tov_pct": 13.0,
+                 "source": "espn-public", "l5_wins": 4, "l5_losses": 1},
+            ])
+            db.upsert_games([{
+                "game_id": "401910220", "game_date": "2026-12-15",
+                "start_time": "2026-12-15T20:00:00",
+                "home_abbr": "CLE", "away_abbr": "SAS", "status": "Final",
+                "home_score": 113, "away_score": 117, "source": "espn",
+            }])
+            db.upsert_prediction({
+                "game_id": "401910220", "exp_margin": -2.0, "exp_total": 224.0,
+                "home_pts": 111.0, "away_pts": 113.0, "home_poss": 100.0, "away_poss": 100.0,
+                "prob_home_ml": 0.40, "prob_away_ml": 0.60,
+                "prob_home_spread": 0.55, "prob_away_spread": 0.45,
+                "prob_over": 0.42, "prob_under": 0.58,
+                "prob_home_tt_over": 0.5, "prob_home_tt_under": 0.5,
+                "prob_away_tt_over": 0.52, "prob_away_tt_under": 0.48,
+                "spread_line": 4.5, "total_line": 225.5,
+                "home_tt_line": 110.5, "away_tt_line": 112.5,
+                "odds": {"total:over": 1.91, "total:under": 1.91, "ml:home": 2.62,
+                         "ml:away": 1.515, "spread:home": 1.95, "spread:away": 1.87},
+                "ev": {},
+            })
+            monkeypatch.setattr(web_app, "DB_PATH", path)
+            games = web_app.get_games_for_date(db, "2026-12-15")
+            by_market = {p["market"]: p for p in games[0]["two_picks"]}
+            assert by_market["total"]["result_label"] == "Perdido"  # Under 225.5 vs 230 final
+            assert by_market["spread"]["result_label"] == "Ganado"  # CLE +4.5 cubre perdiendo por 4
+        finally:
+            db.close()
+
+    def test_admin_auth_and_no_public_reanalyze_button(self, monkeypatch):
+        import web_app
+
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "Re-analizar" not in html and "Re-analizar" not in js  # sin botón público
+        assert "/api/admin/reanalyze" not in js and "/api/admin/reanalyze" not in html
+        monkeypatch.delenv("MAVERICKS_ADMIN_TOKEN", raising=False)
+        monkeypatch.delenv("MAVERICKS_SYNC_TOKEN", raising=False)
+        ok, code, _reason = web_app._admin_reanalyze_authorized({})
+        assert (ok, code) == (False, 403)  # deshabilitado sin token configurado
+        monkeypatch.setenv("MAVERICKS_ADMIN_TOKEN", "s3cret-admin")
+        ok2, code2, _ = web_app._admin_reanalyze_authorized({"X-Admin-Token": "wrong"})
+        assert (ok2, code2) == (False, 401)
+        ok3, code3, _ = web_app._admin_reanalyze_authorized({"X-Admin-Token": "s3cret-admin"})
+        assert ok3 and code3 == 200
+
+    def test_reanalyze_diff_helper(self):
+        import run_engine
+
+        prev = [{"market": "total", "selection": "over", "line": 225.5, "odds": 1.91, "prob": 0.58, "ev_pct": 10.8}]
+        new = [{"market": "total", "selection": "over", "line": 225.5, "odds": 1.95, "prob": 0.58, "ev_pct": 10.8}]
+        diff = run_engine._reanalyze_diff(prev, new)
+        assert diff == [{"market": "total", "selection": "over", "field": "odds", "old": 1.91, "new": 1.95}]
+
+    def test_glass_transparency_and_portal_opacity(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "--glass-bg: rgba(6, 12, 26, 0.24)" in css
+        assert "blur(3px) saturate(135%)" in css
+        assert "@keyframes portal-pulse { 0%, 100% { opacity: .78; } 50% { opacity: .9; } }" in css
 
 
 class TestUiV202ScheduledScoreBadgeCompact:

@@ -149,7 +149,73 @@ def _extract_prev_nhl_slim():
     return cur if cur.exists() else None
 
 
-def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
+def _reanalyze_diff(prev_picks, new_picks):
+    """Diff auditado entre picks congelados previos y los nuevos (por mercado/selección)."""
+    def _key(p):
+        return (str(p.get("market") or ""), str(p.get("selection") or ""))
+
+    prev_map = {_key(p): p for p in (prev_picks or []) if isinstance(p, dict)}
+    new_map = {_key(p): p for p in (new_picks or []) if isinstance(p, dict)}
+    changes = []
+    for key in sorted(set(prev_map) | set(new_map)):
+        if key not in prev_map:
+            changes.append({"market": key[0], "selection": key[1], "change": "added", "new": new_map[key]})
+        elif key not in new_map:
+            changes.append({"market": key[0], "selection": key[1], "change": "removed", "previous": prev_map[key]})
+        else:
+            for field in ("label", "line", "odds", "prob", "ev_pct"):
+                if prev_map[key].get(field) != new_map[key].get(field):
+                    changes.append({"market": key[0], "selection": key[1], "field": field,
+                                    "old": prev_map[key].get(field), "new": new_map[key].get(field)})
+    return changes
+
+
+def _append_reanalyze_audit(record, audit_path=None):
+    """Registra cada re-análisis del dueño (JSONL local, fuera del payload público)."""
+    import json as _json
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    path = Path(audit_path or os.environ.get("MAVERICKS_REANALYZE_AUDIT")
+                or (Path(__file__).resolve().parent / "logs" / "reanalyze_audit.jsonl"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes"), **record}
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+    return path
+
+
+def run_reanalyze_nba(date_str: str, include_live: bool = False, reason: str = "") -> None:
+    """Re-análisis privado NBA: sync fresco + recálculo solo `pre` (o `in` con flag)."""
+    from datetime import date as _date_cls, timedelta as _td
+
+    from data_connectors import DataConnector
+    from web_app import get_games_for_date
+
+    db = Database()
+    start = (_date_cls.fromisoformat(date_str) - _td(days=2)).isoformat()
+    print(f"=== NBA REANALYZE {date_str} · sync fresco desde {start} ===")
+    DataConnector(db).refresh_scores(start_date=start, days=5)
+    prev_by_id = {g["game_id"]: (g.get("two_picks") or []) for g in get_games_for_date(db, date_str)}
+    for game in db.get_games(date_str, days=1):
+        st = str(game.get("status") or "").lower()
+        eligible = st in ("scheduled", "pre", "pregame") or (include_live and ("progress" in st or st == "live"))
+        if not eligible:
+            continue
+        gid = str(game["game_id"])
+        prev = prev_by_id.get(gid, [])
+        analysis = analyze_game(db, game)
+        new_picks = analysis.get("two_picks") or []
+        diff = _reanalyze_diff(prev, new_picks)
+        _append_reanalyze_audit({
+            "sport": "nba", "game_id": gid, "date": date_str, "reason": reason,
+            "include_live": include_live, "previous": prev, "new": new_picks, "changes": diff,
+        })
+        print(f"  {gid} {game['away_abbr']}@{game['home_abbr']} cambios={len(diff)} motivo={reason!r}")
+
+
+def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = False,
+                   include_live: bool = False, reason: str = "") -> None:
     """Runner NHL v1.3: sync + settle + análisis + snapshots (+ slim).
 
     Uso: python run_engine.py nhl 2026-12-15 [--slim]
@@ -237,7 +303,18 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
             probs = analysis["probabilities"]
             # No pisar una predicción ya congelada (bake previo o recuperada).
             _existing_pred = nhl_db.get_prediction(conn, game["game_id"])
-            _skip_overwrite = bool(_existing_pred and _existing_pred.get("is_frozen"))
+            _st_low_r = str(game.get("status") or "").lower()
+            _eligible_re = bool(reanalyze and (_st_low_r == "scheduled"
+                                               or (include_live and ("progress" in _st_low_r or _st_low_r == "live"))))
+            _skip_overwrite = bool(_existing_pred and _existing_pred.get("is_frozen")) and not _eligible_re
+            _prev_picks_re = []
+            if reanalyze and _existing_pred:
+                try:
+                    import json as _json_re
+
+                    _prev_picks_re = ((_json_re.loads(_existing_pred.get("features_json") or "{}") or {}).get("two_picks") or [])
+                except Exception:
+                    _prev_picks_re = []
             _existing_features = {}
             if _skip_overwrite:
                 import json as _json_runner
@@ -270,8 +347,9 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
                 "metrics_source": analysis.get("metrics_source"),
                 "model_version": analysis.get("model_version"),
                 # Al hornear en pre-partido la predicción nace congelada.
-                "is_frozen": 1 if (_skip_overwrite or str(game.get("status") or "").lower() == "scheduled") else 0,
+                "is_frozen": 1 if (_skip_overwrite or _eligible_re or str(game.get("status") or "").lower() == "scheduled") else 0,
                 "frozen_source": (_existing_pred.get("frozen_source") if _skip_overwrite
+                                  else "reanalyze" if _eligible_re
                                   else "bake" if str(game.get("status") or "").lower() == "scheduled" else None),
                 "frozen_at": ((_existing_pred.get("frozen_at") if _skip_overwrite else None)
                               or (datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
@@ -296,6 +374,14 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
             # Snapshots solo pre-partido: en vivo/final no se pisa la captura original.
             if not _skip_overwrite and str(game.get("status") or "").lower() == "scheduled":
                 nhl_db.save_snapshots(conn, game, analysis, frozen=frozen)
+            if _eligible_re and not _skip_overwrite:
+                _diff_re = _reanalyze_diff(_prev_picks_re, analysis.get("two_picks") or [])
+                _append_reanalyze_audit({
+                    "sport": "nhl", "game_id": game["game_id"], "date": date_str,
+                    "reason": reason, "include_live": include_live,
+                    "previous": _prev_picks_re, "new": analysis.get("two_picks") or [], "changes": _diff_re,
+                })
+                print(f"  REANALYZE {game['game_id']} cambios={len(_diff_re)} motivo={reason!r}")
             print(
                 f"  {game['game_id']} {game['away_abbr']}@{game['home_abbr']} "
                 f"status={game['status']} exp={analysis['projection']['exp_home_goals']:.2f}-"
@@ -322,17 +408,28 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
 
 
 if __name__ == "__main__":
+    _reason_val = ""
+    if "--reason" in sys.argv:
+        _ri = sys.argv.index("--reason")
+        if _ri + 1 < len(sys.argv):
+            _reason_val = sys.argv[_ri + 1]
+    _is_reanalyze = "--reanalyze" in sys.argv
+    _include_live = "--include-live" in sys.argv
     if len(sys.argv) > 1 and sys.argv[1].lower() == "nhl":
         from config import local_today as _local_today
 
         _args = sys.argv[2:]
         _date_arg = next((a for a in _args if not a.startswith("-")), None)
-        run_nhl_engine(_date_arg or _local_today().isoformat(), export_slim="--slim" in _args)
+        run_nhl_engine(_date_arg or _local_today().isoformat(), export_slim="--slim" in _args,
+                       reanalyze=_is_reanalyze, include_live=_include_live, reason=_reason_val)
     else:
-        _positional = [a for a in sys.argv[1:] if not a.startswith("-")]
+        _positional = [a for a in sys.argv[1:] if not a.startswith("-") and a != _reason_val]
         date_str = _positional[0] if _positional else "2026-12-04"
-        run_engine(date_str)
-        backfill_l5()
+        if _is_reanalyze:
+            run_reanalyze_nba(date_str, include_live=_include_live, reason=_reason_val)
+        else:
+            run_engine(date_str)
+            backfill_l5()
         if "--slim" in sys.argv:
             _dest = export_nba_slim()
             print(f"=== NBA SLIM exportada: {_dest} ===")

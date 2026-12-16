@@ -792,13 +792,14 @@
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
             const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
             const alt = (!isTotal && p.alt_market_ev_pct != null) ? `<span class="gc-pick-alt">Alt: ${esc(String(p.alt_market || "").toUpperCase())} ${sgn(p.alt_market_ev_pct, 1, "%")}</span>` : "";
+            const resTxt = (p.result_label && p.result_label !== "Pendiente") ? `<span class="gc-pick-result rs-${p.settlement_status || "pending"}">${esc(p.result_label)}</span>` : "";
           return `
             <div class="gc-pick-row ${isTotal ? "gc-pick-total" : "gc-pick-side"}">
               <div class="gc-pick-left">
                 <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}${(p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : ""}</span>
                 ${selectionHtml}
               </div>
-              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${alt}</div>
+              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${alt}${resTxt}</div>
               ${reason}
             </div>`;
         }).join("");
@@ -2784,7 +2785,8 @@
       ? `<span class="football-ev-neg">EV pendiente</span>`
       : `<span class="${Number(p.ev_pct) > 0 ? "football-ev-pos" : "football-ev-neg"}">EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%</span>`;
     const pool = `${esc(p.market_label || "")}${p.frozen ? " · Congelado" : ""}${(p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : ""}`;
-    return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(p.selection_label || p.label || "")}</div><div class="football-pick-meta">Prob. ${probPct}% · Cuota ${oddsTxt} · ${evTxt}</div></div>`;
+    const resTxtNhl = (p.result_label && p.result_label !== "Pendiente") ? ` · <span class="gc-pick-result rs-${p.settlement_status || "pending"}">${esc(p.result_label)}</span>` : "";
+    return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(p.selection_label || p.label || "")}</div><div class="football-pick-meta">Prob. ${probPct}% · Cuota ${oddsTxt} · ${evTxt}${resTxtNhl}</div></div>`;
   }
 
   function nhlGoalieAdjHtml(abbr, goalie) {

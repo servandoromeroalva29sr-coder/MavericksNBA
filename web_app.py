@@ -615,6 +615,41 @@ def get_learning_insights(db: Database, days: int = 7) -> List[Dict[str, Any]]:
     return lessons
 
 
+def _settle_pick_fields(pick: Dict[str, Any], home_score: Any, away_score: Any, is_final: bool) -> Dict[str, str]:
+    """Liquidación de un pick NBA vs marcador final (Ganado/Perdido/Push/Pendiente)."""
+    if not is_final or home_score is None or away_score is None:
+        return {"settlement_status": "pending", "result_label": "Pendiente"}
+    market = str(pick.get("market") or "")
+    sel = str(pick.get("selection") or "")
+    line = pick.get("line")
+    try:
+        hs = float(home_score)
+        as_ = float(away_score)
+    except (TypeError, ValueError):
+        return {"settlement_status": "pending", "result_label": "Pendiente"}
+    result = None
+    if market == "ml":
+        result = "won" if (hs > as_) == (sel == "home") else "lost"
+    elif market == "spread" and line is not None:
+        diff = (hs - as_) if sel == "home" else (as_ - hs)
+        adj = diff + float(line)
+        result = "won" if adj > 0 else "push" if adj == 0 else "lost"
+    elif market == "total" and line is not None:
+        tot = hs + as_
+        result = "push" if tot == float(line) else "won" if (tot > float(line)) == (sel == "over") else "lost"
+    elif market in ("tt_home", "tt_away") and line is not None:
+        goals = hs if market == "tt_home" else as_
+        result = "push" if goals == float(line) else "won" if (goals > float(line)) == (sel == "over") else "lost"
+    if result is None:
+        return {"settlement_status": "pending", "result_label": "Pendiente"}
+    return {"settlement_status": result,
+            "result_label": {"won": "Ganado", "lost": "Perdido", "push": "Push"}[result]}
+
+
+def _is_final_status(status: Any) -> bool:
+    return str(status or "").lower().startswith("final") or str(status or "").lower() == "post"
+
+
 def _round_odds(value: Any) -> Optional[float]:
     """Redondeo consistente de cuota decimal a 2 decimales para payloads."""
     try:
@@ -1210,6 +1245,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 _frozen_ev_map = _json_frozen.loads(pred.get("ev_json") or "{}") or {}
             except Exception:
                 _frozen_ev_map = {}
+            # Líneas efectivas: mercado actual o las de la predicción persistida.
+            _eff_total_line = total_line if total_line is not None else pred.get("total_line")
+            _eff_spread_line = spread_line if spread_line is not None else pred.get("spread_line")
 
             def _frozen_pick(market, sel, prob, line, push=0.0):
                 if prob is None:
@@ -1238,16 +1276,16 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     "reason": "Pick pre-partido congelado (snapshot al inicio).",
                 }
 
-            if total_line is not None and (prob_over is not None or prob_under is not None):
+            if _eff_total_line is not None and (prob_over is not None or prob_under is not None):
                 _sel_t = "over" if (prob_over or 0) >= (prob_under or 0) else "under"
                 _fpick = _frozen_pick("total", _sel_t, prob_over if _sel_t == "over" else prob_under,
-                                      total_line, _push_total(total_line))
+                                      _eff_total_line, _push_total(_eff_total_line))
                 if _fpick and _missing_total:
                     two_picks.append(_fpick)
             _side_options = []
-            if spread_line is not None:
-                _side_options.append(("spread", "home", home_sp, spread_line, _push_spread(spread_line)))
-                _side_options.append(("spread", "away", away_sp, -spread_line, _push_spread(spread_line)))
+            if _eff_spread_line is not None:
+                _side_options.append(("spread", "home", home_sp, _eff_spread_line, _push_spread(_eff_spread_line)))
+                _side_options.append(("spread", "away", away_sp, -_eff_spread_line, _push_spread(_eff_spread_line)))
             _side_options.append(("ml", "home", home_ml, None, 0.0))
             _side_options.append(("ml", "away", away_ml, None, 0.0))
             _side_options = [o for o in _side_options if o[2] is not None]
@@ -1536,6 +1574,11 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "away_score": h2h["away_score"],
             })
         game_dict["h2h"] = h2h_list
+        # Liquidación visible: resultado final del pick congelado si terminó.
+        _is_final_g = _is_final_status(g["status"])
+        for _p in two_picks:
+            if isinstance(_p, dict):
+                _p.update(_settle_pick_fields(_p, g["home_score"], g["away_score"], _is_final_g))
         game_dict["frozen_missing"] = bool(
             (not _game_pre_check) and (not _pred_stored) and (not two_picks)
         )
@@ -1794,7 +1837,7 @@ def _nhl_h2h_from_db(conn, home_abbr: str, away_abbr: str) -> Optional[Dict[str,
 def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str) -> Dict[str, Any]:
     """Estado NHL sin caché (ver get_nhl_state). Un GET nunca escribe."""
     import nhl_db
-    from nhl_engine import analyze_nhl
+    from nhl_engine import analyze_nhl, settle_nhl_pick
 
     connector = connector if connector is not None else _nhl_connector()
     conn = nhl_db.connect(readonly=READ_ONLY)
@@ -2052,6 +2095,16 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 for _p in _picks_enriched:
                     _p["frozen"] = False
                     _p["status"] = "Cuota vieja"
+            # Liquidación NHL visible (Final: Ganado/Perdido/Push; si no, Pendiente).
+            _is_final_hl2 = _status_state_hl == "post" or "final" in _status_low_hl
+            for _p in (_picks_enriched + [pp for pp in (analysis.get("two_picks") or []) if isinstance(pp, dict)]):
+                if _is_final_hl2 and game.get("home_score") is not None and game.get("away_score") is not None:
+                    _res_hl = settle_nhl_pick(_p, int(game["home_score"]), int(game["away_score"]))
+                    _p["settlement_status"] = {"hit": "won", "miss": "lost", "push": "push"}.get(_res_hl, "pending")
+                    _p["result_label"] = {"hit": "Ganado", "miss": "Perdido", "push": "Push"}.get(_res_hl, "Pendiente")
+                else:
+                    _p.setdefault("settlement_status", "pending")
+                    _p.setdefault("result_label", "Pendiente")
             status_raw = str(game.get("status") or "")
             status_low = status_raw.lower()
             game_injuries = [
@@ -2312,6 +2365,110 @@ def get_nhl_state(query: Dict[str, Any], connector: Any = None) -> Dict[str, Any
             _copy.deepcopy(payload),
         )
     return payload
+
+
+def _admin_reanalyze_authorized(headers: Any) -> Tuple[bool, int, str]:
+    """Token admin para re-análisis privado (nunca expuesto en la UI pública)."""
+    import hmac
+
+    expected = os.environ.get("MAVERICKS_ADMIN_TOKEN") or os.environ.get("MAVERICKS_SYNC_TOKEN") or ""
+    if not expected:
+        return False, 403, "Re-análisis admin deshabilitado: configura MAVERICKS_ADMIN_TOKEN."
+    provided = ""
+    try:
+        provided = headers.get("X-Admin-Token") or headers.get("X-Sync-Token") or ""
+    except Exception:
+        provided = ""
+    if not hmac.compare_digest(str(provided), expected):
+        return False, 401, "Token admin inválido."
+    return True, 200, ""
+
+
+def _admin_reanalyze_payload(body: Dict[str, Any], headers: Any) -> Tuple[int, Dict[str, Any]]:
+    """Re-análisis privado (dueño): recalcula picks `pre` (o `in` con
+    include_live), registra diff/auditoría y persiste solo si no es
+    READ_ONLY; en READ_ONLY devuelve el resultado sin escribir."""
+    ok, code, reason_err = _admin_reanalyze_authorized(headers)
+    if not ok:
+        return code, {"error": reason_err}
+    from run_engine import _append_reanalyze_audit, _reanalyze_diff
+
+    sport = str(body.get("sport") or "nba").strip().lower()
+    date_str = str(body.get("date") or "")[:10]
+    try:
+        _d0 = date.fromisoformat(date_str)
+    except ValueError:
+        from tzutil import local_today as _tz_today_admin
+
+        _d0 = _tz_today_admin()
+        date_str = _d0.isoformat()
+    include_live = bool(body.get("include_live"))
+    reason_text = str(body.get("reason") or "")
+    games_out: list = []
+    all_changes: list = []
+
+    def _eligible(status: Any) -> bool:
+        st = str(status or "").lower()
+        if st in ("scheduled", "pre", "pregame"):
+            return True
+        return include_live and ("progress" in st or st == "live")
+
+    if sport == "nba":
+        db = Database(DB_PATH)
+        if not READ_ONLY:
+            from data_connectors import DataConnector
+
+            DataConnector(db).refresh_scores(
+                start_date=(_d0 - timedelta(days=2)).isoformat(), days=5)
+        prev_by_id = {
+            g["game_id"]: (g.get("two_picks") or [])
+            for g in get_games_for_date(db, date_str)
+        }
+        ro_adapter = Database.readonly_adapter(DB_PATH) if READ_ONLY else None
+        for game in db.get_games(date_str, days=1):
+            if not _eligible(game.get("status")):
+                continue
+            gid = str(game["game_id"])
+            prev = prev_by_id.get(gid, [])
+            analysis = analyze_game(db, game, ro_adapter=ro_adapter)
+            new_picks = analysis.get("two_picks") or []
+            diff = _reanalyze_diff(prev, new_picks)
+            if diff and not READ_ONLY:
+                _append_reanalyze_audit({
+                    "sport": "nba", "game_id": gid, "date": date_str,
+                    "reason": reason_text, "previous": prev, "new": new_picks, "changes": diff,
+                })
+            games_out.append({"game_id": gid, "previous": prev, "new": new_picks, "changes": diff})
+            all_changes += [{**c, "game_id": gid} for c in diff]
+    elif sport == "nhl":
+        prev_by_id = {
+            g["game_id"]: (g.get("two_picks") or [])
+            for g in (get_nhl_state({"date": [date_str]}).get("games") or [])
+        }
+        if not READ_ONLY:
+            import run_engine as _re_mod
+
+            _re_mod.run_nhl_engine(date_str, export_slim=False, reanalyze=True,
+                                   include_live=include_live, reason=reason_text)
+        new_state = get_nhl_state({"date": [date_str], "fresh": ["1"]})
+        for g in new_state.get("games") or []:
+            if not _eligible(g.get("status")):
+                continue
+            gid = str(g["game_id"])
+            prev = prev_by_id.get(gid, [])
+            new_picks = g.get("two_picks") or []
+            diff = _reanalyze_diff(prev, new_picks)
+            games_out.append({"game_id": gid, "previous": prev, "new": new_picks, "changes": diff})
+            all_changes += [{**c, "game_id": gid} for c in diff]
+    else:
+        return 400, {"error": "sport debe ser 'nba' o 'nhl'."}
+    persisted = not READ_ONLY
+    return 200, {
+        "sport": sport, "date": date_str, "include_live": include_live,
+        "reason": reason_text, "persisted": persisted,
+        "note": None if persisted else "READ_ONLY: hornear (run_engine --slim) para persistir el re-análisis.",
+        "games": games_out, "changes": all_changes,
+    }
 
 
 def _nhl_sync_authorized(query: Dict[str, Any], headers: Any) -> Tuple[bool, str]:
@@ -3629,6 +3786,12 @@ def _game_card(
                 for _sp in _snap_picks
             ][:2]
 
+    # Liquidación visible del pick (final: Ganado/Perdido/Push; si no, Pendiente).
+    _is_final_card = _is_final_status(game.get("status"))
+    for _p in two_picks:
+        if isinstance(_p, dict):
+            _p.update(_settle_pick_fields(_p, game.get("home_score"), game.get("away_score"), _is_final_card))
+
     # Redondeo consistente de cuotas numéricas en el payload (2 decimales);
     # el EV ya fue calculado con el valor crudo, esto solo afecta la salida.
     for _r in markets:
@@ -4756,6 +4919,18 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 if not hmac.compare_digest(provided, AUTH_TOKEN):
                     self._json(403, {"error": "Token inválido o ausente."})
                     return
+            if self.path == "/api/admin/reanalyze":
+                # Endpoint privado del dueño (sin botón en la UI pública):
+                # token propio siempre; en READ_ONLY calcula sin escribir.
+                try:
+                    _alen = int(self.headers.get("Content-Length") or 0)
+                    _abody = json.loads(self.rfile.read(_alen) or b"{}") if _alen else {}
+                except Exception:
+                    self._json(400, {"error": "JSON inválido."})
+                    return
+                _code, _payload = _admin_reanalyze_payload(_abody, self.headers)
+                self._json(_code, _payload)
+                return
             if READ_ONLY:
                 self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
                 return

@@ -1113,7 +1113,7 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     _frozen_pick = None
     try:
         _frow = conn.execute(
-            "SELECT p.market AS market, p.selection AS selection, p.line AS line, p.prob AS prob, "
+            "SELECT p.id AS pick_id, p.market AS market, p.selection AS selection, p.line AS line, p.prob AS prob, "
             "p.odds AS odds, p.ev_pct AS ev_pct, p.kelly AS kelly, p.stake_units AS stake_units, "
             "s.id AS snap_id, s.markets_json AS markets_json "
             "FROM picks p JOIN prediction_snapshots s ON s.id=p.snapshot_id "
@@ -1138,6 +1138,17 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
                 "pool": "goles" if _fd["market"] in ("OU", "BTTS") else "resultado",
                 "frozen": True, "snapshot_id": int(_fd["snap_id"]),
             }
+            _settle_row = None
+            try:
+                _settle_row = conn.execute(
+                    "SELECT result FROM pick_settlements WHERE pick_id=?", (_fd["pick_id"],)
+                ).fetchone()
+            except Exception:
+                _settle_row = None
+            _smap = {"win": ("won", "Ganado"), "loss": ("lost", "Perdido"),
+                     "push": ("push", "Push"), "void": ("pending", "Pendiente")}
+            _skey = str(_settle_row[0] if _settle_row else "").lower()
+            _frozen_pick["settlement_status"], _frozen_pick["result_label"] = _smap.get(_skey, ("pending", "Pendiente"))
     except Exception:
         _frozen_pick = None
     _is_final = str(m["status"] or "").lower().startswith("final")
@@ -1151,6 +1162,9 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
     else:
         _display_pick = _pick
         _reanalysis = None
+    if _display_pick is not None:
+        _display_pick.setdefault("settlement_status", "pending")
+        _display_pick.setdefault("result_label", "Pendiente")
     _comp_group = next((g for g in _audit.get("by_competition", []) if g.get("competition") == _comp_code), None)
     return {
         "match": {"id": m["id"], "competition": m["competition_code"], "date": m["match_date"],
@@ -1172,6 +1186,8 @@ def match_analysis(conn: sqlite3.Connection, match_id: int) -> Dict[str, Any]:
         "pick": _display_pick,
         "picks2": [_display_pick] if _display_pick else [],
         "pick_frozen": bool(_frozen_pick),
+        "frozen_missing": bool(_is_final and not _frozen_pick),
+        "frozen_reason": "Sin pick congelado registrado" if (_is_final and not _frozen_pick) else None,
         "reanalysis": _reanalysis,
         "rho": _rho_val,
         "alpha": _alpha_val,

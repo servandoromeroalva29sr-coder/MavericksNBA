@@ -747,6 +747,8 @@ class TestNhlFrozenRecovery:
         assert game["frozen_missing"] is False
         by_market = {p["market"]: p for p in game["two_picks"]}
         assert by_market["total"]["selection"] == "over" and by_market["total"]["line"] == 6.5
+        assert by_market["total"]["result_label"] == "Perdido"  # final 3-2: Over 6.5 no entra
+        assert by_market["total"]["settlement_status"] == "lost"
         assert all(p.get("frozen") for p in game["two_picks"])
 
     def test_git_previous_slim_recovery(self, tmp_path):
