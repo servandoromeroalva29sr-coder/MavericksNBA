@@ -1947,6 +1947,7 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 "live_updated_at": datetime.now().astimezone().isoformat(timespec="minutes"),
                 "home_abbr": home_abbr, "away_abbr": away_abbr,
                 "home_name": str(game.get("home_name") or home_abbr),
+                "venue": str(game.get("venue") or ""),
                 "away_name": str(game.get("away_name") or away_abbr),
                 "home_score": game.get("home_score"), "away_score": game.get("away_score"),
                 "period": game.get("period"), "clock": game.get("clock"),

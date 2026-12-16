@@ -742,7 +742,7 @@
       if (twoPicks.length > 0) {
         gcPick.hidden = false;
         gcPick.classList.toggle("locked", !!g.pick_locked);
-        const open = state.expanded.has(g.game_id);
+        const open = state.expanded.has(g.game_id) || densityState.nba === "expanded";
         const totalPick = twoPicks.find(p => p.market === "total");
         const sidePick = twoPicks.find(p => p.market !== "total");
         const orderedPicks = [totalPick, sidePick].filter(Boolean);
@@ -2316,6 +2316,7 @@
       const resp = await fetch(`/api/state?date=${encodeURIComponent(date)}&days=1`, { cache: "no-store" });
       const data = await resp.json();
       updateLiveScoreDom(data.games || data.live_games || []);
+      if (typeof renderNbaStrips === "function") renderNbaStrips(data);
     } catch (e) {}
   }
   // Sondeo de marcadores en vivo sin reconstruir filas ni cerrar paneles.
@@ -2516,6 +2517,10 @@
         footballMatches.forEach((m) => { const d = String(m.match_date || "").slice(0, 10); if (d) footballKnownDates.add(d); });
       }
       renderFootballList();
+      if (typeof densityState !== "undefined" && densityState.football === "expanded") {
+        const firstRow = document.querySelector("#football-matches .football-row");
+        if (firstRow && !firstRow.classList.contains("open")) firstRow.click();
+      }
     } catch (e) {
       matchesEl.textContent = "Fútbol no disponible ahora.";
     }
@@ -2763,11 +2768,15 @@
     const staleHtml = g.odds_stale ? `<span class="nhl-stale-badge">Cuota vieja</span>` : "";
     const shotsHtml = (g.shots_home != null && g.shots_away != null)
       ? `<div class="nhl-total-lines">Tiros: ${esc(g.home_abbr)} ${esc(g.shots_home)} - ${esc(g.shots_away)} ${esc(g.away_abbr)}</div>` : "";
+    const _lsH = g.linescores_home || [], _lsA = g.linescores_away || [];
+    const linescoresHtml = (_lsH.length && _lsA.length)
+      ? `<table class="nhl-linescores"><thead><tr><th></th>${_lsH.map((_, i) => `<th>${i === 3 ? "OT" : `${i + 1}P`}</th>`).join("")}<th>T</th></tr></thead><tbody><tr><td>${esc(g.home_abbr)}</td>${_lsH.map((v) => `<td>${esc(v ?? 0)}</td>`).join("")}<td>${esc(g.home_score ?? "")}</td></tr><tr><td>${esc(g.away_abbr)}</td>${_lsA.map((v) => `<td>${esc(v ?? 0)}</td>`).join("")}<td>${esc(g.away_score ?? "")}</td></tr></tbody></table>` : "";
+    const venueHtml = g.venue ? `<div class="nhl-total-lines">Sede: ${esc(g.venue)}</div>` : "";
     const datePart = footballShortDate(String(g.game_date_local || String(g.start_time || "").slice(0, 10))).toUpperCase();
     const timePart = g.start_time_label || footballTimePart(g.start_time) || "";
     const audit = nhlAudit || {};
     const auditLine = `<div class="football-audit-note">Auditoría NHL: n=${audit.n_settled != null ? audit.n_settled : 0}${audit.synthesized ? " · sintetizado" : ""}</div>`;
-    return `<div class="football-detail-head"><div class="football-detail-comp">NHL · ${esc(datePart)}${timePart ? " · " + esc(timePart) : ""} · ${esc(stTxt.toUpperCase())}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.home_name || g.home_abbr)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${esc(g.away_name || g.away_abbr)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${lamH != null ? Number(lamH).toFixed(3) : "—"} - ${lamA != null ? Number(lamA).toFixed(3) : "—"}</div></div>${bar}<div class="football-picks">${picksHtml}</div><div class="nhl-context"><div class="nhl-goalies">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}</div>${goalieAdjHtml ? `<div class="nhl-goalie-adjs">${goalieAdjHtml}</div>` : ""}${metricsHtml}${shotsHtml}${total60Html}${staleHtml}${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}<div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div></div>${auditLine}`;
+    return `<div class="football-detail-head"><div class="football-detail-comp">NHL · ${esc(datePart)}${timePart ? " · " + esc(timePart) : ""} · ${esc(stTxt.toUpperCase())}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.home_name || g.home_abbr)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${esc(g.away_name || g.away_abbr)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${lamH != null ? Number(lamH).toFixed(3) : "—"} - ${lamA != null ? Number(lamA).toFixed(3) : "—"}</div></div>${bar}${linescoresHtml}<div class="football-picks">${picksHtml}</div><div class="nhl-context"><div class="nhl-goalies">${nhlGoalieHtml(g.home_abbr, (g.goalies || {}).home)}${nhlGoalieHtml(g.away_abbr, (g.goalies || {}).away)}</div>${goalieAdjHtml ? `<div class="nhl-goalie-adjs">${goalieAdjHtml}</div>` : ""}${metricsHtml}${shotsHtml}${venueHtml}${total60Html}${staleHtml}${injuries ? `<div class="nhl-injuries">${injuries}</div>` : ""}<div class="nhl-settlement-note">Total y Moneyline (2 vías) incluyen OT/SO · ML 3 vías liquida a los 60 min</div></div>${auditLine}`;
   }
 
   function nhlRowHtml(g) {
@@ -2798,6 +2807,9 @@
     box.innerHTML = filtered.length
       ? filtered.map(nhlRowHtml).join("")
       : `<div class="empty-state">Sin partidos NHL para esta fecha/filtro</div>`;
+    if (typeof renderNhlStrip === "function") renderNhlStrip();
+    if (typeof renderNhlTrends === "function") renderNhlTrends();
+    if (typeof renderNhlAuditPanel === "function") renderNhlAuditPanel();
   }
 
   async function loadNhl() {
@@ -2816,6 +2828,7 @@
         if (dateInput) dateInput.value = nhlDate;
         return loadNhl();
       }
+      if (typeof densityState !== "undefined" && densityState.nhl === "expanded") nhlGames.forEach((g) => nhlOpenIds.add(g.game_id));
       // Auto-expandir el primer partido con pick si ninguno está abierto.
       if (![...nhlOpenIds].some((id) => nhlGames.some((g) => g.game_id === id))) {
         const firstPick = nhlGames.find((g) => (g.picks && g.picks.length) || (g.two_picks || []).length);
@@ -2967,7 +2980,9 @@
       box.innerHTML = games.length
         ? games.map((g) => {
             const score = (g.score_home != null && g.score_away != null) ? `${esc(g.score_away)} - ${esc(g.score_home)}` : esc(g.start_time_label || "");
-            return `<button type="button" class="football-row nhl-live-row" data-nhl-live-open="${esc(g.game_id)}"><span class="football-status-pill ${g.is_live ? "live nhl-live-pill" : ""}">${g.is_live ? "EN VIVO" : "Programado"}</span><span class="football-center"><span class="football-badge">NHL</span><span class="football-team home">${esc(g.away_name || g.away_abbr)}</span><span class="football-score">${score}</span><span class="football-team away">${esc(g.home_name || g.home_abbr)}</span></span><span class="football-action"><span class="football-hint">${esc(g.status_detail || g.clock || g.start_time_label || "")}</span><span class="football-arrowbtn">▸</span></span></button>`;
+            const livePick = ((g.picks || [])[0] || (g.two_picks || [])[0] || null);
+            const liveDetail = `${g.shots_away != null ? `Tiros ${esc(g.shots_away)}-${esc(g.shots_home)}` : ""}${livePick ? ` · ${esc(livePick.selection_label || livePick.label || "")}` : ""}`;
+            return `<button type="button" class="football-row nhl-live-row" data-nhl-live-open="${esc(g.game_id)}"><span class="football-status-pill ${g.is_live ? "live nhl-live-pill" : ""}">${g.is_live ? "EN VIVO" : "Programado"}</span><span class="football-center"><span class="football-badge">NHL</span><span class="football-team home">${esc(g.away_name || g.away_abbr)}</span><span class="football-score">${score}</span><span class="football-team away">${esc(g.home_name || g.home_abbr)}</span></span><span class="football-action"><span class="football-hint">${esc(g.status_detail || g.clock || g.start_time_label || "")}</span><span class="nhl-live-detail">${liveDetail}</span><span class="football-arrowbtn">▸</span></span></button>`;
           }).join("")
         : `<div class="empty-state">No hay juegos NHL en vivo ahora</div>`;
     } catch (e) {
@@ -3097,6 +3112,123 @@
   wireSportSelector("learning", loadNhlLearning);
   wireSportSelector("h2h", loadNhlH2hTeams);
   wireSportSelector("matchups", loadNhlMatchups);
+
+  // ---- UI v2.0: densidad Expandido/Compacto persistente por deporte ----
+  const densityState = { nba: "compact", nhl: "compact", football: "compact", live: "compact" };
+
+  function getStoredDensity(scope) {
+    try { return localStorage.getItem(`mavericks-density-${scope}`) || "compact"; } catch (e) { return "compact"; }
+  }
+
+  function applyDensity(scope, mode) {
+    densityState[scope] = mode;
+    try { localStorage.setItem(`mavericks-density-${scope}`, mode); } catch (e) {}
+    document.querySelectorAll(`[data-density-scope="${scope}"] [data-density]`).forEach((b) => b.classList.toggle("active", b.dataset.density === mode));
+    const cap = scope.charAt(0).toUpperCase() + scope.slice(1);
+    document.body.dataset[`density${cap}`] = mode;
+    if (scope === "nhl") {
+      if (mode === "expanded") nhlGames.forEach((g) => nhlOpenIds.add(g.game_id));
+      else nhlOpenIds.clear();
+      renderNhl();
+    }
+    if (scope === "nba") {
+      document.querySelectorAll(".gc-picks-panel, .picks-panel").forEach((p) => { p.hidden = mode !== "expanded"; });
+      document.querySelectorAll(".gc-expand, .expand-btn").forEach((b) => b.setAttribute("aria-expanded", mode === "expanded" ? "true" : "false"));
+      document.querySelectorAll(".gc-picks-panel[data-id]").forEach((p) => {
+        if (mode === "expanded") state.expanded.add(p.dataset.id);
+        else state.expanded.delete(p.dataset.id);
+      });
+    }
+    if (scope === "football" && mode === "expanded") {
+      const first = document.querySelector("#football-matches .football-row");
+      if (first && !first.classList.contains("open")) first.click();
+    }
+  }
+
+  function wireDensity() {
+    document.querySelectorAll("[data-density-scope]").forEach((group) => {
+      const scope = group.dataset.densityScope;
+      group.querySelectorAll("[data-density]").forEach((btn) => btn.addEventListener("click", () => applyDensity(scope, btn.dataset.density)));
+    });
+    ["nba", "nhl", "football", "live"].forEach((scope) => applyDensity(scope, getStoredDensity(scope)));
+  }
+  wireDensity();
+
+  function openNhlGame(gameId) {
+    if (!gameId) return;
+    nhlOpenIds.add(gameId);
+    renderNhl();
+    document.querySelector(`.nhl-matchwrap[data-nhl-game="${gameId}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function renderNhlStrip() {
+    const strip = document.getElementById("nhl-matchup-strip");
+    if (!strip) return;
+    if (!nhlGames.length) { strip.innerHTML = ""; return; }
+    strip.innerHTML = `<span class="nhl-parley-title">Enfrentamientos de hoy</span>` + nhlGames.map((g) => {
+      const score = (g.score_home != null && g.score_away != null) ? `${esc(g.away_abbr)} ${esc(g.score_away)}-${esc(g.home_score)} ${esc(g.home_abbr)}` : `${esc(g.away_abbr)} @ ${esc(g.home_abbr)}`;
+      return `<button type="button" class="matchup-chip" data-nhl-open="${esc(g.game_id)}">${footballLogoHtml(g.away_name || g.away_abbr, g.away_logo_url || "", null)}<span>${score}</span>${footballLogoHtml(g.home_name || g.home_abbr, g.home_logo_url || "", null)}<span>${esc(g.start_time_label || "")}</span></button>`;
+    }).join("");
+  }
+
+  function renderNhlTrends() {
+    const box = document.getElementById("nhl-trends");
+    if (!box) return;
+    const byDiff = [...nhlGames].sort((a, b) => Math.abs(((b.projection || {}).exp_diff) || 0) - Math.abs(((a.projection || {}).exp_diff) || 0)).slice(0, 4);
+    const evPicks = [];
+    nhlGames.forEach((g) => (g.picks || g.two_picks || []).forEach((p) => {
+      if (p.ev_pct != null && Number(p.ev_pct) > 0) evPicks.push({ g, p });
+    }));
+    evPicks.sort((a, b) => Number(b.p.ev_pct) - Number(a.p.ev_pct));
+    const staleCount = nhlGames.filter((g) => g.odds_stale).length;
+    const card = (title, rows) => `<div class="trend-card"><h3>${title}</h3>${rows || `<div class="empty-state">Sin datos</div>`}</div>`;
+    const formaRows = byDiff.length
+      ? byDiff.map((g) => `<div class="trend-row"><span>${esc(g.away_abbr)} @ ${esc(g.home_abbr)}</span><b>λ ${Number((g.projection || {}).exp_away_goals || 0).toFixed(2)}-${Number((g.projection || {}).exp_home_goals || 0).toFixed(2)}</b></div>`).join("") : "";
+    const crucesRows = nhlGames.length
+      ? nhlGames.slice(0, 4).map((g) => `<div class="trend-row"><span>${esc(g.away_abbr)} @ ${esc(g.home_abbr)}</span><b>${esc(g.start_time_label || "")}</b></div>`).join("") + `<div class="trend-row"><span>Detalle H2H en Enfrentamientos</span></div>` : "";
+    const evRows = evPicks.length
+      ? evPicks.slice(0, 4).map(({ g, p }) => `<div class="trend-row"><span>${esc(p.selection_label || p.label || "")}</span><b>EV +${Number(p.ev_pct).toFixed(1)}%</b></div>`).join("") + (staleCount ? `<div class="trend-row"><span>⚠ Cuota vieja</span><b>${staleCount} juegos</b></div>` : "") : "";
+    box.innerHTML = card("Forma reciente · Ventaja λ", formaRows) + card("Cruces de hoy", crucesRows) + card("+EV del día", evRows);
+  }
+
+  function renderNhlAuditPanel() {
+    const box = document.getElementById("nhl-audit-panel");
+    if (!box) return;
+    const a = nhlAudit || {};
+    box.innerHTML = `<span class="audit-badge">Auditoría NHL: n=${a.n_settled != null ? a.n_settled : 0}${a.synthesized ? " · sintetizado" : ""}${a.n_predictions ? ` · ${a.n_predictions} predicciones` : ""}</span><span class="nhl-performance-line">${nhlGames.length} juegos · ${sportState.live} / ${nhlDate}</span><button type="button" class="sport-pill" data-nhl-nav="nba">NBA</button><button type="button" class="sport-pill" data-nhl-nav="football">Fútbol</button><button type="button" class="sport-pill active" data-nhl-nav="nhl">NHL</button>`;
+  }
+
+  document.getElementById("nhl-matchup-strip")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-nhl-open]");
+    if (chip) openNhlGame(chip.dataset.nhlOpen);
+  });
+  document.getElementById("nhl-audit-panel")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-nhl-nav]");
+    if (!btn) return;
+    if (btn.dataset.nhlNav === "nba") { window.location.href = "/"; return; }
+    document.querySelector(`[data-side-view="${btn.dataset.nhlNav}"]`)?.click();
+  });
+
+  function renderNbaStrips(data) {
+    const strip = document.getElementById("nba-matchup-strip");
+    if (strip && data && data.games) {
+      strip.innerHTML = data.games.length
+        ? `<span class="nhl-parley-title">Enfrentamientos de hoy</span>` + data.games.slice(0, 12).map((g) => {
+            const away = g.away_abbr || (g.away || {}).abbr || "";
+            const home = g.home_abbr || (g.home || {}).abbr || "";
+            const score = (g.home_score != null && g.away_score != null) ? `${esc(away)} ${esc(g.away_score)}-${esc(g.home_score)} ${esc(home)}` : `${esc(away)} @ ${esc(home)}`;
+            return `<span class="matchup-chip">${score}</span>`;
+          }).join("")
+        : "";
+    }
+    const top = document.getElementById("nba-top-picks");
+    if (top && data) {
+      const picks = (((data.daily_top3 || {}).picks) || ((data.parley_3 || {}).legs) || []);
+      top.innerHTML = picks.length
+        ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} · ${p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—"}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
+        : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">No hay combinadas disponibles ahora</span>`;
+    }
+  }
 
   document.querySelectorAll(".sub-tab").forEach((tab) => {
     tab.addEventListener("click", () => {

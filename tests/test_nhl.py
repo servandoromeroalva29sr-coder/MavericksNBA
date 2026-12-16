@@ -287,6 +287,7 @@ class TestNhlStateReadOnlyFallback:
         assert state["top_picks"] and state["top_picks"][0]["matchup"] == "FLA @ BOS"
         assert game["injuries"][0]["name"] == game["injuries"][0]["player_name"]
         assert state["audit"]["synthesized"] is True
+        assert "venue" in game  # sede/contexto para la tarjeta expandida
         # Parley NHL v1.3.1: juegos distintos o aviso de correlación + combinadas
         parley = state["parley_3"]
         assert {"combined_odds", "combined_prob", "combined_ev_pct", "correlated", "note"} <= set(parley)

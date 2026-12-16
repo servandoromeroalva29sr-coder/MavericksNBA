@@ -2922,6 +2922,43 @@ body { background: #080617; }
 .logo-img-sm { width: 38px; height: 38px; }
 body.view-nhl .date-filter-bar { display: none; }
 .nhl-performance-badge { display: inline-block; background: #150f33; border: 1px solid #2c1f5e; color: #b8aee0; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 700; }
+/* ===== UI v2.0 CBS+Linemate: tokens y componentes ===== */
+:root {
+  --bg-app: #080617; --bg-sidebar: #100b29; --bg-header: #0d0924;
+  --bg-card: #150f33; --bg-elevated: #21174f;
+  --border: #2c1f5e; --border-strong: #3a2a78;
+  --text: #f5f2ff; --grad-brand: linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%);
+  --accent-warm: #ff8a00; --accent-magenta: #ff2a85;
+  --red: #ff5c7a; --warning: #ffb703;
+  --prob-home: #8be86b; --prob-draw: #6f6795; --prob-away: #4a7dff;
+}
+.date-pill { border-radius: 999px !important; padding: 6px 14px; font-weight: 800; }
+.view-toggle { display: inline-flex; border: 1px solid #2c1f5e; border-radius: 999px; overflow: hidden; background: #150f33; }
+.view-toggle button { background: transparent; border: 0; color: #b8aee0; padding: 6px 14px; font-size: 12px; font-weight: 800; cursor: pointer; }
+.view-toggle button.active { background: linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%); color: #fff; }
+.combo-strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 10px; scrollbar-width: thin; }
+.combo-strip:empty { display: none; }
+.matchup-chip { display: inline-flex; align-items: center; gap: 7px; background: #150f33; border: 1px solid #2c1f5e; color: #f5f2ff; border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.matchup-chip:hover { border-color: #ff2a85; }
+.score-card { background: #150f33; border: 1px solid #2c1f5e; }
+.trends-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 16px; }
+.trend-card { background: #150f33; border: 1px solid #2c1f5e; border-radius: 14px; padding: 12px 14px; }
+.trend-card h3 { color: #f5f2ff; font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .06em; }
+.trend-row { display: flex; justify-content: space-between; gap: 8px; color: #b8aee0; font-size: 12px; padding: 3px 0; border-bottom: 1px solid rgba(58,42,120,.35); }
+.trend-row:last-child { border-bottom: 0; }
+.trend-row b { color: #8be86b; }
+.metric-chip { background: #101a14; border: 1px solid #2c1f5e; color: #8be86b; border-radius: 999px; padding: 3px 9px; font-size: 11px; font-weight: 700; }
+.audit-badge { display: inline-block; background: #150f33; border: 1px solid #2c1f5e; color: #b8aee0; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 700; }
+.nhl-audit-panel { margin-top: 14px; background: #150f33; border: 1px solid #2c1f5e; border-radius: 14px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.nhl-audit-panel:empty { display: none; }
+.nhl-linescores { margin: 8px auto; border-collapse: collapse; font-size: 12px; color: #b8aee0; }
+.nhl-linescores th, .nhl-linescores td { padding: 3px 9px; text-align: center; border-bottom: 1px solid rgba(58,42,120,.4); }
+.nhl-live-detail { display: none; color: #8be86b; font-weight: 700; }
+body[data-density-live="expanded"] .nhl-live-detail { display: inline; }
+@media (max-width: 900px) {
+  .trends-grid { grid-template-columns: 1fr; }
+  .view-toggle button { padding: 5px 10px; }
+}
 .nhl-goalies { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .nhl-goalie { color: #c9c2ec; font-size: 12px; }
 .nhl-goalie-confirmed { color: #8be86b; font-weight: 700; }

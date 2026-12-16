@@ -39,6 +39,31 @@ class TestNewLogoAssets:
         assert ".logo-img" in css and "border-radius: 50%" in css
         assert "::-webkit-scrollbar-thumb" in css
 
+class TestUiV2DensityAndStrips:
+    def test_date_pills_and_density_toggles_present(self):
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert html.count("Ayer") >= 3 and html.count("Mañana") >= 3
+        assert html.count("data-density-scope=") >= 4  # nba, nhl, football, live
+        assert "Expandido" in html and "Compacto" in html
+        for marker in ('id="nhl-matchup-strip"', 'id="nhl-trends"', 'id="nhl-audit-panel"',
+                       'id="nba-matchup-strip"', 'id="live-view"'):
+            assert marker in html, marker
+
+    def test_density_persistence_and_scorecard_rendering(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "mavericks-density-" in js and "applyDensity" in js and "densityState" in js
+        assert "renderNhlStrip" in js and "renderNhlTrends" in js and "renderNhlAuditPanel" in js
+        assert "nhl-linescores" in js and "Sede:" in js and "nhl-live-detail" in js
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        for needle in ("--bg-app", ".view-toggle", ".trend-card", ".combo-strip",
+                       ".audit-badge", 'body[data-density-live="expanded"]'):
+            assert needle in css, needle
+
+    def test_no_duplicate_date_bar_in_nhl(self):
+        # La barra global se oculta en vista NHL (regla v1.3.1 se mantiene).
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "body.view-nhl .date-filter-bar" in css
+
     def test_dockerignore_includes_logo_assets_and_nhl_slim(self):
         text = (BASE_DIR / ".dockerignore").read_text(encoding="utf-8")
         assert "!nhl_slim.db" in text

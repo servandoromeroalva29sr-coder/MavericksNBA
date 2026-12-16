@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1032">
+  <link rel="stylesheet" href="/style.css?v=1033">
 </head>
 <body>
   <div class="dashboard">
@@ -95,11 +95,11 @@
       <!-- Barra de fecha estilo FotMob + chips de filtro -->
       <div class="date-filter-bar">
         <div class="date-controls">
-          <button class="date-nav" data-dir="prev" aria-label="Fecha anterior">‹</button>
+          <button class="date-nav date-pill" data-dir="prev" aria-label="Ayer">Ayer</button>
           <div class="date-center">
-            <button class="date-label" id="date-label" type="button">{{ today }}</button>
+            <button class="date-label date-pill" id="date-label" type="button">{{ today }}</button>
             <input id="date-picker" type="date" aria-label="Seleccionar fecha">
-            <button class="date-nav" data-dir="next" aria-label="Fecha siguiente">›</button>
+            <button class="date-nav date-pill" data-dir="next" aria-label="Mañana">Mañana</button>
           </div>
         </div>
 
@@ -109,11 +109,17 @@
           <button class="chip" data-filter="edge">Con Edge</button>
           <button class="chip" data-filter="tt">Team Totals</button>
         </div>
+        <div class="view-toggle" data-density-scope="nba" role="group" aria-label="Densidad NBA">
+          <button type="button" data-density="expanded">Expandido</button>
+          <button type="button" data-density="compact">Compacto</button>
+        </div>
       </div>
 
       <!-- Contenido de juegos -->
       <section class="games-section">
         <h2 class="section-title">Today's Games</h2>
+        <div id="nba-matchup-strip" class="combo-strip"></div>
+        <div id="nba-top-picks" class="combo-strip"></div>
         <div class="games-grid" aria-label="Partidos NBA">
           {% for game in games %}
           {% set away_l5w = (game.away.recent|selectattr('won')|list|length) if game.away.recent else 0 %}
@@ -312,13 +318,17 @@
         <div class="football-filtersbar">
           <div class="football-pillrow">
             <span class="football-date-nav">
-              <button id="football-prev" class="football-date-btn" type="button" aria-label="Día anterior">&#8249;</button>
-              <button id="football-today" class="football-date-label" type="button">Hoy</button>
-              <button id="football-next" class="football-date-btn" type="button" aria-label="Día siguiente">&gt;</button>
+              <button id="football-prev" class="football-date-btn date-pill" type="button" aria-label="Ayer">Ayer</button>
+              <button id="football-today" class="football-date-label date-pill" type="button">Hoy</button>
+              <button id="football-next" class="football-date-btn date-pill" type="button" aria-label="Mañana">Mañana</button>
             </span>
             <button id="football-live-toggle" class="football-pill" type="button">En vivo</button>
             <button id="football-time-toggle" class="football-pill active" type="button">Por horario</button>
             <input id="football-filter-text" class="football-filter-input" type="search" placeholder="Filtrar equipo…" aria-label="Filtrar equipo">
+            <div class="view-toggle" data-density-scope="football" role="group" aria-label="Densidad Fútbol">
+              <button type="button" data-density="expanded">Expandido</button>
+              <button type="button" data-density="compact">Compacto</button>
+            </div>
           </div>
           <div class="football-filters" id="football-competitions"></div>
         </div>
@@ -330,9 +340,9 @@
         <div class="football-filtersbar">
           <div class="football-pillrow">
             <span class="football-date-nav">
-              <button id="nhl-prev" class="football-date-btn" type="button" aria-label="Día anterior">&#8249;</button>
-              <button id="nhl-today" class="football-date-label" type="button">Hoy</button>
-              <button id="nhl-next" class="football-date-btn" type="button" aria-label="Día siguiente">&gt;</button>
+              <button id="nhl-prev" class="football-date-btn date-pill" type="button" aria-label="Ayer">Ayer</button>
+              <button id="nhl-today" class="football-date-label date-pill" type="button">Hoy</button>
+              <button id="nhl-next" class="football-date-btn date-pill" type="button" aria-label="Mañana">Mañana</button>
             </span>
             <input id="nhl-date" class="nhl-date-input" type="date" aria-label="Fecha NHL">
             <button class="football-pill nhl-filter-btn active" type="button" data-nhl-filter="all">Todos</button>
@@ -340,12 +350,19 @@
             <button class="football-pill nhl-filter-btn" type="button" data-nhl-filter="edge">Con Edge</button>
             <button class="football-pill nhl-filter-btn" type="button" data-nhl-filter="tt">Team Totals</button>
             <input id="nhl-search" class="football-filter-input" type="search" placeholder="Buscar equipo o partido…" aria-label="Buscar equipo o partido">
+            <div class="view-toggle" data-density-scope="nhl" role="group" aria-label="Densidad NHL">
+              <button type="button" data-density="expanded">Expandido</button>
+              <button type="button" data-density="compact">Compacto</button>
+            </div>
           </div>
         </div>
+        <div id="nhl-matchup-strip" class="combo-strip"></div>
         <div id="nhl-top-picks" class="nhl-top-picks"></div>
         <div id="nhl-parley" class="nhl-parley"></div>
         <div id="nhl-performance" class="nhl-performance"></div>
         <div class="football-matches" id="nhl-matches"></div>
+        <div id="nhl-trends" class="trends-grid"></div>
+        <div id="nhl-audit-panel" class="nhl-audit-panel"></div>
       </section>
 
       <section id="standings-view" class="view-section" hidden>
@@ -402,6 +419,10 @@
         <div class="sport-pillrow" data-sport-scope="live">
           <button class="sport-pill active" type="button" data-sport="NBA">NBA</button>
           <button class="sport-pill" type="button" data-sport="NHL">NHL</button>
+          <div class="view-toggle" data-density-scope="live" role="group" aria-label="Densidad En Vivo">
+            <button type="button" data-density="expanded">Expandido</button>
+            <button type="button" data-density="compact">Compacto</button>
+          </div>
         </div>
         <div data-sport-panel="live-nba" id="live-nba"></div>
         <div data-sport-panel="live-nhl" id="live-nhl" hidden></div>
@@ -745,7 +766,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1042" defer></script>
+  <script src="/app.js?v=1043" defer></script>
 </body>
 </html>
 
