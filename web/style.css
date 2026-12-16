@@ -444,16 +444,14 @@ body {
 .dashboard-float {
   position: relative;
   z-index: 2;
-  border: 1px solid transparent;
+  background: rgba(14, 10, 38, 0.78);
+  border: 1px solid rgba(255,255,255,.08);
   border-radius: 22px;
   padding: 14px 16px;
   margin: 10px 12px 18px;
-  background-image: linear-gradient(rgba(18,12,48,.72), rgba(18,12,48,.72)), linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%);
-  background-origin: border-box;
-  background-clip: padding-box, border-box;
   backdrop-filter: blur(16px) saturate(130%);
   -webkit-backdrop-filter: blur(16px) saturate(130%);
-  box-shadow: 0 24px 60px rgba(0,0,0,.55), 0 0 40px rgba(255,42,133,.12);
+  box-shadow: 0 0 0 1px rgba(255,42,133,.18), 0 24px 60px rgba(0,0,0,.55), 0 0 36px rgba(255,42,133,.10);
 }
 @media (min-width: 1100px) {
   .games-section.dashboard-float {
@@ -476,6 +474,30 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .dashboard-portal-img, .dashboard-portal-layer::after, .dashboard-portal-layer { animation: none !important; }
 }
+/* ===== v2.1.1: sidebar colapsable + Bento sin huecos ===== */
+:root { --sidebar-w: 240px; --sidebar-w-collapsed: 68px; }
+.dashboard { transition: grid-template-columns .25s ease; }
+.sidebar-left { transition: width .25s ease; }
+.nav-icon { display: none; }
+.sidebar-backdrop { position: fixed; inset: 0; background: rgba(3,2,12,.62); z-index: 64; }
+@media (min-width: 901px) {
+  body.sidebar-collapsed .dashboard { grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr); }
+  body.sidebar-collapsed .nav-label,
+  body.sidebar-collapsed .sidebar-header .subtitle,
+  body.sidebar-collapsed .logo-text,
+  body.sidebar-collapsed .version-text,
+  body.sidebar-collapsed .nav-submenu { display: none; }
+  body.sidebar-collapsed .nav-icon { display: block; font-size: 18px; line-height: 1; }
+  body.sidebar-collapsed .nav-item { justify-content: center; padding-left: 6px; padding-right: 6px; }
+  body.sidebar-collapsed .sidebar-header { justify-content: center; }
+  body.sidebar-collapsed .logo-img { width: 38px; height: 38px; }
+  .games-section.dashboard-float.bento-single { grid-template-columns: minmax(0, 1fr); }
+  .games-section.dashboard-float.bento-single .games-grid { grid-column: 1 / -1; }
+}
+@media (min-width: 1100px) {
+  .games-section.dashboard-float { grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr); }
+}
+#nba-audit-panel:empty, .nhl-audit-panel:empty { display: none; }
 .picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {

@@ -3308,8 +3308,55 @@
       if (auditPanel) {
         auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} top pick(s)` : "Sin top picks"}</span>`;
       }
+      const floatSection = document.querySelector(".games-section.dashboard-float");
+      if (floatSection) {
+        const hasRight = (top && top.children.length > 0) || (auditPanel && auditPanel.innerHTML.trim());
+        floatSection.classList.toggle("bento-single", !hasRight);
+      }
     }
   }
+
+  // ---- Sidebar colapsable v2.1.1: rail en escritorio, drawer en móvil ----
+  function syncSidebarToggleAria(expanded) {
+    document.querySelectorAll("#sidebar-toggle, #menu-toggle").forEach((b) => b.setAttribute("aria-expanded", expanded ? "true" : "false"));
+  }
+
+  function closeMobileDrawer() {
+    document.body.classList.remove("menu-open");
+    const bd = document.getElementById("sidebar-backdrop");
+    if (bd) bd.hidden = true;
+    document.body.style.overflow = "";
+    syncSidebarToggleAria(window.innerWidth >= 900 && !document.body.classList.contains("sidebar-collapsed"));
+  }
+
+  function toggleSidebar() {
+    if (window.innerWidth < 900) {
+      const open = document.body.classList.toggle("menu-open");
+      const bd = document.getElementById("sidebar-backdrop");
+      if (bd) bd.hidden = !open;
+      document.body.style.overflow = open ? "hidden" : "";
+      syncSidebarToggleAria(open);
+    } else {
+      const collapsed = document.body.classList.toggle("sidebar-collapsed");
+      try { localStorage.setItem("mavericks-sidebar-collapsed", collapsed ? "1" : "0"); } catch (e) {}
+      syncSidebarToggleAria(!collapsed);
+    }
+  }
+
+  function initSidebar() {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem("mavericks-sidebar-collapsed") === "1"; } catch (e) {}
+    if (collapsed && window.innerWidth >= 900) document.body.classList.add("sidebar-collapsed");
+    syncSidebarToggleAria(!collapsed);
+    document.getElementById("sidebar-toggle")?.addEventListener("click", toggleSidebar);
+    document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileDrawer);
+    document.querySelectorAll(".sidebar-left .nav-item").forEach((item) => {
+      const label = item.querySelector(".nav-label");
+      if (label && !item.title) item.title = label.textContent.trim();
+      item.addEventListener("click", () => { if (window.innerWidth < 900) closeMobileDrawer(); });
+    });
+  }
+  initSidebar();
 
   document.querySelectorAll(".sub-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -3329,9 +3376,7 @@
   });
 
   // ---- Menú hamburguesa (móvil) ----
-  document.getElementById("menu-toggle")?.addEventListener("click", () => {
-    document.body.classList.toggle("menu-open");
-  });
+  document.getElementById("menu-toggle")?.addEventListener("click", toggleSidebar);
 
   // Ruta directa /nhl: abrir la sección NHL al cargar.
   if (location.pathname.replace(/\/$/, "") === "/nhl") {

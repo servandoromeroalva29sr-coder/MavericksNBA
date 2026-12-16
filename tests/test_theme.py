@@ -356,6 +356,30 @@ class TestUiV21PortalFloat:
         assert "nba-audit-panel" in js
 
 
+class TestUiV211FloatSidebarBento:
+    def test_float_panel_glass_without_brand_fill(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "background-clip: padding-box" not in css  # sin relleno gradiente de fondo
+        assert "rgba(14, 10, 38, 0.78)" in css  # glass índigo del float
+        assert "0 0 0 1px rgba(255,42,133,.18)" in css  # borde fino neón
+
+    def test_sidebar_collapsed_rail_and_mobile_drawer(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "body.sidebar-collapsed" in css and "--sidebar-w-collapsed" in css
+        assert ".sidebar-backdrop" in css
+        assert 'id="sidebar-toggle"' in html and 'id="sidebar-backdrop"' in html
+        assert "mavericks-sidebar-collapsed" in js and "toggleSidebar" in js
+        assert "closeMobileDrawer" in js
+
+    def test_bento_single_column_fallback(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "bento-single" in css and "bento-single" in js
+        assert "minmax(0, 1.55fr) minmax(300px, 0.85fr)" in css
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")

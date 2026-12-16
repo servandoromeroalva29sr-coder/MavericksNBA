@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1038">
+  <link rel="stylesheet" href="/style.css?v=1039">
 </head>
 <body>
   <div class="dashboard">
@@ -31,38 +31,38 @@
 
       <nav class="nav-menu">
         <a class="nav-item active" href="/">
-          <span class="nav-label">Dashboard</span>
+          <span class="nav-icon" aria-hidden="true">🏠</span><span class="nav-label">Dashboard</span>
         </a>
         <a class="nav-item" href="#" data-side-view="live">
-          <span class="nav-label">En Vivo</span>
+          <span class="nav-icon" aria-hidden="true">🔴</span><span class="nav-label">En Vivo</span>
         </a>
         <a class="nav-item" href="#" data-side-view="performance">
-          <span class="nav-label">Rendimiento</span>
+          <span class="nav-icon" aria-hidden="true">📈</span><span class="nav-label">Rendimiento</span>
         </a>
         <a class="nav-item" href="#" data-side-view="learning">
-          <span class="nav-label">Aprendizaje</span>
+          <span class="nav-icon" aria-hidden="true">🎓</span><span class="nav-label">Aprendizaje</span>
         </a>
         <a class="nav-item" href="#">
-          <span class="nav-label">Parley</span>
+          <span class="nav-icon" aria-hidden="true">🎟️</span><span class="nav-label">Parley</span>
         </a>
         <div class="nav-submenu">
           <a class="nav-subitem" href="#" data-parley="3">Parley de 3 (Top)</a>
           <a class="nav-subitem" href="#" data-parley="6">Parley de 6 (Soñador)</a>
         </div>
         <a class="nav-item" href="#">
-          <span class="nav-label">Tabla de Posiciones</span>
+          <span class="nav-icon" aria-hidden="true">🏆</span><span class="nav-label">Tabla de Posiciones</span>
         </a>
         <a class="nav-item" href="#" data-side-view="h2h">
-          <span class="nav-label">Enfrentamientos</span>
+          <span class="nav-icon" aria-hidden="true">⚔️</span><span class="nav-label">Enfrentamientos</span>
         </a>
         <a class="nav-item" href="#" data-side-view="matchups">
-          <span class="nav-label">Matchups</span>
+          <span class="nav-icon" aria-hidden="true">🧩</span><span class="nav-label">Matchups</span>
         </a>
         <a class="nav-item" href="#" data-side-view="football">
-          <span class="nav-label">Fútbol</span>
+          <span class="nav-icon" aria-hidden="true">⚽</span><span class="nav-label">Fútbol</span>
         </a>
         <a class="nav-item" href="/nhl" data-side-view="nhl">
-          <span class="nav-label">NHL</span>
+          <span class="nav-icon" aria-hidden="true">🏒</span><span class="nav-label">NHL</span>
         </a>
       </nav>
 
@@ -70,6 +70,7 @@
         <div class="version-text">MAVERICKS v3.0</div>
       </div>
     </aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
 
     <!-- ========== CONTENIDO PRINCIPAL ========== -->
     <main class="main-content dashboard-stage">
@@ -90,6 +91,7 @@
         </div>
 
         <div class="top-controls">
+          <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Colapsar/Expandir menú" aria-expanded="true">☰</button>
           <button id="theme-toggle" class="icon-btn" aria-label="Tema">🌙</button>
           <button id="refresh-btn" class="icon-btn" aria-label="Actualizar">⟳</button>
         </div>
@@ -773,7 +775,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1049" defer></script>
+  <script src="/app.js?v=1050" defer></script>
 </body>
 </html>
 
