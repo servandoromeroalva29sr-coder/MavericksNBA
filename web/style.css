@@ -613,6 +613,31 @@ body { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 380px) {
   .perf-kpis { grid-template-columns: 1fr !important; }
 }
+/* ===== v2.1.7: móvil real — fecha sin solape, filtros 2×2, compacto horizontal ===== */
+@media (max-width: 900px) {
+  #date-picker { display: none !important; }
+  .chip-group { display: grid !important; grid-template-columns: repeat(2, minmax(110px, 1fr)); flex: 0 0 auto; min-width: 280px; }
+  .chip { width: 100%; text-align: center; }
+  body[data-density-nba="compact"] .game-card {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 8px;
+    padding: 8px 10px;
+    text-align: left !important;
+  }
+  body[data-density-nba="compact"] .card-header { display: none !important; }
+  body[data-density-nba="compact"] .side-away { grid-column: 1; }
+  body[data-density-nba="compact"] .center-cell { grid-column: 2; }
+  body[data-density-nba="compact"] .side-home { grid-column: 3; text-align: right; }
+  body[data-density-nba="compact"] .card-footer { grid-column: 1 / -1; }
+  body[data-density-nba="compact"] .gc-head { grid-column: 1 / -1; display: flex; justify-content: space-between; }
+  body[data-density-nba="compact"] .team-row.away { grid-column: 1; }
+  body[data-density-nba="compact"] .team-row.home { grid-column: 3; }
+  body[data-density-nba="compact"] .gc-pick, body[data-density-nba="compact"] .gc-no-picks { grid-column: 1 / -1; }
+  body[data-density-nba="compact"] .no-picks-banner { display: none !important; }
+  body[data-density-nba="compact"] .gc-no-picks { display: none !important; }
+}
 /* ===== v2.1.6: móvil real — un solo menú, fecha sin solapes, compacto horizontal ===== */
 @media (max-width: 900px) {
   #menu-toggle { display: none !important; }

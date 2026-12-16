@@ -503,6 +503,25 @@ class TestUiV216MobileReal:
         assert ".portal-particles { display: none; }" in css  # partículas ocultas en móvil
 
 
+class TestUiV217MobileReal:
+    def test_date_bar_mobile_no_overlap(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert "#date-picker { display: none !important; }" in css  # pill de fecha compacta en móvil
+        assert "selected.getDate()" in js and "window.innerWidth < 900" in js
+
+    def test_filters_grid_2x2_mobile(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "grid-template-columns: repeat(2, minmax(110px, 1fr))" in css
+
+    def test_compact_mobile_horizontal_rows(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        assert "grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)" in css
+        assert 'body[data-density-nba="compact"] .side-home' in css
+        assert 'body[data-density-nba="compact"] .no-picks-banner { display: none !important; }' in css
+        assert 'body[data-density-nba="compact"] .gc-no-picks { display: none !important; }' in css
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")

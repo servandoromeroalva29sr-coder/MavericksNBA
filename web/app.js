@@ -1702,6 +1702,9 @@
     document.querySelector('[data-dir="prev"]')?.classList.toggle("active", iso === fmtKey(yest));
     lbl.classList.toggle("active", iso === fmtKey(today));
     document.querySelector('[data-dir="next"]')?.classList.toggle("active", iso === fmtKey(tomorrow));
+    if (window.innerWidth < 900) {
+      lbl.textContent = `${selected.getDate()}/${selected.getMonth() + 1}`;
+    }
   }
 
   $$(".date-btn").forEach(btn => {
