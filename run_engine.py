@@ -129,6 +129,26 @@ def export_nba_slim(src_path=None, dest_path=None):
     return dest
 
 
+def _extract_prev_nhl_slim():
+    """Slim previa para recuperación retroactiva (Git HEAD o archivo actual)."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    try:
+        out = subprocess.run(
+            ["git", "show", "HEAD:nhl_slim.db"], capture_output=True, timeout=60,
+        )
+        if out.returncode == 0 and len(out.stdout) > 10_000 and out.stdout[:6] == b"SQLite":
+            tmp = Path(tempfile.mktemp(suffix=".db"))
+            tmp.write_bytes(out.stdout)
+            return tmp
+    except Exception:
+        pass
+    cur = Path(__file__).resolve().parent / "nhl_slim.db"
+    return cur if cur.exists() else None
+
+
 def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
     """Runner NHL v1.3: sync + settle + análisis + snapshots (+ slim).
 
@@ -151,7 +171,7 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
         summary = connector.sync_date(conn, date_str)
         settled = nhl_db.settle_finished(conn)
         print(f"=== NHL MOTOR {date_str} · sync={summary} liquidados={settled} ===")
-
+        # Recuperación retroactiva (v2.0.7): snapshots locales + slim previa en Git.
         def _odds_age_minutes(raw_lines) -> tuple[str | None, float | None]:
             stamps = [v.get("captured_at") for v in (raw_lines or {}).values() if v.get("captured_at")]
             if not stamps:
@@ -215,6 +235,17 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
                 odds_timestamp=odds_timestamp, odds_age_min=odds_age_min,
             )
             probs = analysis["probabilities"]
+            # No pisar una predicción ya congelada (bake previo o recuperada).
+            _existing_pred = nhl_db.get_prediction(conn, game["game_id"])
+            _skip_overwrite = bool(_existing_pred and _existing_pred.get("is_frozen"))
+            _existing_features = {}
+            if _skip_overwrite:
+                import json as _json_runner
+
+                try:
+                    _existing_features = _json_runner.loads(_existing_pred.get("features_json") or "{}") or {}
+                except Exception:
+                    _existing_features = {}
             nhl_db.save_prediction(conn, {
                 "game_id": game["game_id"],
                 "exp_home_goals": analysis["projection"]["exp_home_goals"],
@@ -227,7 +258,7 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
                 "spread_line": probs.get("lines", {}).get("spread_home"),
                 "total_line": probs.get("lines", {}).get("total"),
                 "odds": odds,
-                "features": {"two_picks": analysis.get("two_picks") or []},
+                "features": _existing_features if _skip_overwrite else {"two_picks": analysis.get("two_picks") or []},
                 "lambda_home": analysis["projection"]["exp_home_goals"],
                 "lambda_away": analysis["projection"]["exp_away_goals"],
                 "p_home_reg": probs.get("p_home_reg"), "p_draw_reg": probs.get("p_draw_reg"),
@@ -238,6 +269,13 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
                 "ev_basis": "offered" if odds else None,
                 "metrics_source": analysis.get("metrics_source"),
                 "model_version": analysis.get("model_version"),
+                # Al hornear en pre-partido la predicción nace congelada.
+                "is_frozen": 1 if (_skip_overwrite or str(game.get("status") or "").lower() == "scheduled") else 0,
+                "frozen_source": (_existing_pred.get("frozen_source") if _skip_overwrite
+                                  else "bake" if str(game.get("status") or "").lower() == "scheduled" else None),
+                "frozen_at": ((_existing_pred.get("frozen_at") if _skip_overwrite else None)
+                              or (datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
+                                  if str(game.get("status") or "").lower() == "scheduled" else None)),
             })
             # Re-guardar porteros con GSAx/delta ya calculados por el motor.
             for _side, _abbr, _stats in (
@@ -255,12 +293,23 @@ def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
                         "goalie_delta": _assess["goalie_delta"],
                     })
             frozen = not analysis.get("odds_stale")
-            nhl_db.save_snapshots(conn, game, analysis, frozen=frozen)
+            # Snapshots solo pre-partido: en vivo/final no se pisa la captura original.
+            if not _skip_overwrite and str(game.get("status") or "").lower() == "scheduled":
+                nhl_db.save_snapshots(conn, game, analysis, frozen=frozen)
             print(
                 f"  {game['game_id']} {game['away_abbr']}@{game['home_abbr']} "
                 f"status={game['status']} exp={analysis['projection']['exp_home_goals']:.2f}-"
                 f"{analysis['projection']['exp_away_goals']:.2f} ml_home={probs.get('ml_home')}"
             )
+        # Recuperación retroactiva DESPUÉS de analizar (no pisar lo recuperado):
+        # snapshots locales pre-partido primero, slim previa en Git después.
+        _rec_snap = nhl_db.recover_frozen_from_snapshots(conn)
+        _prev_slim = _extract_prev_nhl_slim()
+        _rec_git = nhl_db.recover_frozen_from_previous_slim(conn, _prev_slim) if _prev_slim else {"recovered_git": 0}
+        print(
+            f"=== NHL RECUPERACIÓN: snapshots={_rec_snap.get('recovered_snapshot', 0)} "
+            f"git={_rec_git.get('recovered_git', 0)} sin_snapshot={_rec_snap.get('missing', 0)} ==="
+        )
         print(f"=== NHL MOTOR {date_str}: predicciones+snapshots guardados ===")
         if export_slim:
             from pathlib import Path

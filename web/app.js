@@ -2791,9 +2791,11 @@
     const isFinal = String(g.status || "").toLowerCase().includes("final");
     const stTxt = isFinal ? "Final" : g.is_live ? `En juego${g.clock ? " · " + esc(g.clock) : ""}` : "Programado";
     const picksList = (g.picks && g.picks.length ? g.picks : g.two_picks || []);
-    const picksHtml = picksList.length
-      ? picksList.slice(0, 2).map(nhlPickBoxHtml).join("")
-      : `<div class="football-detail-lambda">Sin pick con valor tras filtros.</div>`;
+    const picksHtml = g.frozen_missing
+      ? `<div class="no-picks-banner">${esc(g.frozen_reason || "Sin pick congelado registrado")}</div>`
+      : (picksList.length
+        ? picksList.slice(0, 2).map(nhlPickBoxHtml).join("")
+        : `<div class="football-detail-lambda">Sin pick con valor tras filtros.</div>`);
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(probs.reg_home_win || 0) * 100}%"></span><span class="fb-draw" style="width:${(probs.reg_draw || 0) * 100}%"></span><span class="fb-away" style="width:${(probs.reg_away_win || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(g.home_name || g.home_abbr)} ${((probs.reg_home_win || 0) * 100).toFixed(0)}%</span><span>Empate ${((probs.reg_draw || 0) * 100).toFixed(0)}%</span><span>${esc(g.away_name || g.away_abbr)} ${((probs.reg_away_win || 0) * 100).toFixed(0)}%</span></div>`;
     const injuries = (g.injuries || []).map((inj) => {
       const pos = inj.is_goalie ? " (POR)" : (inj.position ? ` (${esc(inj.position)})` : "");

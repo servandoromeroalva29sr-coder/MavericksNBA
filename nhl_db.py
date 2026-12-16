@@ -134,7 +134,10 @@ CREATE TABLE IF NOT EXISTS nhl_predictions (
     odds_timestamp TEXT,
     ev_basis TEXT,
     metrics_source TEXT,
-    model_version TEXT
+    model_version TEXT,
+    is_frozen INTEGER DEFAULT 0,
+    frozen_source TEXT,
+    frozen_at TEXT
 );
 CREATE TABLE IF NOT EXISTS nhl_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -203,6 +206,7 @@ _MIGRATION_COLUMNS: Dict[str, Dict[str, str]] = {
     },
     "nhl_goalies": {"gsax_proxy": "REAL", "goalie_delta": "REAL"},
     "nhl_predictions": {
+        "is_frozen": "INTEGER DEFAULT 0", "frozen_source": "TEXT", "frozen_at": "TEXT",
         "lambda_home": "REAL", "lambda_away": "REAL", "p_home_reg": "REAL",
         "p_draw_reg": "REAL", "p_away_reg": "REAL", "p_home_2way": "REAL",
         "p_away_2way": "REAL", "total_60": "REAL", "total_full": "REAL",
@@ -434,8 +438,9 @@ def save_prediction(conn, pred: Dict[str, Any]) -> None:
         " exp_away_goals, exp_total, exp_diff, prob_home_ml, prob_away_ml, prob_home_puck,"
         " prob_away_puck, prob_over, prob_under, spread_line, total_line, odds_json, features_json,"
         " lambda_home, lambda_away, p_home_reg, p_draw_reg, p_away_reg, p_home_2way, p_away_2way,"
-        " total_60, total_full, odds_timestamp, ev_basis, metrics_source, model_version)"
-        f" VALUES ({','.join(['?'] * 31)})"
+        " total_60, total_full, odds_timestamp, ev_basis, metrics_source, model_version,"
+        " is_frozen, frozen_source, frozen_at)"
+        f" VALUES ({','.join(['?'] * 34)})"
         " ON CONFLICT(game_id) DO UPDATE SET updated_at=excluded.updated_at,"
         " exp_home_goals=excluded.exp_home_goals, exp_away_goals=excluded.exp_away_goals,"
         " exp_total=excluded.exp_total, exp_diff=excluded.exp_diff,"
@@ -450,7 +455,9 @@ def save_prediction(conn, pred: Dict[str, Any]) -> None:
         " p_away_2way=excluded.p_away_2way, total_60=excluded.total_60,"
         " total_full=excluded.total_full, odds_timestamp=excluded.odds_timestamp,"
         " ev_basis=excluded.ev_basis, metrics_source=excluded.metrics_source,"
-        " model_version=excluded.model_version",
+        " model_version=excluded.model_version,"
+        " is_frozen=excluded.is_frozen, frozen_source=excluded.frozen_source,"
+        " frozen_at=excluded.frozen_at",
         (
             str(pred["game_id"]), "NHL", now, now, pred.get("exp_home_goals"),
             pred.get("exp_away_goals"), pred.get("exp_total"), pred.get("exp_diff"),
@@ -467,6 +474,7 @@ def save_prediction(conn, pred: Dict[str, Any]) -> None:
             pred.get("total_60"), pred.get("total_full", pred.get("exp_total")),
             pred.get("odds_timestamp"), pred.get("ev_basis"),
             pred.get("metrics_source"), pred.get("model_version"),
+            1 if pred.get("is_frozen") else 0, pred.get("frozen_source"), pred.get("frozen_at"),
         ),
     )
     _commit(conn)
@@ -823,6 +831,207 @@ def recent_snapshots(conn, limit: int = 10) -> List[Dict[str, Any]]:
     except sqlite3.Error:
         return []
     return [dict(r) for r in rows]
+
+
+def _instant_of(value):
+    from tzutil import parse_instant_utc
+
+    return parse_instant_utc(value)
+
+
+def recovered_picks_for_game(conn, game_id) -> Optional[List[Dict[str, Any]]]:
+    """Picks pre-partido desde el snapshot más antiguo previo al inicio.
+
+    Fuentes en orden dentro de la BD dada: filas de nhl_snapshots con
+    created_at < start_time del juego (si ninguna, el snapshot más
+    antiguo disponible). Devuelve hasta 2 picks (total + lado) con los
+    valores exactos del snapshot, o None si no hay snapshot previo.
+    """
+    try:
+        game_row = conn.execute(
+            "SELECT start_time_utc, start_time, home_abbr, away_abbr FROM nhl_games WHERE game_id=?", (str(game_id),)
+        ).fetchone()
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM nhl_snapshots WHERE game_id=? ORDER BY created_at ASC, id ASC",
+            (str(game_id),),
+        ).fetchall()]
+    except sqlite3.Error:
+        return None
+    if not rows:
+        return None
+    start_instant = None
+    if game_row:
+        start_instant = _instant_of(game_row["start_time_utc"] or game_row["start_time"])
+    pre_rows = rows
+    if start_instant is not None:
+        pre = []
+        for r in rows:
+            created = _instant_of(r.get("created_at"))
+            if created is not None and created < start_instant:
+                pre.append(r)
+        if pre:
+            pre_rows = pre
+    earliest_date = pre_rows[0].get("snapshot_date")
+    batch = [r for r in pre_rows if r.get("snapshot_date") == earliest_date] or pre_rows[:1]
+    frozen_at = batch[0].get("created_at")
+
+    _abbr_by_sel = {
+        "home": str(game_row["home_abbr"] or "") if game_row else "",
+        "away": str(game_row["away_abbr"] or "") if game_row else "",
+    }
+
+    def _pick(row):
+        _team = _abbr_by_sel.get(str(row.get("selection") or ""), "")
+        if str(row.get("market") or "") == "total":
+            _label = f"{str(row.get('selection') or '').capitalize()} {row.get('line'):g}" if row.get("line") is not None else str(row.get("selection") or "").capitalize()
+        elif str(row.get("market") or "") == "puck_line" and row.get("line") is not None:
+            _label = f"{_team} Puck Line {float(row['line']):+.1f}"
+        elif _team:
+            _label = _team
+        else:
+            _label = str(row.get("selection") or "")
+        return {
+            "market": row.get("market"), "selection": row.get("selection"),
+            "label": _label,
+            "line": row.get("line"), "prob": row.get("model_prob"),
+            "odds": row.get("odds"), "ev_pct": row.get("ev_pct"),
+            "odds_missing": row.get("odds") is None, "frozen": True,
+            "frozen_source": "recovered_snapshot", "frozen_at": frozen_at,
+            "reason": "Pick pre-partido congelado (snapshot al inicio).",
+        }
+
+    def _best(cands):
+        if not cands:
+            return None
+        with_ev = [c for c in cands if c.get("ev_pct") is not None]
+        pool = with_ev or cands
+        return max(pool, key=lambda c: (float(c.get("ev_pct") or 0) if c.get("ev_pct") is not None else -1e9,
+                                         float(c.get("model_prob") or 0)))
+
+    picks = []
+    total_pick = _best([r for r in batch if r.get("market") == "total"])
+    if total_pick:
+        picks.append(_pick(total_pick))
+    side_pick = _best([r for r in batch if r.get("market") in ("ml", "puck_line")])
+    if side_pick:
+        picks.append(_pick(side_pick))
+    return picks or None
+
+
+def _apply_frozen_picks(conn, game_id, picks, source, frozen_at) -> None:
+    """Marca la predicción del juego como congelada con esos picks exactos."""
+    import json as _json
+
+    existing = get_prediction(conn, game_id)
+    features: Dict[str, Any] = {}
+    if existing:
+        try:
+            features = _json.loads(existing.get("features_json") or "{}") or {}
+        except Exception:
+            features = {}
+    features["two_picks"] = picks
+    if existing:
+        conn.execute(
+            "UPDATE nhl_predictions SET features_json=?, is_frozen=1, frozen_source=?,"
+            " frozen_at=?, updated_at=? WHERE game_id=?",
+            (_json.dumps(features), source, frozen_at, _now_iso(), str(game_id)),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO nhl_predictions(game_id, sport, created_at, updated_at, features_json,"
+            " is_frozen, frozen_source, frozen_at) VALUES (?,?,?,?,?,?,?,?)",
+            (str(game_id), "NHL", frozen_at or _now_iso(), _now_iso(), _json.dumps(features), 1, source, frozen_at),
+        )
+    _commit(conn)
+
+
+def _in_or_post_games(conn) -> List[Dict[str, Any]]:
+    try:
+        rows = conn.execute(
+            "SELECT * FROM nhl_games WHERE lower(status) != 'scheduled'"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(r) for r in rows]
+
+
+def recover_frozen_from_snapshots(conn) -> Dict[str, int]:
+    """Recupera picks congelados desde nhl_snapshots pre-partido.
+
+    Devuelve conteos: recuperados de snapshot y juegos sin fuente."""
+    recovered = 0
+    missing = 0
+    for game in _in_or_post_games(conn):
+        gid = str(game["game_id"])
+        existing = get_prediction(conn, gid)
+        if existing and existing.get("is_frozen"):
+            continue
+        picks = recovered_picks_for_game(conn, gid)
+        if picks:
+            _apply_frozen_picks(conn, gid, picks, "recovered_snapshot", picks[0].get("frozen_at"))
+            recovered += 1
+        else:
+            missing += 1
+    return {"recovered_snapshot": recovered, "missing": missing}
+
+
+def recover_frozen_from_previous_slim(conn, prev_path) -> Dict[str, int]:
+    """Restaura picks congelados desde una slim previa (historial Git).
+
+    Lee nhl_predictions.features.two_picks (o snapshots) de la BD previa
+    para juegos que ya están en vivo/finales y aún no están congelados.
+    """
+    recovered = 0
+    try:
+        prev = sqlite3.connect(f"file:{prev_path}?mode=ro", uri=True)
+        prev.row_factory = sqlite3.Row
+    except Exception:
+        return {"recovered_git": 0}
+    try:
+        current_ids = {g["game_id"] for g in _in_or_post_games(conn)}
+        prev_games = {}
+        try:
+            for r in prev.execute("SELECT game_id, start_time_utc, start_time, status FROM nhl_games").fetchall():
+                prev_games[str(r["game_id"])] = dict(r)
+        except sqlite3.Error:
+            prev_games = {}
+        for gid in sorted(current_ids):
+            existing = get_prediction(conn, gid)
+            if existing and existing.get("is_frozen"):
+                continue
+            picks = None
+            try:
+                prow = prev.execute(
+                    "SELECT features_json, updated_at FROM nhl_predictions WHERE game_id=?", (gid,)
+                ).fetchone()
+            except sqlite3.Error:
+                prow = None
+            if prow:
+                import json as _json
+
+                try:
+                    feats = _json.loads(prow["features_json"] or "{}") or {}
+                except Exception:
+                    feats = {}
+                cand = feats.get("two_picks") or []
+                if cand:
+                    picks = [
+                        {**p, "frozen": True, "frozen_source": "recovered_git",
+                         "frozen_at": prow["updated_at"]}
+                        for p in cand if isinstance(p, dict)
+                    ][:2]
+                    frozen_at = prow["updated_at"]
+            if not picks:
+                picks = recovered_picks_for_game(prev, gid)
+                if picks:
+                    picks = [{**p, "frozen_source": "recovered_git"} for p in picks]
+                    frozen_at = picks[0].get("frozen_at")
+            if picks:
+                _apply_frozen_picks(conn, gid, picks, "recovered_git", frozen_at)
+                recovered += 1
+    finally:
+        prev.close()
+    return {"recovered_git": recovered}
 
 
 def export_slim(source_conn, dest_path) -> Path:

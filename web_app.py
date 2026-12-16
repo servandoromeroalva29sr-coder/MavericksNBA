@@ -1981,6 +1981,38 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 except Exception:
                     _stored_pred = None
             _frozen = _stored_pred is not None
+            # Recuperación retroactiva (v2.0.7): en vivo/final mandan los
+            # picks congelados (BD -> snapshot pre-partido); sin fuente,
+            # frozen_missing con banner en vez de pick recalculado.
+            _frozen_missing = False
+            _frozen_reason = None
+            _status_state_hl = str(game.get("status_state") or "").lower()
+            _status_low_hl = str(game.get("status") or "").lower()
+            _post_or_live_hl = (
+                _status_state_hl in ("in", "post")
+                or "progress" in _status_low_hl or "live" in _status_low_hl or "final" in _status_low_hl
+            )
+            if _post_or_live_hl:
+                _fpicks_hl = None
+                if _stored_pred and _stored_pred.get("is_frozen"):
+                    try:
+                        _fpicks_hl = (json.loads(_stored_pred.get("features_json") or "{}") or {}).get("two_picks") or []
+                    except Exception:
+                        _fpicks_hl = []
+                if not _fpicks_hl:
+                    try:
+                        _fpicks_hl = nhl_db.recovered_picks_for_game(conn, str(game["game_id"]))
+                    except Exception:
+                        _fpicks_hl = None
+                if _fpicks_hl:
+                    analysis["two_picks"] = [
+                        {**_p, "frozen": True} for _p in _fpicks_hl if isinstance(_p, dict)
+                    ][:2]
+                    _frozen = True
+                else:
+                    analysis["two_picks"] = []
+                    _frozen_missing = True
+                    _frozen_reason = "Sin pick congelado registrado"
             _market_labels = {
                 "ml": "RESULTADO", "total": "TOTAL", "puck_line": "PUCK LINE",
                 "tt_home": "TEAM TOTAL", "tt_away": "TEAM TOTAL",
@@ -2028,6 +2060,8 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     "ml_2way_includes_ot_so": True,
                     "ml_3way_regulation_only": True,
                 },
+                "frozen_missing": _frozen_missing,
+                "frozen_reason": _frozen_reason,
                 "game_date_local": (
                     _local_date_of(game.get("start_time_utc") or game.get("start_time")).isoformat()
                     if _local_date_of(game.get("start_time_utc") or game.get("start_time")) else str(game.get("game_date") or date_str)

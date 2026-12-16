@@ -697,6 +697,112 @@ class TestNhlV14Ui:
         assert html.count("data-sport-scope=") >= 6
 
 
+class TestNhlFrozenRecovery:
+    def _seed_final_game(self, path, gid="rec-1"):
+        import nhl_db
+
+        conn = nhl_db.connect(path=path, readonly=False)
+        nhl_db.upsert_games(conn, [{
+            "game_id": gid, "game_date": "2026-12-15", "game_date_local": "2026-12-15",
+            "start_time": "2026-12-15T20:00:00", "start_time_utc": "2026-12-16T00:00:00Z",
+            "home_abbr": "BOS", "away_abbr": "FLA", "status": "Final",
+            "home_score": 3, "away_score": 2, "source": "espn-nhl",
+        }])
+        nhl_db.save_team_stats(conn, [
+            {"team_abbr": "BOS", "as_of_date": "2026-12-14", "gp": 30,
+             "goals_for_pg": 3.4, "goals_against_pg": 2.9, "save_pct": 0.91},
+            {"team_abbr": "FLA", "as_of_date": "2026-12-14", "gp": 30,
+             "goals_for_pg": 3.1, "goals_against_pg": 3.0, "save_pct": 0.905},
+        ])
+        return conn
+
+    def test_snapshot_recovery_restores_over_pick(self, tmp_path, monkeypatch):
+        import nhl_db
+
+        path = tmp_path / "nhl_rec.db"
+        conn = self._seed_final_game(path)
+        try:
+            analysis = {"markets": [
+                {"key": "total:over", "market": "total", "selection": "over", "label": "Over 6.5",
+                 "prob": 0.60, "odds": 1.91, "ev_pct": 14.6, "line": 6.5},
+                {"key": "total:under", "market": "total", "selection": "under", "label": "Under 6.5",
+                 "prob": 0.40, "odds": 1.91, "ev_pct": -10.0, "line": 6.5},
+                {"key": "ml:home", "market": "ml", "selection": "home", "label": "BOS Moneyline",
+                 "prob": 0.58, "odds": 1.80, "ev_pct": 4.4, "line": None},
+                {"key": "ml:away", "market": "ml", "selection": "away", "label": "FLA Moneyline",
+                 "prob": 0.42, "odds": 2.10, "ev_pct": -11.8, "line": None},
+            ], "odds_timestamp": "2026-12-15T22:00:00+00:00"}
+            nhl_db.save_snapshots(conn, {"game_id": "rec-1", "game_date": "2026-12-15"}, analysis, frozen=False)
+            stats = nhl_db.recover_frozen_from_snapshots(conn)
+            assert stats["recovered_snapshot"] == 1
+            pred = nhl_db.get_prediction(conn, "rec-1")
+            assert pred["is_frozen"] == 1 and pred["frozen_source"] == "recovered_snapshot"
+        finally:
+            conn.close()
+        monkeypatch.setenv("MAVERICKS_NHL_DB", str(path))
+        monkeypatch.setattr(web_app, "READ_ONLY", True)
+        monkeypatch.setattr(web_app, "_NHL_STATE_CACHE", {})
+        state = web_app.get_nhl_state({"date": ["2026-12-15"]}, connector=_FakeNhlConnector())
+        game = state["games"][0]
+        assert game["frozen_missing"] is False
+        by_market = {p["market"]: p for p in game["two_picks"]}
+        assert by_market["total"]["selection"] == "over" and by_market["total"]["line"] == 6.5
+        assert all(p.get("frozen") for p in game["two_picks"])
+
+    def test_git_previous_slim_recovery(self, tmp_path):
+        import nhl_db
+
+        prev_path = tmp_path / "prev.db"
+        prev = nhl_db.connect(path=prev_path, readonly=False)
+        nhl_db.upsert_games(prev, [{
+            "game_id": "rec-1", "game_date": "2026-12-15", "start_time_utc": "2026-12-16T00:00:00Z",
+            "home_abbr": "BOS", "away_abbr": "FLA", "status": "Final", "home_score": 3, "away_score": 2,
+        }])
+        nhl_db.save_prediction(prev, {
+            "game_id": "rec-1",
+            "features": {"two_picks": [
+                {"market": "total", "selection": "over", "label": "Over 6.5", "line": 6.5,
+                 "prob": 0.60, "odds": 1.91, "ev_pct": 14.6},
+            ]},
+        })
+        prev.close()
+
+        cur_path = tmp_path / "cur.db"
+        conn = self._seed_final_game(cur_path)
+        try:
+            nhl_db.save_prediction(conn, {
+                "game_id": "rec-1",
+                "features": {"two_picks": [
+                    {"market": "ml", "selection": "away", "label": "FLA", "prob": 0.42, "odds": 2.10, "ev_pct": -11.8},
+                ]},
+            })
+            stats = nhl_db.recover_frozen_from_previous_slim(conn, prev_path)
+            assert stats["recovered_git"] == 1
+            pred = nhl_db.get_prediction(conn, "rec-1")
+            assert pred["is_frozen"] == 1 and pred["frozen_source"] == "recovered_git"
+            import json as _json
+
+            picks = (_json.loads(pred["features_json"] or "{}") or {}).get("two_picks") or []
+            assert picks[0]["market"] == "total" and picks[0]["selection"] == "over"
+        finally:
+            conn.close()
+
+    def test_no_source_marks_frozen_missing(self, tmp_path, monkeypatch):
+        import nhl_db  # noqa: F401
+
+        path = tmp_path / "nhl_missing_src.db"
+        conn = self._seed_final_game(path)
+        conn.close()
+        monkeypatch.setenv("MAVERICKS_NHL_DB", str(path))
+        monkeypatch.setattr(web_app, "READ_ONLY", True)
+        monkeypatch.setattr(web_app, "_NHL_STATE_CACHE", {})
+        state = web_app.get_nhl_state({"date": ["2026-12-15"]}, connector=_FakeNhlConnector())
+        game = state["games"][0]
+        assert game["frozen_missing"] is True
+        assert game["frozen_reason"] == "Sin pick congelado registrado"
+        assert game["two_picks"] == []  # no se recalcula en vivo sin fuente congelada
+
+
 class TestNhlSidebar:
     def test_nhl_item_after_football(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
