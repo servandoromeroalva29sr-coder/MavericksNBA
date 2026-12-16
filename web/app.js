@@ -706,8 +706,10 @@
       aSpread.innerHTML = `<label>SPR</label><b>${hasSpread ? `${g.away} ${sgn(-g.spread_line)}` : "Sin línea"}</b>${g.spread_odds ? `<i class="odds">${american(g.spread_odds)}</i>` : ""}`;
       if (hasSpread) aSpread.classList.add("has-line");
       const aMl = awayRow.querySelector(".odds-cell.ml");
-      aMl.innerHTML = `<label>ML</label><b>${hasMl ? american(g.ml_away_odds) : pct(1-(g.home_win_prob||0.5))}</b>`;
-      if (hasMl) aMl.classList.add("has-line");
+      aMl.innerHTML = g.ml_away_odds != null
+        ? `<label>ML</label><b>${american(g.ml_away_odds)}</b>`
+        : `<label>ML</label><b class="odds-pending">Línea pendiente</b>`;
+      if (g.ml_away_odds != null) aMl.classList.add("has-line");
       const aScore = awayRow.querySelector(".team-score");
       aScore.textContent = showScore ? (g.away_score ?? "—") : "";
       aScore.style.display = showScore ? "block" : "none";
@@ -723,17 +725,27 @@
       hSpread.innerHTML = `<label>SPR</label><b>${hasSpread ? `${g.home} ${sgn(g.spread_line)}` : "Sin línea"}</b>${g.spread_odds ? `<i class="odds">${american(g.spread_odds)}</i>` : ""}`;
       if (hasSpread) hSpread.classList.add("has-line");
       const hMl = homeRow.querySelector(".odds-cell.ml");
-      hMl.innerHTML = `<label>ML</label><b>${hasMl ? american(g.ml_home_odds) : pct(g.home_win_prob||0.5)}</b>`;
-      if (hasMl) hMl.classList.add("has-line");
+      hMl.innerHTML = g.ml_home_odds != null
+        ? `<label>ML</label><b>${american(g.ml_home_odds)}</b>`
+        : `<label>ML</label><b class="odds-pending">Línea pendiente</b>`;
+      if (g.ml_home_odds != null) hMl.classList.add("has-line");
       // Total (away row)
       const aTotal = awayRow.querySelector(".odds-cell.total");
       const ouSideAway = hasTotal && probOver >= probUnder ? "OVER" : hasTotal ? "UNDER" : "Sin línea";
-      aTotal.innerHTML = `<label>O/U</label><b>${hasTotal ? ouSideAway : "Sin línea"}</b>${g.total_odds ? `<i class="odds">${american(g.total_odds)}</i>` : ""}`;
+      aTotal.innerHTML = !hasTotal
+        ? `<label>O/U</label><b>Sin línea</b>`
+        : (g.total_odds != null
+          ? `<label>O/U</label><b>${ouSideAway}</b><i class="odds">${american(g.total_odds)}</i>`
+          : `<label>O/U</label><b class="odds-pending">Línea pendiente</b>`);
       if (hasTotal) aTotal.classList.add("has-line");
       // Total (home row)
       const hTotal = homeRow.querySelector(".odds-cell.total");
       const ouSideHome = hasTotal && probOver >= probUnder ? "OVER" : hasTotal ? "UNDER" : "Sin línea";
-      hTotal.innerHTML = `<label>O/U</label><b>${hasTotal ? ouSideHome : "Sin línea"}</b>${g.total_odds ? `<i class="odds">${american(g.total_odds)}</i>` : ""}`;
+      hTotal.innerHTML = !hasTotal
+        ? `<label>O/U</label><b>Sin línea</b>`
+        : (g.total_odds != null
+          ? `<label>O/U</label><b>${ouSideHome}</b><i class="odds">${american(g.total_odds)}</i>`
+          : `<label>O/U</label><b class="odds-pending">Línea pendiente</b>`);
       if (hasTotal) hTotal.classList.add("has-line");
       const hScore = homeRow.querySelector(".team-score");
       hScore.textContent = showScore ? (g.home_score ?? "—") : "";
@@ -766,7 +778,7 @@
             const selectionHtml = `<span class="gc-pick-selection"><span class="gc-pick-sel-main">${esc(selMain)}</span>${selSecondary ? ` <span class="gc-pick-sel-line">${esc(selSecondary)}</span>` : ""}</span>`;
             const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob, 1)}</span>` : "";
             const evCls = p.ev_pct == null ? "ev-missing" : (p.ev_pct > 0 ? "ev-pos" : "ev-neg");
-            const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV: Sin línea</span>`;
+            const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV pendiente</span>`;
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
             const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
             const alt = (!isTotal && p.alt_market_ev_pct != null) ? `<span class="gc-pick-alt">Alt: ${esc(String(p.alt_market || "").toUpperCase())} ${sgn(p.alt_market_ev_pct, 1, "%")}</span>` : "";
@@ -798,6 +810,7 @@
           </div>`;
       } else {
         gcPick.hidden = true;
+        gcPick.innerHTML = "";
         const gcNoPicks = card.querySelector(".gc-no-picks");
         if (gcNoPicks) {
           const outInj = (g.injuries || []).filter((inj) => ["out", "doubtful", "injured reserve", "suspended"].includes(String(inj.status || "").toLowerCase()));
@@ -1449,9 +1462,9 @@
     el.innerHTML = `
       <div class="pm-teams"><b>${esc(g.away)} @ ${esc(g.home)}</b><span class="pm-state">${esc(info.label)}</span></div>
       <div class="pm-odds">
-        <div class="pm-odd"><label>ML</label><b>${hasMl ? american(g.ml_home_odds)+"/"+american(g.ml_away_odds) : pct(g.home_win_prob)}</b></div>
-        <div class="pm-odd"><label>SPR</label><b>${hasSpread ? sgn(g.spread_line) : "—"}</b></div>
-        <div class="pm-odd"><label>O/U</label><b>${hasTotal ? n(g.total_line,1) : "—"}</b></div>
+        <div class="pm-odd"><label>ML</label><b>${(g.ml_home_odds != null && g.ml_away_odds != null) ? american(g.ml_home_odds)+"/"+american(g.ml_away_odds) : (hasMl ? "Línea pendiente" : pct(g.home_win_prob))}</b></div>
+        <div class="pm-odd"><label>SPR</label><b>${hasSpread ? sgn(g.spread_line) : "Línea pendiente"}</b></div>
+        <div class="pm-odd"><label>O/U</label><b>${hasTotal ? n(g.total_line,1) : "Línea pendiente"}</b></div>
       </div>`;
   }
 
@@ -2703,7 +2716,7 @@
       const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
       const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
       const noOddsBtts = p.market === "BTTS" && p.odds == null;
-      const oddsTxt = noOddsBtts ? "sin cuota requerida" : (p.odds ?? "—");
+      const oddsTxt = noOddsBtts ? "sin cuota requerida" : (p.odds ?? "pendiente");
       const evTxt = noOddsBtts ? "análisis BTTS del modelo" : `<span class="${cls}">EV ${ev}</span>`;
       return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${oddsTxt} · ${evTxt}</div><div class="football-pick-action">${esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
     }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.36 / −278 y EV; BTTS puede salir por modelo ≥60% sin cuota).</div>`;
@@ -2746,9 +2759,9 @@
 
   function nhlPickBoxHtml(p) {
     const probPct = p.prob_pct != null ? Number(p.prob_pct).toFixed(1) : (p.prob != null ? (Number(p.prob) * 100).toFixed(1) : "—");
-    const oddsTxt = p.odds != null ? Number(p.odds).toFixed(2) : "—";
+    const oddsTxt = p.odds != null ? Number(p.odds).toFixed(2) : "pendiente";
     const evTxt = p.ev_pct == null
-      ? `<span class="football-ev-neg">EV —</span>`
+      ? `<span class="football-ev-neg">EV pendiente</span>`
       : `<span class="${Number(p.ev_pct) > 0 ? "football-ev-pos" : "football-ev-neg"}">EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%</span>`;
     const pool = `${esc(p.market_label || "")}${p.frozen ? " · Congelado" : ""}`;
     return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(p.selection_label || p.label || "")}</div><div class="football-pick-meta">Prob. ${probPct}% · Cuota ${oddsTxt} · ${evTxt}</div></div>`;
@@ -2889,7 +2902,7 @@
           const combinedOddsNum = legs.every((leg) => leg.odds) ? legs.reduce((acc, leg) => acc * Number(leg.odds), 1) : null;
           const combinedOddsTxt = combinedOddsNum != null ? combinedOddsNum.toFixed(2) : "—";
           const combinedEvTxt = combinedOddsNum != null ? `EV combinado aprox.: ${combined * combinedOddsNum - 1 >= 0 ? "+" : ""}${((combined * combinedOddsNum - 1) * 100).toFixed(1)}%` : "EV combinado: —";
-          parleyBox.innerHTML = `<div class="nhl-parley-title">🏒 Parley NHL de 3</div><div class="nhl-parley-legs">${legs.map((leg) => `<span class="nhl-pick"><b>${esc(leg.matchup || "")}</b> · ${esc(leg.market_label || leg.market || "")} ${esc(leg.label || "")} · ${leg.prob != null ? `${(Number(leg.prob) * 100).toFixed(1)}%` : "—"} · Cuota ${leg.odds != null ? Number(leg.odds).toFixed(2) : "—"} · ${leg.ev_pct != null ? `EV ${Number(leg.ev_pct) > 0 ? "+" : ""}${Number(leg.ev_pct).toFixed(1)}%` : "EV —"}${leg.start_time_label ? ` · ${esc(leg.start_time_label)}` : ""}</span>`).join("")}</div>${correlated ? `<div class="nhl-parley-warn">⚠ Correlación: hay selecciones del mismo partido; la prob. combinada puede sobreestimar.</div>` : ""}${legs.length > 1 ? `<div class="nhl-parley-note">Prob. combinada (independiente): ${(combined * 100).toFixed(1)}% · Cuota combinada: ${combinedOddsTxt} · ${combinedEvTxt}</div>` : ""}${(data.parley_3 || {}).note ? `<div class="nhl-parley-note">${esc((data.parley_3 || {}).note)}</div>` : ""}`;
+          parleyBox.innerHTML = `<div class="nhl-parley-title">🏒 Parley NHL de 3</div><div class="nhl-parley-legs">${legs.map((leg) => `<span class="nhl-pick"><b>${esc(leg.matchup || "")}</b> · ${esc(leg.market_label || leg.market || "")} ${esc(leg.label || "")} · ${leg.prob != null ? `${(Number(leg.prob) * 100).toFixed(1)}%` : "—"} · Cuota ${leg.odds != null ? Number(leg.odds).toFixed(2) : "pendiente"} · ${leg.ev_pct != null ? `EV ${Number(leg.ev_pct) > 0 ? "+" : ""}${Number(leg.ev_pct).toFixed(1)}%` : "EV pendiente"}${leg.start_time_label ? ` · ${esc(leg.start_time_label)}` : ""}</span>`).join("")}</div>${correlated ? `<div class="nhl-parley-warn">⚠ Correlación: hay selecciones del mismo partido; la prob. combinada puede sobreestimar.</div>` : ""}${legs.length > 1 ? `<div class="nhl-parley-note">Prob. combinada (independiente): ${(combined * 100).toFixed(1)}% · Cuota combinada: ${combinedOddsTxt} · ${combinedEvTxt}</div>` : ""}${(data.parley_3 || {}).note ? `<div class="nhl-parley-note">${esc((data.parley_3 || {}).note)}</div>` : ""}`;
         } else {
           parleyBox.innerHTML = "";
         }
@@ -2906,7 +2919,7 @@
     const box = document.getElementById("nhl-top-picks");
     if (!box) return;
     if (!topPicks || !topPicks.length) { box.innerHTML = ""; return; }
-    box.innerHTML = `<div class="nhl-parley-title">🏒 Top picks NHL</div><div class="nhl-parley-legs">${topPicks.map((p) => `<button type="button" class="nhl-top-chip" data-nhl-open="${esc(p.game_id)}"><b>${esc(p.matchup || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.label || "")} · ${p.prob_pct != null ? `${Number(p.prob_pct).toFixed(1)}%` : (p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—")} · Cuota ${p.odds != null ? Number(p.odds).toFixed(2) : "—"} · ${p.ev_pct != null ? `EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : "EV —"}${p.start_time_label ? ` · ${esc(p.start_time_label)}` : ""}${p.odds_stale ? " · Cuota vieja" : ""}</button>`).join("")}</div>`;
+    box.innerHTML = `<div class="nhl-parley-title">🏒 Top picks NHL</div><div class="nhl-parley-legs">${topPicks.map((p) => `<button type="button" class="nhl-top-chip" data-nhl-open="${esc(p.game_id)}"><b>${esc(p.matchup || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.label || "")} · ${p.prob_pct != null ? `${Number(p.prob_pct).toFixed(1)}%` : (p.prob != null ? `${(Number(p.prob) * 100).toFixed(1)}%` : "—")} · Cuota ${p.odds != null ? Number(p.odds).toFixed(2) : "pendiente"} · ${p.ev_pct != null ? `EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : "EV pendiente"}${p.start_time_label ? ` · ${esc(p.start_time_label)}` : ""}${p.odds_stale ? " · Cuota vieja" : ""}</button>`).join("")}</div>`;
   }
 
   async function renderNhlPerformance() {

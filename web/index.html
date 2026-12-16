@@ -14,7 +14,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="icon" type="image/svg+xml" href="/assets/mavericks-logo.svg?v=2">
-  <link rel="stylesheet" href="/style.css?v=1036">
+  <link rel="stylesheet" href="/style.css?v=1037">
 </head>
 <body>
   <div class="dashboard">
@@ -196,7 +196,7 @@
               <div class="metrics-row">
                 <span class="market-badge {% if _bs.get('market') == 'spread' %}ev-positive{% endif %}">{{ _bs.get('market')|upper }}</span>
                 <span class="market-line">{{ _bs.get('selection') or _bs.get('team') or '' }}</span>
-                <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else 'EV —' }}</span>
+                <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else 'EV pendiente' }}</span>
               </div>
               {% endif %}
               <div class="odds-row">
@@ -217,7 +217,7 @@
               </button>
             </div>
 
-          <div class="picks-panel" id="picks-{{ game.game_id }}" hidden>
+          {% if game.two_picks %}<div class="picks-panel" id="picks-{{ game.game_id }}" hidden>
             <div class="picks-header">
               <span class="picks-title">{% if game.two_picks %}{{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% if game.two_picks[0].frozen %} · Congelado{% endif %}{% else %}Sin picks disponibles{% endif %}</span>
               <button class="refresh-injuries-btn" type="button" data-game-id="{{ game.game_id }}" title="Actualizar bajas desde ESPN">
@@ -307,6 +307,7 @@
             </div>
             {% endif %}
           </div>
+          {% endif %}
           </article>
           {% endfor %}
         </div>
@@ -768,7 +769,7 @@
   <script type="application/json" id="parley-data">
     {"parley_3": {{ parley_3|tojson }}, "parley_6": {{ parley_6|tojson }}}
   </script>
-  <script src="/app.js?v=1046" defer></script>
+  <script src="/app.js?v=1047" defer></script>
 </body>
 </html>
 

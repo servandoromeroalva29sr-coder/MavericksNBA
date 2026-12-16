@@ -397,6 +397,11 @@ body[data-density-nba="compact"] .gc-total { display: none !important; }
 .no-picks-banner { color: #b8aee0; font-size: 12px; font-weight: 700; padding: 6px 2px; }
 .no-picks-banner .injuries-compact { display: inline; }
 .gc-no-picks { color: #b8aee0; font-size: 12px; font-weight: 700; padding: 6px 12px; }
+/* v2.0.5: banner sin picks en fila propia + badge deshabilitado */
+.no-picks-banner { flex-basis: 100%; width: 100%; margin-top: 8px; }
+.gc-no-picks { grid-column: 1 / -1; width: 100%; margin-top: 8px; }
+.expand-btn:disabled { pointer-events: none; cursor: not-allowed; opacity: .55; border-style: dashed; }
+.expand-btn:disabled .arrow { display: none; }
 .picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {

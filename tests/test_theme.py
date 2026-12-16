@@ -196,6 +196,24 @@ class TestV204DashesBannerSidebar:
         assert 'classList.remove("active")' in js
 
 
+class TestV205GcRouteParity:
+    def test_gc_odds_cells_no_dash_per_missing_side(self):
+        js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
+        assert js.count("Línea pendiente") >= 4  # ML away/home + TOTAL away/home
+        assert "hasMl ? american" not in js  # patrón viejo que pintaba el otro lado con —
+        assert "EV pendiente" in js
+
+    def test_no_picks_banner_own_row_and_no_duplicate_panel(self):
+        css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
+        html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
+        assert ".gc-no-picks { grid-column: 1 / -1; width: 100%;" in css
+        assert "flex-basis: 100%" in css
+        assert ".expand-btn:disabled" in css and "pointer-events: none" in css
+        # El panel servidor solo se renderiza si realmente hay picks.
+        assert '{% if game.two_picks %}<div class="picks-panel"' in html
+        assert "EV pendiente" in html
+
+
 class TestUiV202ScheduledScoreBadgeCompact:
     def test_scheduled_scores_not_written_by_polling(self):
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
