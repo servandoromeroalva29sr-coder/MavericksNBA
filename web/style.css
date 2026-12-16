@@ -391,6 +391,9 @@ body[data-density-nba="compact"] .odds-row,
 body[data-density-nba="compact"] .metrics-row,
 body[data-density-nba="compact"] .odds-cell,
 body[data-density-nba="compact"] .gc-total { display: none !important; }
+.odds-pending { color: #ffb703 !important; font-weight: 700; }
+.expand-btn:disabled { cursor: not-allowed; opacity: .55; }
+.injuries-compact summary { cursor: pointer; color: #b8aee0; font-weight: 700; }
 .picks-panel[hidden], .gc-picks-panel[hidden] { display: none !important; }
 
 .chip-group {

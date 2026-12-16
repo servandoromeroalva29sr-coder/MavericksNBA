@@ -198,21 +198,21 @@
                 <span class="ev-badge {% if _bs.get('ev_pct') and _bs.get('ev_pct') > 0 %}positive{% elif _bs.get('ev_pct') and _bs.get('ev_pct') < 0 %}negative{% endif %}">{{ _bs.get('ev_pct')|format_ev if _bs.get('ev_pct') is not none else '—' }}</span>
               </div>
               <div class="odds-row">
-                <span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread if game.spread_line_num is not none else '—' }} <span class="odds-val">{{ game.spread_odds or '—' }}</span></span>
-                <span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds or '—' }}</span></span>
-                <span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds or '—' }} / {{ game.ml_away_odds or '—' }}</span>
+                {% if game.spread_line_num is not none %}<span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ (-game.spread_line_num)|format_spread }} <span class="odds-val">{{ game.spread_odds or '—' }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">SPREAD</span> · Línea pendiente</span>{% endif %}
+                {% if game.total_line is not none %}<span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds or '—' }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">TOTAL</span> · Línea pendiente</span>{% endif %}
+                {% if game.ml_home_odds or game.ml_away_odds %}<span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds or '—' }} / {{ game.ml_away_odds or '—' }}</span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">ML</span> · Línea pendiente</span>{% endif %}
               </div>
               <button class="expand-btn" type="button"
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
                       aria-controls="picks-{{ game.game_id }}"{% if not game.two_picks %} disabled{% endif %}>
-                <span class="arrow">▼</span> {% if game.two_picks %}{{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% else %}Sin picks{% endif %}
+                {% if game.two_picks %}<span class="arrow">▼</span> {{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% else %}Sin picks{% endif %}
               </button>
             </div>
 
           <div class="picks-panel" id="picks-{{ game.game_id }}" hidden>
             <div class="picks-header">
-              <span class="picks-title">{% if game.two_picks %}{{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% else %}Sin picks disponibles{% endif %}</span>
+              <span class="picks-title">{% if game.two_picks %}{{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% if game.two_picks[0].frozen %} · Congelado{% endif %}{% else %}Sin picks disponibles{% endif %}</span>
               <button class="refresh-injuries-btn" type="button" data-game-id="{{ game.game_id }}" title="Actualizar bajas desde ESPN">
                 🔄
               </button>
@@ -297,7 +297,11 @@
                 {% endif %}
               {% endfor %}
               {% if all_inj|length > 0 %}
+                {% if not game.two_picks %}
+                <details class="injuries-compact"><summary>Bajas: {{ all_inj|length }} OUT · Ver detalle</summary><span class="injury-list">{{ all_inj|join(' · ') }}</span></details>
+                {% else %}
                 <span class="injury-list">{{ all_inj|join(' · ') }}</span>
+                {% endif %}
               {% else %}
                 <span class="injury-none">Sin bajas reportadas</span>
               {% endif %}

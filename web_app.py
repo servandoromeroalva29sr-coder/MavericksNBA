@@ -648,7 +648,8 @@ def _get_odds_from_pred(
     if odds_json:
         try:
             data = json.loads(odds_json) if isinstance(odds_json, str) else odds_json
-            val = data.get(f"{market}:{selection}", {}).get("odds") if isinstance(data, dict) else None
+            _raw = data.get(f"{market}:{selection}") if isinstance(data, dict) else None
+            val = _raw.get("odds") if isinstance(_raw, dict) else _raw
             if val is not None:
                 return float(val)
         except (json.JSONDecodeError, TypeError):
@@ -748,6 +749,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         # desplegada, o READ_ONLY sin escritura): sintetizarla en memoria
         # desde el análisis read-only para servir los picks del día sin
         # depender de run_engine previo al build. No escribe la BD.
+        _pred_stored = pred is not None
         fallback_analysis = None
         if pred is None:
             _game_dict = {
@@ -1040,6 +1042,18 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
                     })
 
+        # Sin cuota en ningún lado del Total: no descartar el pick; va con
+        # ev_pct=None (UI muestra EV —) si hay probabilidad del modelo.
+        if total_line is not None and pred and not total_candidatos:
+            _sel_t = "over" if (prob_over or 0) >= (prob_under or 0) else "under"
+            _p_t = prob_over if _sel_t == "over" else prob_under
+            if _p_t is not None:
+                total_candidatos.append({
+                    "market": "total", "selection": _sel_t, "line": total_line,
+                    "prob": float(_p_t), "ev_pct": None, "odds": None, "edge": None,
+                    "odds_missing": True,
+                })
+
         # Spread Home/Away
         if spread_line is not None and pred:
             for sel, p, key in [("home", home_sp, "spread:home"), ("away", away_sp, "spread:away")]:
@@ -1159,8 +1173,77 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "prob": c["prob"],
                 "odds": c.get("odds"),
                 "ev_pct": c["ev_pct"],
+                "odds_missing": bool(c.get("odds_missing") or c.get("odds") is None),
+                "frozen": bool(c.get("frozen")),
                 "reason": reason,
             })
+
+        # En vivo/final sin candidatos actuales: servir los picks
+        # pre-partido congelados desde la predicción persistida (prob.,
+        # línea y cuota del snapshot), no vaciar la tarjeta.
+        _missing_total = not any(p.get("market") == "total" for p in two_picks)
+        _missing_side = not any(p.get("market") != "total" for p in two_picks)
+        if (_missing_total or _missing_side) and _pred_stored and not _is_pre_game({
+            "status": g["status"], "start_time": g["start_time"],
+            "game_date": g["game_date"],
+        }):
+            import json as _json_frozen
+
+            try:
+                _frozen_odds_map = _json_frozen.loads(pred.get("odds_json") or "{}") or {}
+            except Exception:
+                _frozen_odds_map = {}
+            try:
+                _frozen_ev_map = _json_frozen.loads(pred.get("ev_json") or "{}") or {}
+            except Exception:
+                _frozen_ev_map = {}
+
+            def _frozen_pick(market, sel, prob, line, push=0.0):
+                if prob is None:
+                    return None
+                key = f"{market}:{sel}"
+                odds_v = _odds(key)
+                if odds_v is None:
+                    odds_v = _frozen_odds_map.get(key)
+                ev_v = _frozen_ev_map.get(key)
+                if ev_v is None and odds_v is not None:
+                    ev_v = _est_ev(float(prob), float(odds_v), push)
+                team_v = g["home_abbr"] if sel == "home" else g["away_abbr"]
+                if market == "total":
+                    label_v = f"{sel.capitalize()} {line:g}" if line is not None else sel.capitalize()
+                elif market == "spread":
+                    label_v = f"{team_v} {float(line):+.1f}" if line is not None else team_v
+                elif market == "ml":
+                    label_v = team_v
+                else:
+                    label_v = f"{team_v} {sel.capitalize()} {line:g}" if line is not None else team_v
+                return {
+                    "market": market, "selection": sel, "label": label_v,
+                    "line": line, "prob": float(prob),
+                    "odds": float(odds_v) if odds_v is not None else None,
+                    "ev_pct": ev_v, "odds_missing": odds_v is None, "frozen": True,
+                    "reason": "Pick pre-partido congelado (snapshot al inicio).",
+                }
+
+            if total_line is not None and (prob_over is not None or prob_under is not None):
+                _sel_t = "over" if (prob_over or 0) >= (prob_under or 0) else "under"
+                _fpick = _frozen_pick("total", _sel_t, prob_over if _sel_t == "over" else prob_under,
+                                      total_line, _push_total(total_line))
+                if _fpick and _missing_total:
+                    two_picks.append(_fpick)
+            _side_options = []
+            if spread_line is not None:
+                _side_options.append(("spread", "home", home_sp, spread_line, _push_spread(spread_line)))
+                _side_options.append(("spread", "away", away_sp, -spread_line, _push_spread(spread_line)))
+            _side_options.append(("ml", "home", home_ml, None, 0.0))
+            _side_options.append(("ml", "away", away_ml, None, 0.0))
+            _side_options = [o for o in _side_options if o[2] is not None]
+            if _side_options:
+                _side_options.sort(key=lambda o: (0 if o[0] == "spread" else 1, -float(o[2])))
+                _mkt_s, _sel_s, _p_s, _line_s, _push_s = _side_options[0]
+                _fpick = _frozen_pick(_mkt_s, _sel_s, _p_s, _line_s, _push_s)
+                if _fpick and _missing_side:
+                    two_picks.append(_fpick)
 
         # Sin candidatos con cuota (p. ej. slim sin market_lines del día):
         # servir los picks del análisis en memoria (probabilidad del modelo,
