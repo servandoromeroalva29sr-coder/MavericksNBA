@@ -82,6 +82,53 @@ def backfill_l5() -> None:
     print(f"=== L5 backfill: {updated} equipos actualizados ===")
 
 
+def export_nba_slim(src_path=None, dest_path=None):
+    """Exporta nba_slim.db liviana (mismo criterio que publicar_slim.ps1).
+
+    Copia la BD NBA, conserva solo tablas esenciales, deduplica
+    injuries_log al último snapshot por juego/jugador y hace VACUUM.
+    Lo usa el bake diario (GitHub Actions) para que Render READ_ONLY
+    arranque con predicciones pre-partido persistidas."""
+    import shutil
+    from pathlib import Path
+
+    src = Path(src_path or DB_PATH)
+    dest = Path(dest_path or (Path(__file__).resolve().parent / "nba_slim.db"))
+    _src_conn = sqlite3.connect(str(src))
+    try:
+        _src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    finally:
+        _src_conn.close()
+    if dest.exists():
+        dest.unlink()
+    shutil.copy2(src, dest)
+    conn = sqlite3.connect(str(dest))
+    try:
+        essential = {"games", "market_lines", "market_lines_history", "predictions",
+                     "teams", "team_stats", "daily_top3", "daily_parlay", "parlays",
+                     "model_weights", "ruleset_versions", "settings_meta",
+                     "injuries_log", "training_samples"}
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
+        for t in tables:
+            if t == "sqlite_sequence":
+                continue
+            if t not in essential:
+                conn.execute(f"DROP TABLE IF EXISTS {t}")
+        if "injuries_log" in tables:
+            conn.execute(
+                "DELETE FROM injuries_log WHERE id NOT IN"
+                " (SELECT MAX(id) FROM injuries_log GROUP BY game_id, player_name, team_abbr)")
+        conn.commit()
+        conn.isolation_level = None
+        conn.execute("VACUUM")
+        ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        assert ok == "ok", f"integrity_check: {ok}"
+    finally:
+        conn.close()
+    return dest
+
+
 def run_nhl_engine(date_str: str, export_slim: bool = False) -> None:
     """Runner NHL v1.3: sync + settle + análisis + snapshots (+ slim).
 
@@ -233,6 +280,10 @@ if __name__ == "__main__":
         _date_arg = next((a for a in _args if not a.startswith("-")), None)
         run_nhl_engine(_date_arg or _local_today().isoformat(), export_slim="--slim" in _args)
     else:
-        date_str = sys.argv[1] if len(sys.argv) > 1 else "2026-12-04"
+        _positional = [a for a in sys.argv[1:] if not a.startswith("-")]
+        date_str = _positional[0] if _positional else "2026-12-04"
         run_engine(date_str)
         backfill_l5()
+        if "--slim" in sys.argv:
+            _dest = export_nba_slim()
+            print(f"=== NBA SLIM exportada: {_dest} ===")

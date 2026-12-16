@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Hornea `nhl_slim.db` diariamente (uso local y GitHub Actions).
+"""Hornea `nhl_slim.db` y `nba_slim.db` diariamente (GitHub Actions).
 
 Secuencia (fechas en MAVERICKS_TZ=America/Caracas por defecto):
-1. `run_engine.py nhl <ayer> --slim` — sincroniza, liquida snapshots de
-   Finales y exporta slim.
-2. `run_engine.py nhl <hoy> --slim` — analiza hoy sobre la misma BD
-   acumulada y re-exporta la slim definitiva para Render READ_ONLY.
+1. NHL: `run_engine.py nhl <ayer> --slim` (liquida) y `<hoy> --slim`.
+2. NBA: sync ESPN (`refresh_scores`) + `run_engine.py <ayer> --slim`
+   y `<hoy> --slim` (predicciones pre-partido persistidas en la slim,
+   para que en Render los picks sobrevivan al paso a en vivo).
 
-Con `--tomorrow` se añade además el análisis de mañana. Con
+Con `--tomorrow` se añaden además los análisis de mañana. Con
 `--dry-run` solo se imprimen los comandos (no ejecuta nada).
 """
 from __future__ import annotations
@@ -31,13 +31,23 @@ def dates_for(today: date) -> dict:
     }
 
 
+NBA_SYNC_CODE = (
+    "from database import Database; from data_connectors import DataConnector; "
+    "DataConnector(Database()).refresh_scores(days=10); print('NBA sync ok')"
+)
+
+
 def build_commands(dates: dict, include_tomorrow: bool = False) -> list:
     cmds = [
         [sys.executable, "run_engine.py", "nhl", dates["ayer"].isoformat(), "--slim"],
         [sys.executable, "run_engine.py", "nhl", dates["hoy"].isoformat(), "--slim"],
+        [sys.executable, "-c", NBA_SYNC_CODE],
+        [sys.executable, "run_engine.py", dates["ayer"].isoformat(), "--slim"],
+        [sys.executable, "run_engine.py", dates["hoy"].isoformat(), "--slim"],
     ]
     if include_tomorrow:
         cmds.append([sys.executable, "run_engine.py", "nhl", dates["manana"].isoformat(), "--slim"])
+        cmds.append([sys.executable, "run_engine.py", dates["manana"].isoformat(), "--slim"])
     return cmds
 
 

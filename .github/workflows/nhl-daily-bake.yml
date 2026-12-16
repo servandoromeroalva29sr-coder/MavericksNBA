@@ -45,31 +45,33 @@ jobs:
       - name: Hornear nhl_slim.db (ayer + hoy)
         if: ${{ !inputs.dry_run }}
         run: python scripts/nhl_daily_bake.py ${{ inputs.date != '' && format('--date {0}', inputs.date) || '' }}
-      - name: Validar slim
+      - name: Validar slims (NHL + NBA)
         if: ${{ !inputs.dry_run }}
         run: |
           python - <<'PY'
           import sqlite3
           from pathlib import Path
-          p = Path("nhl_slim.db")
-          assert p.exists() and p.stat().st_size > 10_000, "nhl_slim.db ausente o muy pequeña"
-          conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-          ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
-          assert ok == "ok", f"integrity_check: {ok}"
-          n = conn.execute("SELECT COUNT(*) FROM nhl_games").fetchone()[0]
-          print(f"nhl_slim.db OK: {p.stat().st_size} bytes, {n} juegos")
-          assert n > 0
+          for fname, table in (("nhl_slim.db", "nhl_games"), ("nba_slim.db", "games")):
+              p = Path(fname)
+              assert p.exists() and p.stat().st_size > 10_000, f"{fname} ausente o muy pequeña"
+              conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+              ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+              assert ok == "ok", f"{fname} integrity_check: {ok}"
+              n = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+              print(f"{fname} OK: {p.stat().st_size} bytes, {n} juegos")
+              assert n > 0
+              conn.close()
           PY
       - name: Commit si cambió
         if: ${{ !inputs.dry_run }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f nhl_slim.db
+          git add -f nhl_slim.db nba_slim.db
           if git diff --cached --quiet; then
-            echo "Sin cambios en nhl_slim.db; no hay commit."
+            echo "Sin cambios en las slims; no hay commit."
           else
             FECHA=$(python -c "from tzutil import local_today; print(local_today().isoformat())")
-            git commit -m "chore(nhl): auto-bake nhl_slim.db $FECHA [skip ci]"
+            git commit -m "chore: auto-bake slims $FECHA [skip ci]"
             git push
           fi

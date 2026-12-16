@@ -137,12 +137,17 @@ sintetiza en vivo con caché).
 Automatización diaria (GitHub Actions): el workflow
 `.github/workflows/nhl-daily-bake.yml` corre a las **07:00 y 15:00 UTC**
 (03:00 y 11:00 Caracas), liquida ayer y hornea hoy con
-`scripts/nhl_daily_bake.py`, valida la slim y commitea solo si cambió
-(`chore(nhl): auto-bake nhl_slim.db … [skip ci]`, disparando el deploy
+`scripts/nhl_daily_bake.py` —**también NBA** (`run_engine.py <ayer/hoy> --slim`
+tras un sync ESPN, para que `nba_slim.db` traiga predicciones pre-partido
+persistidas y los picks sobrevivan como congelados al pasar a en vivo) —,
+valida ambas slims y commitea solo si cambió alguna
+(`chore: auto-bake slims YYYY-MM-DD [skip ci]`, disparando el deploy
 de Render). Manual: pestaña Actions → *NHL daily bake* → *Run workflow*
 (opcionalmente con `date` y `dry_run`). Requiere permiso
 `contents: write` (declarado en el workflow; en ajustes del repo →
 Actions → Workflow permissions debe permitir escritura). Render sigue
-en `MAVERICKS_READ_ONLY=1`: nunca escribe la slim desplegada.
+en `MAVERICKS_READ_ONLY=1`: nunca escribe las slims desplegadas; sin
+bake del día, la web sirve picks desde el snapshot en memoria de la
+fase pre-partido (TTL por fecha, solo lectura).
 
 Tests: `python -m pytest tests/test_nhl.py -v`

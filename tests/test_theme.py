@@ -146,6 +146,45 @@ class TestV203FrozenPicksAndBake:
         finally:
             db.close()
 
+    def test_memory_snapshot_fills_live_game_without_stored_pred(self, tmp_path, monkeypatch):
+        import web_app
+        from database import Database
+
+        monkeypatch.delenv("MAVERICKS_TZ", raising=False)
+        path = tmp_path / "mini2.db"
+        db = Database(path)
+        gid = "401910999"
+        try:
+            db.execute(
+                "INSERT OR IGNORE INTO teams(team_id, abbreviation, full_name, city) "
+                "VALUES (1, 'CLE', 'Cleveland Cavaliers', 'Cleveland'), "
+                "(2, 'SAS', 'San Antonio Spurs', 'San Antonio')"
+            )
+            db.upsert_games([{
+                "game_id": gid, "game_date": "2026-12-15",
+                "start_time": "2026-12-15T20:00:00",
+                "home_abbr": "CLE", "away_abbr": "SAS", "status": "In Progress",
+                "home_score": 50, "away_score": 45, "source": "espn",
+            }])
+            # Snapshot pre-partido en memoria (sin fila en predictions ni líneas).
+            web_app._nba_snapshot_store(
+                {"game_id": gid, "game_date": "2026-12-15"},
+                [
+                    {"market": "total", "selection": "over", "label": "Over 225.5", "line": 225.5,
+                     "prob": 0.58, "odds": 1.91, "ev_pct": 10.8, "reason": "pre"},
+                    {"market": "spread", "selection": "away", "label": "SAS -4.5", "line": -4.5,
+                     "prob": 0.55, "odds": 1.87, "ev_pct": 2.9, "reason": "pre"},
+                ],
+            )
+            monkeypatch.setattr(web_app, "DB_PATH", path)
+            games = web_app.get_games_for_date(db, "2026-12-15")
+            picks = games[0]["two_picks"]
+            assert picks and all(p.get("frozen") for p in picks)
+            assert {p["market"] for p in picks} == {"total", "spread"}
+        finally:
+            web_app._NBA_PREGAME_SNAPSHOTS.pop(gid, None)
+            db.close()
+
     def test_template_pending_lines_and_compact_injuries(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
         assert "Línea pendiente" in html
@@ -165,8 +204,10 @@ class TestV203FrozenPicksAndBake:
         assert dates["hoy"].isoformat() == "2026-12-16"
         assert dates["manana"].isoformat() == "2026-12-17"
         cmds = mod.build_commands(dates)
-        assert len(cmds) == 2 and cmds[0][-2] == "2026-12-15" and "--slim" in cmds[0]
-        assert len(mod.build_commands(dates, include_tomorrow=True)) == 3
+        assert len(cmds) == 5 and cmds[0][-2] == "2026-12-15" and "--slim" in cmds[0]
+        assert any("refresh_scores" in " ".join(c) for c in cmds)  # sync NBA previo al bake
+        assert any(c[1] == "run_engine.py" and "nhl" not in c and c[-2] == "2026-12-16" for c in cmds)
+        assert len(mod.build_commands(dates, include_tomorrow=True)) == 7
         assert mod.main(["--dry-run", "--date", "2026-12-16"]) == 0
         assert "[dry-run]" in capsys.readouterr().out
         wf = (BASE_DIR / ".github" / "workflows" / "nhl-daily-bake.yml").read_text(encoding="utf-8")
