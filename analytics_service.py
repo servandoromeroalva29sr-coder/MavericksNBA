@@ -556,7 +556,7 @@ def _need_fallback_picks(game: Dict[str, Any], stored: Dict[str, Any]) -> bool:
     no_snapshot = stored.get("frozen_missing", False) if isinstance(stored, dict) else False
     return is_live_or_final and no_snapshot
 
-def _generate_fallback_picks(game: Dict[str, Any], weights: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _generate_fallback_picks(game: Dict[str, Any], stored: Dict[str, Any], weights: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Genera 2 picks de fallback para partidos en vivo/sin snapshot usando probabilidades del modelo."""
     from analytics_service import two_picks_from_prediction
     
@@ -605,7 +605,7 @@ def _generate_fallback_picks(game: Dict[str, Any], weights: Dict[str, Any]) -> L
     # Asegurar que los picks tengan label informativo para vivo
     for pick in picks:
         if pick.get("ev_pct") is not None and pick["ev_pct"] <= 0:
-            pick["label"] = f"{pick.get('market', 'total')} {-EV}" if not pick.get("label", "").startswith("(-EV)") else pick["label"]
+            pick["label"] = f"{pick.get('market', 'total')} (-EV)" if not pick.get("label", "").startswith("(-EV)") else pick["label"]
         pick["informational"] = True
         pick["frozen"] = 1
     
@@ -621,7 +621,7 @@ def _frozen_analysis(
     """Devuelve el análisis pre-partido guardado, sin recalcular con el juego en vivo."""
     # Si el partido está en vivo/sin snapshot, generar picks de fallback inmediatamente
     if _need_fallback_picks(game, stored):
-        fallback_picks = _generate_fallback_picks(game, weights)
+        fallback_picks = _generate_fallback_picks(game, stored, weights)
         return {
             "features": stored.get("features") or {},
             "projection": {

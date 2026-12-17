@@ -99,16 +99,15 @@
 
       <!-- Barra de fecha estilo FotMob + chips de filtro -->
       <div class="date-filter-bar" style="gap: 12px; align-items: center; flex-shrink: 0;">
-        <div class="date-controls" style="display: flex; gap: 8px; align-items: center;">
+        <div class="date-controls" style="display: flex; gap: 8px; align-items: center; flex-wrap: nowrap;">
           <button class="date-nav date-pill" data-dir="prev" aria-label="Ayer">Ayer</button>
-          <button class="date-nav date-pill" data-dir="next" aria-label="Mañana">Mañana</button>
-          <div class="date-center" style="flex: 1; gap: 12px; display: flex; align-items: center;">
-            <button class="date-label date-pill" id="date-label" type="button">{{ today }}</button>
-            <input id="date-picker" type="date" aria-label="Seleccionar fecha">
+          <div class="date-center" style="flex: 0 0 auto; gap: 8px; display: flex; align-items: center;">
+            <input id="date-picker" type="date" aria-label="Seleccionar fecha" style="flex-shrink: 0;">
             <button class="date-nav date-pill" id="date-today-pill" type="button">Hoy</button>
+            <button class="date-label date-pill" id="date-label" type="button">{{ today }}</button>
           </div>
+          <button class="date-nav date-pill" data-dir="next" aria-label="Mañana">Mañana</button>
         </div>
-        <!-- Elimina el solape MañanHoy: los botones Mañana y Hoy ahora tienen gap explícito -->
 
         <div class="chip-group">
           <button class="chip active" data-filter="todos">Todos</button>

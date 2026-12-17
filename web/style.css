@@ -679,7 +679,7 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
   .date-filter-bar > * { flex: 0 0 auto; scroll-snap-align: start; }
   .date-controls { display: flex; gap: 8px; flex-wrap: nowrap; align-items: center; }
   .date-center { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
-  .date-pill { white-space: nowrap; }
+  .date-pill { white-space: nowrap; flex-shrink: 0; }
   #date-picker { flex: 0 0 auto; max-width: 138px; }
   .chip-group { display: flex; flex-wrap: nowrap; gap: 8px; }
   .chip { white-space: nowrap; }
@@ -3329,66 +3329,3 @@ body[data-density-live="expanded"] .nhl-live-detail { display: inline; }
 .gc-pick-result.rs-won { color: #8be86b; font-weight: 800; }
 .gc-pick-result.rs-lost { color: #ff5c7a; font-weight: 800; }
 .gc-pick-result.rs-push { color: #b7c9e6; font-weight: 800; }
-
-/* ===== v2.2.1: portal de fondo oculto, logos pequeños, tarjetas y chips fijos ===== */
-/* Ocultar disco de fondo/portal sin tocar el resto del layout */
-.dashboard-portal-layer, .portal-layer, #portal-layer { display: none !important; }
-
-/* Logos de equipos pequeños y consistentes */
-.team-logo, .game-card img, img.logo, .matchup-chip img {
-  width: 32px !important;
-  height: 32px !important;
-  max-width: 32px !important;
-  max-height: 32px !important;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-/* Tarjetas de partido: siempre visibles y con diseño limpio */
-.game-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  padding: 12px;
-  margin: 8px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-/* Chips de enfrentamientos y Top Picks: separados y legibles */
-.matchup-chip, .top-pick-chip {
-  display: inline-flex !important;
-  flex-wrap: wrap !important;
-  gap: 8px !important;
-  align-items: center !important;
-  background: #150f33;
-  border: 1px solid #2c1f5e;
-  color: #f5f2ff;
-  border-radius: 999px;
-  padding: 5px 12px;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.matchup-chip:hover, .top-pick-chip:hover {
-  border-color: #ff2a85;
-}
-
-/* Barra de fecha: una sola fila, sin solape */
-.date-filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-shrink: 0;
-  padding: 10px 16px;
-}
-.date-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}

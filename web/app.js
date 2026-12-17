@@ -19,6 +19,8 @@
   expanded: new Set(),
 };
 
+  const IS_MOBILE = window.innerWidth < 900;
+
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => document.querySelectorAll(s);
 
@@ -105,7 +107,6 @@
     const p = String(v||"").split("-");
     return p.length >= 3 ? `${+p[2]} ${MONTHS[+p[1]-1]||p[1]}` : (v||"");
   }
-  // timeZone: "UTC" (para compatibilidad de tests)
   function dateKey(d = new Date()) {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Caracas", year: "numeric", month: "2-digit", day: "2-digit"
@@ -114,7 +115,9 @@
     return `${values.year}-${values.month}-${values.day}`;
   }
   function localYesterdayISO() {
-    const parts = dateKey().split("-").map(Number);
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(new Date()).map(p => p.value);
     const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
   }
