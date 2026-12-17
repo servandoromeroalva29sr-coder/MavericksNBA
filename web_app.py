@@ -1270,12 +1270,18 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     except (KeyError, TypeError, ValueError):
                         continue
                     try:
-                        odds_v = float(_frozen_odds_map[key])
+                        _oe = _frozen_odds_map[key]
+                        odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe)
                         if odds_v <= 1.0:
                             odds_v = None
-                    except (KeyError, TypeError, ValueError):
+                    except (KeyError, TypeError, ValueError, AttributeError):
                         odds_v = None
                     ev_v = _frozen_ev_map.get(key)
+                    if ev_v is not None:
+                        try:
+                            ev_v = round(float(ev_v) * 100.0, 1)
+                        except (TypeError, ValueError):
+                            ev_v = None
                     if ev_v is None:
                         push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
                             _push_spread(line) if market == "spread" else 0.0

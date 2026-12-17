@@ -663,7 +663,7 @@ class TestUiV202ScheduledScoreBadgeCompact:
 
     def test_picks_badge_coherent_server_and_js(self):
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
-        seg = html[html.index('class="expand-btn"'):html.index('class="expand-btn"') + 600]
+        seg = html[html.index('class="expand-btn"'):html.index('class="expand-btn"') + 900]
         assert "Sin picks" in seg and "disabled" in seg
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
         assert "${orderedPicks.length} pick" in js  # conteo real mostrado, no "2 picks" fijo

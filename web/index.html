@@ -232,7 +232,7 @@
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
                       aria-controls="picks-{{ game.game_id }}"{% if not game.two_picks %} disabled{% endif %}>
-                {% set _posn = game.two_picks|selectattr('ev_pct', 'ne', none)|selectattr('ev_pct', 'gt', 0)|list|length %}{% if game.two_picks %}<span class="arrow">▼</span> {{ game.two_picks|length }} picks{% if _posn %} · {{ _posn }} +EV{% else %} · Informativos / EV pendiente{% endif %}{% else %}Sin picks{% endif %}
+                {% set _posn = game.two_picks|selectattr('ev_pct', 'ne', none)|selectattr('ev_pct', 'gt', 0)|list|length %}{% set _has_ev = game.two_picks|selectattr('ev_pct', 'ne', none)|list|length %}{% if game.two_picks %}<span class="arrow">▼</span> {{ game.two_picks|length }} picks{% if _posn %} · {{ _posn }} +EV{% elif not _has_ev %} · EV pendiente{% endif %}{% else %}Sin picks{% endif %}
               </button>
             </div>
 
