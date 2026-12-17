@@ -745,7 +745,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
 
     games_rows = conn.execute(
         """
-        SELECT game_id, game_date, start_time,
+        SELECT game_id, game_date, start_time, start_time_utc,
                home_abbr, away_abbr, status,
                home_score, away_score
         FROM games
@@ -768,7 +768,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
 
     games_rows = conn.execute(
         """
-        SELECT game_id, game_date, start_time,
+        SELECT game_id, game_date, start_time, start_time_utc,
                home_abbr, away_abbr, status,
                home_score, away_score, period, clock
         FROM games
@@ -800,6 +800,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "game_id": gid,
                 "game_date": g["game_date"],
                 "start_time": g["start_time"],
+                "start_time_utc": g["start_time_utc"],
                 "status": g["status"],
                 "home_abbr": g["home_abbr"],
                 "away_abbr": g["away_abbr"],
@@ -872,9 +873,16 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
 
         # Líneas desde market_lines (pueden faltar en predictions)
         spread_line_row = market_lines.get("spread:home")
-        total_line_row = market_lines.get("total:over")
+        total_line_row = market_lines.get("total:over") or market_lines.get("total:under")
         spread_line = spread_line_row["line"] if spread_line_row else None
         total_line = total_line_row["line"] if total_line_row else None
+        total_line_is_model = False
+        if total_line is None and pred:
+            total_line = pred.get("total_line")
+            total_line_is_model = total_line is not None
+        if total_line is None and pred and pred.get("exp_total") is not None:
+            total_line = math.floor(float(pred["exp_total"])) + 0.5
+            total_line_is_model = True
         home_tt_line_real = (market_lines.get("tt_home:over") or market_lines.get("tt_home:under") or {}).get("line")
         away_tt_line_real = (market_lines.get("tt_away:over") or market_lines.get("tt_away:under") or {}).get("line")
 
@@ -1044,10 +1052,6 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             side_reason = f"Moneyline {side_team}."
 
         # Construir candidatos de picks (incluye Team Totals).
-        # El Total es obligatorio cuando hay línea/probabilidad/cuota: se conserva
-        # siempre la mejor opción OVER/UNDER, aunque quede bajo el umbral de valor.
-        # ML/Spread/TT solo entran al bloque opcional cuando superan el umbral.
-        umbral_edge = 0.015
         candidatos = []
         total_candidatos = []
 
@@ -1067,28 +1071,6 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         def _linea_tt(clave):
             return (market_lines.get(clave) or {}).get("line")
 
-        def _positive_novig_edge(prob, key, opposite_key, market, line=None):
-            odds_a, odds_b = _odds(key), _odds(opposite_key)
-            try:
-                odds_a, odds_b = float(odds_a), float(odds_b)
-            except (TypeError, ValueError):
-                return False
-            if odds_a <= 1.0 or odds_b <= 1.0:
-                return False
-            if market != "ml":
-                line_a = _linea_tt(key) if market.startswith("tt_") else (market_lines.get(key) or {}).get("line")
-                line_b = _linea_tt(opposite_key) if market.startswith("tt_") else (market_lines.get(opposite_key) or {}).get("line")
-                try:
-                    if market == "spread":
-                        if line_a is None or line_b is None or abs(float(line_a) + float(line_b)) > 1e-6:
-                            return False
-                    elif line_a is None or line_b is None or abs(float(line_a) - float(line_b)) > 1e-6:
-                        return False
-                except (TypeError, ValueError):
-                    return False
-            implied_a, implied_b = 1.0 / odds_a, 1.0 / odds_b
-            return float(prob) > implied_a / (implied_a + implied_b)
-
         # Total Over/Under (emparejamiento explícito selección-prob-clave)
         if total_line is not None and pred:
             for sel, p, key in [
@@ -1097,58 +1079,43 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             ]:
                 if p is None:
                     continue
-                opposite_key = "total:under" if sel == "over" else "total:over"
-                if not _positive_novig_edge(p, key, opposite_key, "total", total_line):
-                    continue
                 d = _odds(key)
-                if d is None:
-                    continue
-                ev = _est_ev(float(p), float(d), _push_total(total_line))
-                edge = float(p) - (1.0 / float(d))
-                if ev is not None and ev > 0 and edge > umbral_edge:
-                    total_candidatos.append({
-                        "market": "total", "selection": sel, "line": total_line,
-                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
-                    })
+                ev = _est_ev(float(p), d, _push_total(total_line))
+                edge = float(p) - (1.0 / float(d)) if d is not None else None
+                total_candidatos.append({
+                    "market": "total", "selection": sel, "line": total_line,
+                    "prob": float(p), "ev_pct": ev,
+                    "odds": float(d) if d is not None else None, "edge": edge,
+                })
 
         # Spread Home/Away
         if spread_line is not None and pred:
             for sel, p, key in [("home", home_sp, "spread:home"), ("away", away_sp, "spread:away")]:
                 if p is None:
                     continue
-                opposite_key = "spread:away" if sel == "home" else "spread:home"
-                if not _positive_novig_edge(p, key, opposite_key, "spread", spread_line):
-                    continue
                 d = _odds(key)
-                if d is None:
-                    continue
                 line_val = spread_line if sel == "home" else -spread_line
-                ev = _est_ev(float(p), float(d), _push_spread(spread_line))
-                edge = float(p) - (1.0 / float(d))
-                if edge > umbral_edge and ev is not None and ev > 0:
-                    candidatos.append({
-                        "market": "spread", "selection": sel, "line": line_val,
-                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
-                    })
+                ev = _est_ev(float(p), d, _push_spread(spread_line))
+                edge = float(p) - (1.0 / float(d)) if d is not None else None
+                candidatos.append({
+                    "market": "spread", "selection": sel, "line": line_val,
+                    "prob": float(p), "ev_pct": ev,
+                    "odds": float(d) if d is not None else None, "edge": edge,
+                })
 
         # Moneyline Home/Away
         if pred:
             for sel, p, key in [("home", home_ml, "ml:home"), ("away", away_ml, "ml:away")]:
                 if p is None:
                     continue
-                opposite_key = "ml:away" if sel == "home" else "ml:home"
-                if not _positive_novig_edge(p, key, opposite_key, "ml"):
-                    continue
                 d = _odds(key)
-                if d is None:
-                    continue
-                ev = _est_ev(float(p), float(d), 0.0)
-                edge = float(p) - (1.0 / float(d))
-                if edge > umbral_edge and ev is not None and ev > 0:
-                    candidatos.append({
-                        "market": "ml", "selection": sel, "line": None,
-                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
-                    })
+                ev = _est_ev(float(p), d, 0.0)
+                edge = float(p) - (1.0 / float(d)) if d is not None else None
+                candidatos.append({
+                    "market": "ml", "selection": sel, "line": None,
+                    "prob": float(p), "ev_pct": ev,
+                    "odds": float(d) if d is not None else None, "edge": edge,
+                })
 
         # Team Totals
         if pred:
@@ -1163,34 +1130,28 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             for market, sel, p, key, linea in tt_cands:
                 if p is None or linea is None:
                     continue
-                opposite_key = key.rsplit(":", 1)[0] + (":under" if sel == "over" else ":over")
-                if not _positive_novig_edge(p, key, opposite_key, market, linea):
-                    continue
                 d = _odds(key)
-                if d is None:
-                    continue
-                ev = _est_ev(float(p), float(d), _push_total(linea))
-                edge = float(p) - (1.0 / float(d))
-                if edge > umbral_edge and ev is not None and ev > 0:
-                    candidatos.append({
-                        "market": market, "selection": sel, "line": float(linea),
-                        "prob": float(p), "ev_pct": ev, "odds": float(d), "edge": edge,
-                    })
+                ev = _est_ev(float(p), d, _push_total(linea))
+                edge = float(p) - (1.0 / float(d)) if d is not None else None
+                candidatos.append({
+                    "market": market, "selection": sel, "line": float(linea),
+                    "prob": float(p), "ev_pct": ev,
+                    "odds": float(d) if d is not None else None, "edge": edge,
+                })
 
-        # Total obligatorio primero; luego el mejor secundario entre ML,
-        # Spread y Team Total.
-        total_candidates = sorted(
-            total_candidatos,
-            key=lambda x: (x["ev_pct"], x["prob"]),
-            reverse=True,
-        )
-        side_candidates = sorted(
-            candidatos,
-            key=lambda x: (x["ev_pct"], x["prob"]),
-            reverse=True,
-        )
-        # Regla +EV (v2.1.4): si solo un candidato es positivo, es el único
-        # principal; el -EV no se rellena como recomendado.
+        # El pick positivo gana; si no existe, se conserva el mejor candidato
+        # con cuota conocida y, finalmente, el de mayor probabilidad.
+        def _candidate_rank(candidate):
+            ev = candidate.get("ev_pct")
+            return (
+                ev is not None and float(ev) > 0,
+                ev is not None,
+                float(ev) if ev is not None else float("-inf"),
+                float(candidate.get("prob") or 0),
+            )
+
+        total_candidates = sorted(total_candidatos, key=_candidate_rank, reverse=True)
+        side_candidates = sorted(candidatos, key=_candidate_rank, reverse=True)
         dos_picks = []
         if total_candidates:
             dos_picks.append(total_candidates[0])
@@ -1226,6 +1187,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "odds": c.get("odds"),
                 "ev_pct": c["ev_pct"],
                 "odds_missing": bool(c.get("odds_missing") or c.get("odds") is None),
+                "informational": c["ev_pct"] is None or float(c["ev_pct"]) <= 0,
+                "line_source": "model" if c["market"] == "total" and total_line_is_model else "market",
                 "frozen": True,
                 "frozen_source": "bake",
                 "reason": reason,
@@ -1250,7 +1213,15 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             except Exception:
                 _frozen_ev_map = {}
             def _frozen_pick(market, sel, prob, line, odds_v, ev_v):
-                if prob is None or line is None or odds_v is None or ev_v is None or float(ev_v) <= 0:
+                if prob is None or line is None:
+                    return None
+                try:
+                    prob_value = float(prob)
+                    odds_value = float(odds_v) if odds_v is not None else None
+                    ev_value = float(ev_v) if ev_v is not None else None
+                except (TypeError, ValueError):
+                    return None
+                if not 0.0 <= prob_value <= 1.0 or (odds_value is not None and odds_value <= 1.0):
                     return None
                 team_v = g["home_abbr"] if sel == "home" else g["away_abbr"]
                 if market == "total":
@@ -1263,9 +1234,11 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     label_v = f"{team_v} {sel.capitalize()} {line:g}" if line is not None else team_v
                 return {
                     "market": market, "selection": sel, "label": label_v,
-                    "line": line, "prob": float(prob),
-                    "odds": float(odds_v) if odds_v is not None else None,
-                    "ev_pct": ev_v, "odds_missing": odds_v is None, "frozen": True,
+                    "line": line, "prob": prob_value,
+                    "odds": odds_value, "ev_pct": ev_value,
+                    "odds_missing": odds_value is None,
+                    "informational": ev_value is None or ev_value <= 0,
+                    "frozen": True,
                     "reason": "Pick pre-partido congelado (snapshot al inicio).",
                 }
 
@@ -1274,19 +1247,17 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     return []
                 out = []
                 for selection, probability_key, opposite in selections:
-                    opposite_key = f"{market}:{opposite}"
                     key = f"{market}:{selection}"
                     try:
                         prob_v = float(pred[probability_key])
-                        odds_v = float(_frozen_odds_map[key])
-                        opposite_odds = float(_frozen_odds_map[opposite_key])
                     except (KeyError, TypeError, ValueError):
                         continue
-                    if odds_v <= 1.0 or opposite_odds <= 1.0:
-                        continue
-                    p1, p2 = 1.0 / odds_v, 1.0 / opposite_odds
-                    if prob_v <= p1 / (p1 + p2):
-                        continue
+                    try:
+                        odds_v = float(_frozen_odds_map[key])
+                        if odds_v <= 1.0:
+                            odds_v = None
+                    except (KeyError, TypeError, ValueError):
+                        odds_v = None
                     ev_v = _frozen_ev_map.get(key)
                     if ev_v is None:
                         push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
@@ -1299,13 +1270,13 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         out.append(candidate)
                 return out
 
-            _total_line_frozen = pred["total_line"] if "total_line" in pred.keys() else None
+            _total_line_frozen = pred["total_line"] if pred.get("total_line") is not None else total_line
             _total_frozen = _stored_pair_picks(
                 "total", [("over", "prob_over", "under"), ("under", "prob_under", "over")],
                 _total_line_frozen,
             )
             if _total_frozen:
-                _total_pick = max(_total_frozen, key=lambda pick: (pick["ev_pct"], pick["prob"]))
+                _total_pick = max(_total_frozen, key=_candidate_rank)
                 two_picks = [_total_pick]
                 _secondary = []
                 for _market, _line_key, _selections in (
@@ -1323,7 +1294,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         _line_frozen = 0.0
                     _secondary.extend(_stored_pair_picks(_market, _selections, _line_frozen))
                 if _secondary:
-                    two_picks.append(max(_secondary, key=lambda pick: (pick["ev_pct"], pick["prob"])))
+                    two_picks.append(max(_secondary, key=_candidate_rank))
             for pick in two_picks:
                 pick["frozen"] = True
                 pick["frozen_source"] = "stored_prediction"
@@ -1440,8 +1411,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         game_dict: Dict[str, Any] = {
             "game_id": gid,
             "game_date": g["game_date"],
-            "start_time": _time_only(g["start_time"] or ""),
-            "start_time_label": _fmt_start_label_game(g["start_time"]),
+            "start_time": g["start_time"],
+            "start_time_utc": g["start_time_utc"],
+            "time": _time_only(g["start_time"] or ""),
+            "start_time_label": _fmt_start_label_game(g["start_time_utc"] or g["start_time"]),
             "status": _norm_status(g["status"]),
             "home_score": g["home_score"],
             "away_score": g["away_score"],
@@ -2056,7 +2029,7 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     _stored_pred = nhl_db.get_prediction(conn, game["game_id"])
                 except Exception:
                     _stored_pred = None
-            _frozen = _stored_pred is not None
+            _frozen = bool(_stored_pred and _stored_pred.get("is_frozen"))
             # Recuperación retroactiva (v2.0.7): en vivo/final mandan los
             # picks congelados (BD -> snapshot pre-partido); sin fuente,
             # frozen_missing con banner en vez de pick recalculado.
@@ -2089,6 +2062,18 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     analysis["two_picks"] = []
                     _frozen_missing = True
                     _frozen_reason = "Sin pick congelado registrado"
+            analysis["two_picks"] = [
+                {
+                    **_p,
+                    "frozen": bool(_frozen),
+                    "frozen_source": (
+                        (_stored_pred or {}).get("frozen_source") or "bake"
+                        if _frozen else None
+                    ),
+                }
+                for _p in (analysis.get("two_picks") or [])
+                if isinstance(_p, dict)
+            ]
             _market_labels = {
                 "ml": "RESULTADO", "total": "TOTAL", "puck_line": "PUCK LINE",
                 "tt_home": "TEAM TOTAL", "tt_away": "TEAM TOTAL",
@@ -2110,6 +2095,8 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 for _p in _picks_enriched:
                     _p["frozen"] = False
                     _p["status"] = "Cuota vieja"
+                for _p in analysis["two_picks"]:
+                    _p["frozen"] = False
             # Liquidación NHL visible (Final: Ganado/Perdido/Push; si no, Pendiente).
             _is_final_hl2 = _status_state_hl == "post" or "final" in _status_low_hl
             for _p in (_picks_enriched + [pp for pp in (analysis.get("two_picks") or []) if isinstance(pp, dict)]):
@@ -2139,7 +2126,10 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 "game_id": str(game.get("game_id") or ""),
                 "game_date": str(game.get("game_date") or date_str),
                 "start_time": game.get("start_time"),
-                "start_time_label": _nhl_start_label(game.get("start_time")),
+                "start_time_utc": game.get("start_time_utc"),
+                "start_time_label": _nhl_start_label(
+                    game.get("start_time_utc") or game.get("start_time")
+                ),
                 "settlement": {
                     **(analysis.get("settlement") or {}),
                     "total_includes_ot": True,
@@ -3760,6 +3750,17 @@ def _game_card(
 
     # Snapshot pre-partido en memoria: guardar si es pre, recuperar si es
     # en vivo/final y los picks actuales quedaron vacíos/incompletos.
+    _has_frozen_lines = bool(
+        analysis.get("frozen")
+        or any(
+            isinstance(item, dict) and item.get("frozen")
+            for item in market_lines.values()
+        )
+    )
+    if _has_frozen_lines:
+        for _pick in two_picks:
+            _pick["frozen"] = True
+            _pick.setdefault("frozen_source", "market_snapshot")
     if _is_pre_game(game) and two_picks:
         _nba_snapshot_store(game, [
             {k: p.get(k) for k in ("market", "selection", "label", "line", "prob", "odds", "ev_pct", "reason")}
@@ -3774,6 +3775,24 @@ def _game_card(
                 {**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
                 for _sp in _snap_picks
             ][:2]
+    if not _is_pre_game(game) and not any(p.get("frozen") for p in two_picks):
+        two_picks = []
+
+    two_side = next((p for p in two_picks if p.get("market") in ("ml", "spread")), None)
+    total_pick = next((p for p in two_picks if p.get("market") == "total"), None)
+    evaluated_picks = [p for p in two_picks if p.get("result") in ("hit", "miss", "push")]
+    settlement = {
+        "settled": settled_final,
+        "pending": not settled_final,
+        "score": (
+            f"{game.get('away_score')}–{game.get('home_score')}"
+            if has_score
+            else None
+        ),
+        "hits": sum(1 for p in evaluated_picks if p.get("result") == "hit"),
+        "evaluated": len(evaluated_picks),
+        "outcomes": two_picks,
+    }
 
     # Liquidación visible del pick (final: Ganado/Perdido/Push; si no, Pendiente).
     _is_final_card = _is_final_status(game.get("status"))
@@ -3801,10 +3820,12 @@ def _game_card(
     return {
         "game_id": game["game_id"],
         "date": game.get("game_date"),
-        # start_time en BD ya es ISO completo (Fase 7); la UI muestra HH:MM.
-        # _time_only tambien deja pasar registros viejos solo-hora intactos.
+        "start_time": game.get("start_time"),
+        "start_time_utc": game.get("start_time_utc"),
         "time": _time_only(str(game.get("start_time") or "")),
-        "start_time_label": _fmt_start_label(game.get("start_time")),
+        "start_time_label": _fmt_start_label(
+            game.get("start_time_utc") or game.get("start_time")
+        ),
         "home": game["home_abbr"],
         "away": game["away_abbr"],
         "home_name": team_name(game["home_abbr"]),

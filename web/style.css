@@ -461,10 +461,10 @@ body {
     align-items: start;
   }
   .games-section .section-title { grid-column: 1 / -1; margin: 0; }
-  #nba-matchup-strip { grid-column: 1 / -1; }
-  .games-grid { grid-column: 1; gap: 10px; }
-  #nba-top-picks { grid-column: 2; }
-  #nba-audit-panel { grid-column: 2; margin-top: 0; }
+  #nba-matchup-strip { grid-column: 1; grid-row: 2; min-width: 0; position: relative; z-index: 3; }
+  .nba-summary-column { grid-column: 2; grid-row: 2 / span 2; display: flex; flex-direction: column; gap: 12px; min-width: 0; position: relative; z-index: 1; }
+  #nba-top-picks, #nba-audit-panel { grid-column: auto; margin-top: 0; min-width: 0; }
+  .games-grid { grid-column: 1; grid-row: 3; gap: 10px; min-width: 0; }
   .games-section .empty-state { grid-column: 1 / -1; }
   .game-card { padding: 10px 12px; }
 }
@@ -3321,6 +3321,16 @@ body[data-density-live="expanded"] .nhl-live-detail { display: inline; }
 /* ===== v2.2.0: fecha sin solapes en anchos medios + chips sin corte ===== */
 .date-controls { gap: 8px; }
 .date-center { flex-shrink: 0; }
+.date-controls { flex-shrink: 0; flex-wrap: nowrap; }
+.date-center { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.date-center > * { flex-shrink: 0; }
+.date-controls .date-nav.date-pill { width: auto; min-width: max-content; min-height: 32px; height: auto; padding: 6px 14px; flex: 0 0 auto; }
+.gc-pick-odds { color: var(--text-faint); font-size: 11px; }
+@media (min-width: 1100px) {
+  .games-section.dashboard-float #nba-matchup-strip { grid-column: 1; grid-row: 2; }
+  .games-section.dashboard-float .nba-summary-column { grid-column: 2; grid-row: 2 / span 2; }
+  .games-section.dashboard-float .games-grid { grid-column: 1; grid-row: 3; }
+}
 @media (max-width: 1200px) {
   .date-filter-bar { row-gap: 8px; }
 }

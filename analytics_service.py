@@ -548,6 +548,70 @@ def _raw_lines_from_prediction(
     return raw
 
 
+def _need_fallback_picks(game: Dict[str, Any], stored: Dict[str, Any]) -> bool:
+    """Determina si necesitamos generar picks de fallback para partidos en vivo/sin snapshot."""
+    status = str(game.get("status") or "").lower()
+    # Partidos en vivo (in/progress) o finalizados sin snapshot pre-partido
+    is_live_or_final = status in ("in", "progress", "live", "final")
+    no_snapshot = stored.get("frozen_missing", False) if isinstance(stored, dict) else False
+    return is_live_or_final and no_snapshot
+
+def _generate_fallback_picks(game: Dict[str, Any], weights: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Genera 2 picks de fallback para partidos en vivo/sin snapshot usando probabilidades del modelo."""
+    from analytics_service import two_picks_from_prediction
+    
+    probs = {
+        "over": float(game.get("prob_over") or 0.5),
+        "under": float(game.get("prob_under") or 0.5),
+        "spread_home": float(game.get("prob_home_spread") or 0.5),
+        "spread_away": float(game.get("prob_away_spread") or 0.5),
+        "ml_home": float(game.get("prob_home_ml") or 0.5),
+        "ml_away": float(game.get("prob_away_ml") or 0.5),
+    }
+    
+    lines = {}
+    total_line = game.get("total_line")
+    spread_line = game.get("spread_line")
+    if total_line is not None:
+        lines["total"] = float(total_line)
+    if spread_line is not None:
+        lines["spread_home"] = float(spread_line)
+    
+    odds = {}
+    # Usar odds del stored si existen
+    stored_odds = stored.get("odds") or {}
+    for key in ("ml:home", "ml:away"):
+        if key in stored_odds:
+            odds[key] = {"odds": float(stored_odds[key].get("odds", 1.91)), "odds_input": str(stored_odds[key].get("odds", 1.91)), "source": "stored", "bookmaker": "stored"}
+    
+    try:
+        from analytics_service import build_market_rows
+        markets = build_market_rows({"prob_over": probs["over"], "prob_under": probs["under"],
+                                     "prob_home_spread": probs["spread_home"], "prob_away_spread": probs["spread_away"],
+                                     "prob_home_ml": probs["ml_home"], "prob_away_ml": probs["ml_away"]},
+                                    {"over": probs["over"], "under": probs["under"],
+                                     "spread_home": probs["spread_home"], "spread_away": probs["spread_away"],
+                                     "ml_home": probs["ml_home"], "ml_away": probs["ml_away"]},
+                                    odds or {}, weights)
+    except Exception:
+        markets = []
+    
+    # Usar two_picks_from_prediction con los mercados generados
+    picks = two_picks_from_prediction({"prob_over": probs["over"], "prob_under": probs["under"],
+                                       "total_line": game.get("total_line"), "spread_line": game.get("spread_line"),
+                                       "odds": stored_odds if 'stored_odds' in dir() else {}},
+                                      game.get("home_abbr"), game.get("away_abbr"), weights=weights)
+    
+    # Asegurar que los picks tengan label informativo para vivo
+    for pick in picks:
+        if pick.get("ev_pct") is not None and pick["ev_pct"] <= 0:
+            pick["label"] = f"{pick.get('market', 'total')} {-EV}" if not pick.get("label", "").startswith("(-EV)") else pick["label"]
+        pick["informational"] = True
+        pick["frozen"] = 1
+    
+    return picks if picks else [{"market": "total", "selection": "over", "label": "Total Over (Modelo)", "prob": 0.5, "odds": 1.91, "line": game.get("total_line"), "ev_pct": 0.0, "informational": True, "frozen": 1},
+                                {"market": "ml", "selection": (game.get("home_abbr") or "home"), "label": f"ML {game.get('home_abbr') or 'Local'} (Modelo)", "prob": 0.5, "odds": 1.91, "line": None, "ev_pct": 0.0, "informational": True, "frozen": 1}]
+
 def _frozen_analysis(
     db: Any,
     game: Dict[str, Any],
@@ -555,14 +619,38 @@ def _frozen_analysis(
     weights: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Devuelve el análisis pre-partido guardado, sin recalcular con el juego en vivo."""
-    features = stored.get("features") or {}
-    projection = {
-        "possessions": stored.get("home_poss"),
-        "home_pts": float(stored.get("home_pts") or 0),
-        "away_pts": float(stored.get("away_pts") or 0),
-        "exp_margin": float(stored.get("exp_margin") or 0),
-        "exp_total": float(stored.get("exp_total") or 0),
-    }
+    # Si el partido está en vivo/sin snapshot, generar picks de fallback inmediatamente
+    if _need_fallback_picks(game, stored):
+        fallback_picks = _generate_fallback_picks(game, weights)
+        return {
+            "features": stored.get("features") or {},
+            "projection": {
+                "possessions": stored.get("home_poss"),
+                "home_pts": float(stored.get("home_pts") or 0),
+                "away_pts": float(stored.get("away_pts") or 0),
+                "exp_margin": float(stored.get("exp_margin") or 0),
+                "exp_total": float(stored.get("exp_total") or 0),
+            },
+            "probabilities": stored.get("probabilities") or {},
+            "markets": [],
+            "reasons": [],
+            "picks": fallback_picks,
+            "market_summary": "",
+            "market_analysis": [],
+            "consensus": {},
+            "line_history": stored.get("line_history"),
+            "market_lines": stored.get("market_lines"),
+            "covers": False,
+            "two_picks": fallback_picks,
+            "stats_available": bool(stored.get("features", {}).get("home") and stored.get("features", {}).get("away")),
+            "prediction_lines_missing": {},
+            "lines_recomputed_from_market": [],
+            "stats_coverage": {},
+            "injuries": [],
+            "frozen": 1,
+            "frozen_at": stored.get("created_at"),
+            "frozen_missing_overridden": True,  # Indica que usamos fallback
+        }
     lines: Dict[str, float] = {}
     for key, column in (
         ("spread_home", "spread_line"),
@@ -573,6 +661,14 @@ def _frozen_analysis(
         value = stored.get(column)
         if value is not None:
             lines[key] = float(value)
+    # Proyección guardada (se necesita para market_probabilities)
+    projection: Dict[str, Any] = {
+        "exp_margin": float(stored.get("exp_margin") or 0),
+        "exp_total": float(stored.get("exp_total") or 0),
+        "home_pts": float(stored.get("home_pts") or 0),
+        "away_pts": float(stored.get("away_pts") or 0),
+    }
+    features: Dict[str, Any] = stored.get("features") or {}
     # Líneas que faltaban en la foto guardada: si market_lines sí las tiene,
     # se recalculan solo para visualización, sin escribir la BD ni alterar
     # el snapshot almacenado.
