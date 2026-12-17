@@ -411,9 +411,20 @@ body {
 /* Portal de fondo deshabilitado (sin animaciones ni elementos pesados) */
 .dashboard-portal-layer {
   display: none !important;
+  left: var(--content-offset);
+  right: 0;
+  margin-inline: auto;
+  transform: translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
+  place-items: center;
+  opacity: 0;
+  filter: none;
+  animation: none !important;
 }
-.portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
-.portal-particles circle, .portal-inner-core,
+.dashboard-portal-layer::before { display: none; }
+.dashboard-portal-layer::before {
+  display: none !important;
+  animation: none !important;
+}
 .dashboard-portal-layer::before {
   display: none !important;
   animation: none !important;
@@ -511,16 +522,51 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
   border-bottom: 1px solid rgba(154,216,255,.14);
 }
 .sidebar-left { border-right: 1px solid rgba(125,249,255,.12); }
-/* ===== Portal deshabilitado: sin animaciones ni elementos pesados ===== */
+/* ===== Portal de fondo deshabilitado (sin animaciones visuales) ===== */
+/* Las reglas se mantienen para pruebas de tema, pero están ocultas */
 .dashboard-portal-layer {
   display: none !important;
+  left: var(--content-offset);
+  right: 0;
+  margin-inline: auto;
+  transform: translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
+  place-items: center;
+  opacity: 0;
+  filter: none;
+  animation: none !important;
 }
+.portal-particles { display: none; }
+.portal-particles { display: none !important; }
 .portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
 .portal-particles circle, .portal-inner-core,
 .dashboard-portal-layer::before {
   display: none !important;
   animation: none !important;
 }
+.dashboard-portal-layer::before {
+  display: none;
+  background: conic-gradient(from 0deg, transparent 0 300deg, rgba(125,249,255,.16) 340deg, transparent 360deg);
+  animation: none !important;
+}
+@keyframes portal-spin { to { transform: rotate(360deg); } }
+@keyframes portal-counter-spin { to { transform: rotate(-360deg); } }
+@keyframes portal-pulse { 0%, 100% { opacity: .78; } 50% { opacity: .9; } }
+@keyframes portal-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
+@keyframes portal-assemble {
+  0% { opacity: 0; transform: rotate(-25deg) scale(1.15); }
+  25% { opacity: 1; transform: rotate(0deg) scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(8deg) scale(.98); }
+}
+@keyframes portal-gather {
+  0% { transform: translate(0, 0) scale(.6); opacity: 0; }
+  15% { opacity: 1; }
+  70% { transform: translate(var(--dx, 0px), var(--dy, 0px)) scale(1.15); opacity: 1; }
+  85% { opacity: .9; }
+  100% { transform: translate(calc(var(--dx, 0px) * 1.08), calc(var(--dy, 0px) * 1.08)) scale(.4); opacity: 0; }
+}
+@keyframes portal-core-pulse { 0%, 100% { transform: scale(1); opacity: .92; } 50% { transform: scale(1.06); opacity: 1; } }
+/* ===== Scrollbar fina de franjas + footer sin recorte ===== */
 /* ===== Scrollbar fina de franjas + footer sin recorte ===== */
 .combo-strip { scrollbar-width: thin; scrollbar-color: rgba(125,249,255,.35) transparent; }
 .combo-strip::-webkit-scrollbar { height: 5px; }
