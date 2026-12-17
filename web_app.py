@@ -3775,7 +3775,9 @@ def _game_card(
                 {**_sp, "frozen": True, "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
                 for _sp in _snap_picks
             ][:2]
-    if not _is_pre_game(game) and not any(p.get("frozen") for p in two_picks):
+    # Si el partido ya comenzó o terminó, pero YA TIENE picks calculados,
+    # los mantenemos (no borrar). Solo borrar si realmente no hay picks.
+    if not _is_pre_game(game) and not two_picks:
         two_picks = []
 
     two_side = next((p for p in two_picks if p.get("market") in ("ml", "spread")), None)
