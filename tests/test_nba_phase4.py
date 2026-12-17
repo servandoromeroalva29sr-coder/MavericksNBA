@@ -146,7 +146,7 @@ class TestRawVsShrunkProbabilities:
         assert abs(probs["ml_home_raw"] - 0.545) > abs(probs["ml_home"] - 0.545)
         assert probs["spread_home_raw"] == probs["spread_home"]
 
-    def test_ev_uses_raw_probability_kelly_uses_shrunk(self):
+    def test_ev_matches_displayed_shrunk_probability_and_kelly(self):
         proj = {"exp_margin": 2.0, "exp_total": 220.0, "home_pts": 111.0, "away_pts": 109.0}
         probs = {
             "ml_home": 0.56, "ml_home_raw": 0.62,
@@ -160,10 +160,22 @@ class TestRawVsShrunkProbabilities:
         assert row["prob_raw"] == pytest.approx(0.62)
         assert row["prob_shrunk"] < row["prob_raw"]
         assert row["prob"] == pytest.approx(row["prob_shrunk"], abs=1e-3)
-        # EV de la cruda (capada a 0.15 por defecto), no de la encogida.
-        assert row["ev"] == pytest.approx(min(ev_per_unit(0.62, 1.91, 0.0), 0.15))
-        assert row["ev"] > ev_per_unit(row["prob"], 1.91, 0.0)
+        assert row["ev"] == pytest.approx(ev_per_unit(row["prob"], 1.91, 0.0))
         assert row["kelly"] == pytest.approx(kelly_fraction(row["prob"], 1.91, 0.0))
+
+    def test_negative_ev_is_reported_when_price_is_available(self):
+        proj = {"exp_margin": 0.0, "exp_total": 220.0, "home_pts": 110.0, "away_pts": 110.0}
+        probs = {
+            "ml_home": 0.50, "ml_home_raw": 0.51,
+            "ml_away": 0.50, "ml_away_raw": 0.49,
+            "lines": {"spread_home": -0.5, "total": 220.5, "home_tt": 110.5, "away_tt": 109.5},
+            "push": {},
+        }
+        odds = {"ml:home": {"odds": 1.91}, "ml:away": {"odds": 1.91}}
+        rows = build_market_rows(proj, probs, odds=odds)
+        row = next(r for r in rows if r["key"] == "ml:home")
+        assert row["ev"] is not None and row["ev"] < 0
+        assert row["ev"] == pytest.approx(ev_per_unit(row["prob"], 1.91, 0.0))
 
 
 class TestShadowBootstrapNoLeakage:

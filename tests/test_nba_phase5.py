@@ -64,6 +64,13 @@ class TestMarketHistorySchema:
         try:
             assert db.get_market_consensus("missing-game") == {}
             assert db.get_market_lines_history("missing-game") == []
+            db.upsert_games([{
+                "game_id": "utc-game", "game_date": "2026-12-16",
+                "start_time": "2026-12-16T20:00:00",
+                "start_time_utc": "2026-12-17T00:00:00Z",
+                "home_abbr": "BOS", "away_abbr": "WAS",
+            }])
+            assert db.get_games("2026-12-16")[0]["start_time_utc"] == "2026-12-17T00:00:00Z"
         finally:
             db.close()
 

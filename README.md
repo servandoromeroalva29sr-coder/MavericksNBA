@@ -47,9 +47,13 @@ python scripts/update_slim_db.py
 
 ## Re-análisis privado de picks
 
-El re-análisis se ejecuta localmente por solicitud del propietario; no existe
-botón ni endpoint público para iniciarlo. Para reanalizar una fecha NBA con
-ESPN actualizado y regenerar la base slim:
+El asistente ejecuta el re-análisis localmente cuando el propietario lo pide
+en el chat; no hay botón público ni endpoint de re-análisis en la interfaz.
+Cada partido conserva hasta dos selecciones: el Total (mercado o línea del
+modelo) y el mejor mercado secundario disponible. Sin cuota real, se muestra
+`Cuota pendiente` / `EV pendiente`; una selección con EV no positivo se marca
+como informativa. No se inventan precios ni se recalculan picks como si fueran
+pre-partido después de iniciado el juego. Para regenerar la base slim NBA:
 
 ```powershell
 python run_engine.py 2026-12-16 --reanalyze --slim --reason "solicitud del propietario"
@@ -62,8 +66,8 @@ python run_engine.py nhl 2026-12-16 --reanalyze --slim --reason "solicitud del p
 ```
 
 Las fechas usan `MAVERICKS_TZ` (por defecto `America/Caracas`). El runner
-registra el diff en `logs/reanalyze_audit.jsonl`; no selecciona picks sin
-línea y cuotas válidas. Los comandos son internos y no se exponen en la web.
+registra el diff en `logs/reanalyze_audit.jsonl` y exporta la slim; estos
+comandos son internos y no se exponen en la web.
 
 ## Fuentes
 

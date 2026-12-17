@@ -220,10 +220,15 @@ def run_reanalyze_nba(
         })
         print(f"  {gid} {game['away_abbr']}@{game['home_abbr']} cambios={len(diff)} motivo={reason!r}")
         for pick in new_picks:
+            prob = pick.get("prob")
+            odds = pick.get("odds")
+            ev_pct = pick.get("ev_pct")
+            prob_text = f"{float(prob):.1%}" if prob is not None else "pendiente"
+            odds_text = f"{float(odds):.2f}" if odds is not None else "pendiente"
+            ev_text = f"{float(ev_pct):+.1f}%" if ev_pct is not None else "pendiente"
             print(
                 f"    {pick.get('market')} {pick.get('selection')} {pick.get('label')} "
-                f"prob={float(pick['prob']):.1%} cuota={float(pick['odds']):.2f} "
-                f"EV={float(pick['ev_pct']):+.1f}%"
+                f"prob={prob_text} cuota={odds_text} EV={ev_text}"
             )
         if not new_picks:
             print("    Sin picks +EV con línea y cuotas completas.")
@@ -451,6 +456,6 @@ if __name__ == "__main__":
         else:
             run_engine(date_str)
             backfill_l5()
-        if "--slim" in sys.argv:
+        if "--slim" in sys.argv and not _is_reanalyze:
             _dest = export_nba_slim()
             print(f"=== NBA SLIM exportada: {_dest} ===")

@@ -1,10 +1,10 @@
-"""Tests de producción (Render/slim): picks sujetos a cuotas y EV válidos.
+"""Tests de producción (Render/slim): total y secundario informativo obligatorios.
 
 Reproduce el arranque de Render con nba_slim.db sin filas en
 predictions para la fecha: la portada debe servir picks desde el
 análisis read-only en memoria (con o sin market_lines del día) sin
-escribir en la BD, y /api/state no debe explotar si el pick primario
-tiene ev_pct None.
+escribir en la BD. Cuando faltan precios, la cuota y EV quedan pendientes;
+un segundo candidato puede mostrarse como informativo.
 """
 import sys
 from pathlib import Path
@@ -67,13 +67,18 @@ def _mini_db(tmp_path, monkeypatch, with_lines=False):
 
 
 class TestHomepagePicksWithoutPersistedPrediction:
-    def test_no_lines_no_prediction_does_not_invent_pick(self, tmp_path, monkeypatch):
+    def test_without_market_lines_uses_model_total_and_informational_side(self, tmp_path, monkeypatch):
         db = _mini_db(tmp_path, monkeypatch, with_lines=False)
         try:
             games = get_games_for_date(db, GAME_DATE)
             assert len(games) == 1
             picks = games[0]["two_picks"]
-            assert picks == []
+            assert len(picks) == 2
+            assert picks[0]["market"] == "total"
+            assert picks[0]["line_source"] == "model"
+            assert picks[0]["odds"] is None and picks[0]["ev_pct"] is None
+            assert picks[1]["market"] != "total"
+            assert picks[1]["informational"] is True
             # READ_ONLY-safe: no se persistió ninguna predicción.
             assert db.get_prediction(GAME_ID) is None
         finally:
@@ -84,7 +89,7 @@ class TestHomepagePicksWithoutPersistedPrediction:
         try:
             games = get_games_for_date(db, GAME_DATE)
             picks = games[0]["two_picks"]
-            assert picks
+            assert len(picks) == 2
             markets = [p["market"] for p in picks]
             assert "total" in markets  # total obligatorio con línea real
             assert any(p.get("odds") for p in picks)  # con cuota de mercado

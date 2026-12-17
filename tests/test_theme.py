@@ -498,7 +498,7 @@ class TestUiV216MobileReal:
         html = (BASE_DIR / "web" / "index.html").read_text(encoding="utf-8")
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
-        assert "Sin picks disponibles hoy" in html and "Sin picks disponibles hoy" in js
+        assert "Sin picks +EV hoy" in html and "Sin picks +EV hoy" in js
         assert ".dashboard-portal-layer::before { display: none; }" in css  # scan oculto <768px
         assert ".portal-particles { display: none; }" in css  # partículas ocultas en móvil
 
@@ -508,7 +508,8 @@ class TestUiV217MobileReal:
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
         js = (BASE_DIR / "web" / "app.js").read_text(encoding="utf-8")
         assert "#date-picker { display: none !important; }" in css  # pill de fecha compacta en móvil
-        assert "selected.getDate()" in js and "window.innerWidth < 900" in js
+        assert "new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]))" in js
+        assert 'timeZone: "UTC"' in js and "window.innerWidth < 900" in js
 
     def test_filters_grid_2x2_mobile(self):
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")

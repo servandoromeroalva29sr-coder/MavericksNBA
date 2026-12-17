@@ -13,7 +13,7 @@ class TestIsoLocalDatetime:
     def test_utc_input_becomes_full_local_iso(self):
         from data_connectors import _iso_local_datetime, _iso_local_time
         raw = "2026-12-15T02:00:00Z"
-        expected = datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+        expected = "2026-12-14T22:00:00"
         assert _iso_local_datetime(raw) == expected
         assert len(expected) == 19 and expected[10] == "T"
         # Compatibilidad: el helper viejo sigue devolviendo HH:MM.
@@ -37,8 +37,8 @@ class TestIsoLocalDatetime:
             ], "venue": {}}],
         }
         game, _odds = _parse_espn_event(event, "2026-12-14")
-        expected = datetime.fromisoformat("2026-12-15T02:00:00+00:00").astimezone().strftime("%Y-%m-%dT%H:%M:%S")
-        assert game["start_time"] == expected
+        assert game["start_time"] == "2026-12-14T22:00:00"
+        assert game["start_time_utc"] == "2026-12-15T02:00:00Z"
         assert game["game_date"] == "2026-12-14"
 
 

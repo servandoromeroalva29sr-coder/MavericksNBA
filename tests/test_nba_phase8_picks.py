@@ -67,14 +67,28 @@ class TestEqualWeight:
         ]
         picks = _primary_market_picks(rows, proj, limit=2)
         markets = [p["market"] for p in picks]
-        assert "ml" not in markets and "spread" not in markets
-        assert markets == ["total"]
+        assert markets == ["total", "spread"]
+        assert picks[1]["informational"] is True
 
-    def test_no_total_value_means_no_pick_even_when_side_is_positive(self):
+    def test_no_total_value_uses_informative_total_and_side(self):
         rows = [
             _row("total", "over", 0.48, -5.0, -0.02, line=220.0),
             _row("total", "under", 0.52, -5.0, 0.02, line=220.0),
             _row("ml", "home", 0.62, 12.0, 0.10, odds=1.95),
             _row("ml", "away", 0.38, -20.0, -0.10, odds=1.95),
         ]
-        assert _primary_market_picks(rows, limit=2) == []
+        picks = _primary_market_picks(rows, limit=2)
+        assert [p["market"] for p in picks] == ["total", "ml"]
+        assert picks[0]["informational"] is True
+        assert picks[1]["ev_pct"] > 0
+
+    def test_missing_prices_still_returns_two_model_picks(self):
+        rows = [
+            _row("total", "over", 0.53, None, None, line=220.5, odds=None),
+            _row("total", "under", 0.47, None, None, line=220.5, odds=None),
+            _row("ml", "home", 0.61, None, None, odds=None),
+            _row("ml", "away", 0.39, None, None, odds=None),
+        ]
+        picks = _primary_market_picks(rows, limit=2)
+        assert [p["market"] for p in picks] == ["total", "ml"]
+        assert all(p["odds_pending"] and p["ev_pending"] for p in picks)

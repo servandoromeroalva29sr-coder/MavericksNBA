@@ -169,7 +169,7 @@ def _iso_local_datetime(value: Optional[str]) -> Optional[str]:
     except ValueError:
         return None
     if parsed.tzinfo is not None:
-        parsed = parsed.astimezone().replace(tzinfo=None)
+        parsed = parsed.astimezone(get_tz()).replace(tzinfo=None)
     return parsed.strftime("%Y-%m-%dT%H:%M:%S")
 
 
@@ -304,11 +304,14 @@ def _parse_espn_event(event: Dict[str, Any], scheduled_date: str) -> Tuple[Dict[
     event_id = str(event.get("id") or "")
     plays: List[Dict[str, Any]] = []
     summary = str(status_obj.get("shortDetail") or status_obj.get("detail") or status)
+    instant_utc = parse_instant_utc(event.get("date"))
+    local_date = local_date_of(instant_utc)
     game = {
         "game_id": event_id,
         "source_game_id": event_id,
-        "game_date": scheduled_date,
-        "start_time": _iso_local_datetime(event.get("date")),
+        "game_date": local_date.isoformat() if local_date else scheduled_date,
+        "start_time": local_naive_iso(instant_utc) or _iso_local_datetime(event.get("date")),
+        "start_time_utc": instant_utc.strftime("%Y-%m-%dT%H:%M:%SZ") if instant_utc else None,
         "season": str((event.get("season") or {}).get("year") or ""),
         "home_abbr": home_abbr,
         "away_abbr": away_abbr,

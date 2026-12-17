@@ -1117,8 +1117,8 @@ def two_picks_from_prediction(
             _lines_r: Dict[str, float] = {}
             if pred.get("spread_line") is not None:
                 _lines_r["spread_home"] = float(pred["spread_line"])
-            if pred.get("total_line") is not None:
-                _lines_r["total"] = float(pred["total_line"])
+            if total_line is not None:
+                _lines_r["total"] = float(total_line)
             if pred.get("home_tt_line") is not None:
                 _lines_r["home_tt"] = float(pred["home_tt_line"])
             if pred.get("away_tt_line") is not None:
@@ -1150,9 +1150,12 @@ def two_picks_from_prediction(
     away_score = pred.get("actual_away_score")
     picks: List[Dict[str, Any]] = []
 
-    total_line = pred.get("total_line")
     exp_total_v = float(pred.get("exp_total") or 0.0)
     exp_margin_v = float(pred.get("exp_margin") or 0.0)
+    total_line = pred.get("total_line")
+    total_line_is_model = total_line is None and exp_total_v > 0
+    if total_line_is_model:
+        total_line = math.floor(exp_total_v) + 0.5
 
     def _novig(prob_p, odds_p, odds_o):
         if odds_p and odds_o and float(odds_p) > 1.0 and float(odds_o) > 1.0:
@@ -1176,11 +1179,16 @@ def two_picks_from_prediction(
             candidates.append({
                 "market": "total", "selection": _sel,
                 "label": f"{_sel.upper()} {float(total_line):.1f}",
-                "prob": _p, "odds": _odds, "line": float(total_line),
-                "ev_pct": _computed_ev(_p, _odds, total_line, "total") or _ev(f"total:{_sel}"),
+                "prob": 0.5 if total_line_is_model else _p,
+                "odds": None if total_line_is_model else _odds,
+                "line": float(total_line),
+                "ev_pct": None if total_line_is_model else (
+                    _computed_ev(_p, _odds, total_line, "total") or _ev(f"total:{_sel}")
+                ),
                 "edge_novig": (_p - _nv) if _nv is not None else None,
                 "model_delta": (exp_total_v - float(total_line)) * (1.0 if _sel == "over" else -1.0),
-                "market_line": float(total_line),
+                "market_line": False if total_line_is_model else float(total_line),
+                "line_source": "model" if total_line_is_model else "market",
                 "result": _pick_result_from_scores("total", _sel, total_line, home_score, away_score),
             })
 
@@ -1289,6 +1297,11 @@ def two_picks_from_prediction(
             "edge_novig": _match.get("edge_novig"),
             "model_delta": _match.get("model_delta"),
             "market_line": _match.get("market_line"),
+            "line_source": _match.get("line_source"),
+            "informational": bool(_match.get("informational")),
+            "pick_status": _match.get("pick_status"),
+            "odds_pending": bool(_match.get("odds_pending")),
+            "ev_pending": bool(_match.get("ev_pending")),
         })
     # Transparencia: EV del mercado de lado alternativo (ML si gano Spread
     # y viceversa) sobre el pick de lado elegido, sin cambiar el resultado.
@@ -1322,11 +1335,8 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
     side_rows = list(ml_sides) + list(spread_sides)
 
     def _raw_ev(m):
-        # EV sin cap ni gate de edge, solo para ELEGIR entre ML/Spread.
-        # El ev_pct de la fila viene capado (p.ej. 15.0) y anulado (None)
-        # cuando el edge post-shrinkage es pequeno (tipico en favoritos
-        # ML): comparar con eso descalificaba al ML casi siempre frente a
-        # un spread con EV presente. El ev_pct visible no cambia.
+        # Recalcula EV desde la probabilidad mostrada y la cuota, para mantener
+        # consistente la selección del mercado lateral.
         if not m:
             return None
         try:
@@ -1348,7 +1358,12 @@ def _two_best_picks(game: Dict[str, Any], projection: Dict[str, Any],
                     # vuelve a cribar estas filas (sin ellos el ticket quedaba vacio)
                     "edge_novig": pick_row.get("edge_novig"),
                     "model_delta": pick_row.get("model_delta"),
-                    "market_line": pick_row.get("market_line")})
+                    "market_line": pick_row.get("market_line"),
+                    "line_source": pick_row.get("line_source"),
+                    "informational": bool(pick_row.get("informational")),
+                    "pick_status": pick_row.get("pick_status"),
+                    "odds_pending": bool(pick_row.get("odds_pending")),
+                    "ev_pending": bool(pick_row.get("ev_pending"))})
     # Transparencia: EV crudo del mercado de lado alternativo (ML si gano
     # Spread y viceversa) sobre el pick de lado elegido.
     for entry in out:
@@ -2280,7 +2295,7 @@ def _pick_support_score(row: Dict[str, Any]) -> float:
     """Puntúa un pick por ventaja real, con LA MISMA formula para todos.
 
     ML, spread, total y team totals compiten con idénticos términos:
-    prob. mostrada (encogida), EV (crudo, topado) y edge vs mercado sin
+    prob. mostrada (encogida), EV ofrecido y edge vs mercado sin
     vig. Sin bonus por mercado: el antiguo termino model_delta (en
     puntos, solo spread/total) inflaba el spread frente al ML y sesgaba
     el 2-picks hacia el lado; se elimino para igualar ML vs spread y que
@@ -2405,14 +2420,54 @@ def _primary_market_picks(
             and float(row["edge_novig"]) <= MIN_ML_EDGE
         )
     ]
-    totals = [row for row in eligible if row.get("market") == "total"]
-    if not totals:
-        return []
-    total = max(totals, key=_pick_support_score)
-    result = [{**total, "support_score": round(_pick_support_score(total), 3)}]
+    def _informational(row: Dict[str, Any], slot: str) -> Dict[str, Any]:
+        pick = {**row, "informational": True}
+        if not _valid_odds(pick):
+            pick["odds_pending"] = True
+            pick["ev_pending"] = True
+            pick["pick_status"] = f"{slot} · Cuota/EV pendiente"
+        elif pick.get("ev_pct") is not None and float(pick["ev_pct"]) <= 0:
+            pick["pick_status"] = f"{slot} · Informativo (-EV)"
+        else:
+            pick["pick_status"] = f"{slot} · Informativo"
+        return pick
 
-    secondary = [row for row in eligible if row.get("market") != "total"]
-    if secondary and int(limit) > 1:
+    totals = [row for row in eligible if row.get("market") == "total"]
+    informational_totals = [
+        row for row in rows
+        if str(row.get("market") or "") == "total"
+        and 0.0 < _pick_probability(row) < 1.0
+        and (row.get("line") is not None or row.get("market_line") is not None)
+    ]
+    if not totals and informational_totals:
+        totals = informational_totals
+        total = max(totals, key=_pick_support_score)
+        total = _informational(total, "Total obligatorio")
+    elif totals:
+        total = max(totals, key=_pick_support_score)
+    else:
+        total = None
+
+    result = []
+    if total is not None:
+        result.append({**total, "support_score": round(_pick_support_score(total), 3)})
+
+    secondary = [
+        row for row in eligible
+        if row.get("market") in {"ml", "spread", "tt_home", "tt_away"}
+    ]
+    if not secondary:
+        secondary = [
+            row for row in rows
+            if str(row.get("market") or "") in {"ml", "spread", "tt_home", "tt_away"}
+            and 0.0 < _pick_probability(row) < 1.0
+            and (
+                row.get("market") == "ml"
+                or row.get("line") is not None
+                or row.get("market_line") is not None
+            )
+        ]
+    if secondary and int(limit) > 1 and total is not None:
         side_rows = [row for row in secondary if row.get("market") in {"ml", "spread"}]
         team_total_rows = [row for row in secondary if row.get("market") in {"tt_home", "tt_away"}]
         grouped = []
@@ -2422,6 +2477,8 @@ def _primary_market_picks(
             grouped.append(max(team_total_rows, key=_pick_support_score))
         if grouped:
             best = max(grouped, key=_pick_support_score)
+            if best not in eligible:
+                best = _informational(best, "Secundario")
             result.append({**best, "support_score": round(_pick_support_score(best), 3)})
     return result[:min(2, max(0, int(limit)))]
 

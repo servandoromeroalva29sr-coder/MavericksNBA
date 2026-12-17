@@ -181,7 +181,7 @@ def test_select_top_pick_max_one_and_odds_cap():
     assert operational_filter("1X2", 10.0, odds_decimal=1.40)["action"] == "allow"
 
 
-def test_select_two_picks_requires_positive_total_value():
+def test_select_two_picks_keeps_informative_total_and_secondary():
     from football_engine import select_two_picks
     rows = [
         {"market": "OU", "selection": "over", "line": 2.5, "prob": 0.45, "odds": 2.0,
@@ -191,7 +191,12 @@ def test_select_two_picks_requires_positive_total_value():
         {"market": "1X2", "selection": "home", "prob": 0.60, "odds": 1.9, "ev_pct": 10.0,
          "edge_cons_pp": 4.0, "action": "allow"},
     ]
-    assert select_two_picks(rows) == []
+    picks = select_two_picks(rows)
+    assert len(picks) == 2
+    assert picks[0]["market"] == "OU"
+    assert picks[0]["selection"] == "under"
+    assert picks[0]["informational"] is True
+    assert picks[1]["market"] == "1X2"
 
 
 def test_espn_parsers():

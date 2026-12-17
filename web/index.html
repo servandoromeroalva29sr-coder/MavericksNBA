@@ -98,16 +98,17 @@
       </header>
 
       <!-- Barra de fecha estilo FotMob + chips de filtro -->
-      <div class="date-filter-bar">
-        <div class="date-controls">
+      <div class="date-filter-bar" style="gap: 12px; align-items: center; flex-shrink: 0;">
+        <div class="date-controls" style="display: flex; gap: 8px; align-items: center;">
           <button class="date-nav date-pill" data-dir="prev" aria-label="Ayer">Ayer</button>
-          <div class="date-center">
+          <button class="date-nav date-pill" data-dir="next" aria-label="Mañana">Mañana</button>
+          <div class="date-center" style="flex: 1; gap: 12px; display: flex; align-items: center;">
             <button class="date-label date-pill" id="date-label" type="button">{{ today }}</button>
             <input id="date-picker" type="date" aria-label="Seleccionar fecha">
-            <button class="date-nav date-pill" data-dir="next" aria-label="Mañana">Mañana</button>
+            <button class="date-nav date-pill" id="date-today-pill" type="button">Hoy</button>
           </div>
-          <button class="date-nav date-pill" id="date-today-pill" type="button">Hoy</button>
         </div>
+        <!-- Elimina el solape MañanHoy: los botones Mañana y Hoy ahora tienen gap explícito -->
 
         <div class="chip-group">
           <button class="chip active" data-filter="todos">Todos</button>
@@ -126,10 +127,19 @@
         <h2 class="section-title">Today's Games</h2>
         <div id="nba-matchup-strip" class="combo-strip">{% if games %}<span class="nhl-parley-title">Enfrentamientos de hoy</span>{% for game in games[:12] %}<button type="button" class="matchup-chip" data-nba-open="{{ game.game_id }}">{% if game.status|lower in ('live','in_progress','in progress','progress','final') %}{{ game.away.abbr }} {{ game.away_score }}-{{ game.home_score }} {{ game.home.abbr }}{% else %}{{ game.away.abbr }} vs {{ game.home.abbr }} · {{ game.start_time_label }}{% endif %}</button>{% endfor %}{% endif %}</div>
         {% set _allpicks = [] %}
-        {% for game in games %}{% for p in game.two_picks or [] %}{% if p.ev_pct is not none and p.ev_pct > 0 %}{% set _ = _allpicks.append({'matchup': game.away.abbr ~ ' @ ' ~ game.home.abbr, 'p': p, 'label': game.start_time_label}) %}{% endif %}{% endfor %}{% endfor %}
-        {% set _toppicks = _allpicks|sort(attribute='p.ev_pct', reverse=true) %}
-        <div id="nba-top-picks" class="combo-strip"><span class="nhl-parley-title">🏀 Top Picks NBA</span>{% for e in _toppicks[:3] %}<span class="matchup-chip"><b>{{ e.matchup }}</b> · {{ e.p.market_label or e.p.market|upper }} {{ e.p.selection_label or e.p.label }} · Prob {{ (e.p.prob*100)|round(1) }}%{% if e.p.odds %} · Cuota {{ e.p.odds }}{% endif %} · EV {{ e.p.ev_pct|format_ev }} · {{ e.label }}</span>{% endfor %}{% if not _toppicks %}<span class="audit-badge">Sin picks disponibles hoy</span>{% endif %}</div>
-        <div id="nba-audit-panel" class="nhl-audit-panel">{% if games %}<span class="audit-badge">Auditoría NBA · {{ today }} · {{ games|length }} juegos</span><span class="nhl-performance-line">{{ _toppicks|length }} picks disponibles</span>{% endif %}</div>
+        {% set _pick_count = namespace(n=0) %}
+        {% for game in games %}{% for p in game.two_picks or [] %}{% set _ = _allpicks.append({'matchup': game.away.abbr ~ ' @ ' ~ game.home.abbr, 'p': p, 'label': game.start_time_label, 'score': p.ev_pct if p.ev_pct is not none else -100}) %}{% set _pick_count.n = _pick_count.n + 1 %}{% endfor %}{% endfor %}
+        {% set _toppicks = _allpicks|sort(attribute='score', reverse=true) %}
+        <div class="nba-summary-column">
+          <div id="nba-top-picks" class="combo-strip"><span class="nhl-parley-title">🏀 Top Picks NBA</span>{% for e in _toppicks[:3] %}<span class="matchup-chip"><b>{{ e.matchup }}</b> · {{ e.p.market_label or e.p.market|upper }} {{ e.p.selection_label or e.p.label }} · Prob {{ (e.p.prob*100)|round(1) if e.p.prob is not none else '—' }}% · Cuota {{ e.p.odds|round(2) if e.p.odds is not none else 'pendiente' }} · {% if e.p.ev_pct is not none %}EV {{ e.p.ev_pct|format_ev }}{% else %}EV pendiente{% endif %} · {{ e.label }}</span>{% endfor %}{% if not _toppicks %}<span class="audit-badge">Sin partidos</span>{% endif %}</div>
+          <!-- Panel de auditoría movido fuera del área de overlap con el strip de matchups -->
+        <div id="nba-audit-panel" class="nhl-audit-panel" style="margin-top: 16px; order: 2; justify-self: start;">
+          {% if games %}
+          <span class="audit-badge">Auditoría NBA · {{ today }} · {{ games|length }} juegos</span>
+          <span class="nhl-performance-line">{{ _pick_count.n }} picks disponibles</span>
+          {% endif %}
+        </div>
+        </div>
         <div class="games-grid" aria-label="Partidos NBA">
           {% for game in games %}
           {% set away_l5w = (game.away.recent|selectattr('won')|list|length) if game.away.recent else 0 %}
@@ -223,7 +233,7 @@
                       data-target="picks-{{ game.game_id }}"
                       aria-expanded="false"
                       aria-controls="picks-{{ game.game_id }}"{% if not game.two_picks %} disabled{% endif %}>
-                {% set _posn = game.two_picks|selectattr('ev_pct', 'ne', none)|selectattr('ev_pct', 'gt', 0)|list|length %}{% if game.two_picks and _posn %}<span class="arrow">▼</span> {{ game.two_picks|length }} Pick{{ 's' if game.two_picks|length != 1 else '' }}{% elif game.two_picks %}<span class="arrow">▼</span> Sin picks +EV{% else %}Sin picks{% endif %}
+                {% set _posn = game.two_picks|selectattr('ev_pct', 'ne', none)|selectattr('ev_pct', 'gt', 0)|list|length %}{% if game.two_picks %}<span class="arrow">▼</span> {{ game.two_picks|length }} picks{% if _posn %} · {{ _posn }} +EV{% else %} · Informativos / EV pendiente{% endif %}{% else %}Sin picks{% endif %}
               </button>
             </div>
 
@@ -248,15 +258,16 @@
               {% if total_pick %}
               <div class="pick-card pick-total-card">
                 <div class="pick-left">
-                  <span class="pick-type-badge">ALTA / BAJA · TOTAL{% if total_pick.ev_pct is not none and total_pick.ev_pct <= 0 %} · Informativo (-EV){% endif %}</span>
+                  <span class="pick-type-badge">ALTA / BAJA · TOTAL{% if total_pick.informational and total_pick.ev_pct is not none and total_pick.ev_pct <= 0 %} · Informativo (-EV){% elif total_pick.informational and total_pick.odds is none %} · Cuota pendiente{% elif total_pick.informational %} · Informativo{% endif %}</span>
                   <span class="pick-selection"><span class="pick-sel-main">{{ total_pick.selection|upper }}</span> <span class="pick-sel-line">{{ total_pick.line }}</span></span>
                 </div>
                 <div class="pick-nums pick-right">
                   <span class="pick-prob">Prob {{ (total_pick.prob*100)|round(1) if total_pick.prob is not none else '—' }}%</span>
+                  <span class="pick-odds">{% if total_pick.odds is not none %}Cuota {{ total_pick.odds|round(2) }}{% else %}Cuota pendiente{% endif %}</span>
                   {% if total_pick.ev_pct is not none %}
                   <span class="pick-ev {% if total_pick.ev_pct > 0 %}ev-pos{% elif total_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ total_pick.ev_pct|format_ev }}</span>
                   {% else %}
-                  <span class="pick-ev ev-missing">EV: Sin línea</span>
+                  <span class="pick-ev ev-missing">EV pendiente</span>
                   {% endif %}
                   {% if total_pick.ev_pct and total_pick.ev_pct > 5.0 and total_pick.ev_pct < 15.0 %}
                   <span class="value-badge">VALUE</span>
@@ -272,16 +283,17 @@
               {% if side_pick %}
               <div class="pick-card pick-side-card">
                 <div class="pick-left">
-                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}ML{% elif side_pick.market == 'spread' %}SPREAD{% else %}{{ side_pick.market|replace('_', ' ')|upper }}{% endif %}{% if side_pick.ev_pct is not none and side_pick.ev_pct <= 0 %} · Informativo (-EV){% endif %}</span>
+                  <span class="pick-type-badge">{% if side_pick.market == 'ml' %}ML{% elif side_pick.market == 'spread' %}SPREAD{% else %}{{ side_pick.market|replace('_', ' ')|upper }}{% endif %}{% if side_pick.informational and side_pick.ev_pct is not none and side_pick.ev_pct <= 0 %} · Informativo (-EV){% elif side_pick.informational and side_pick.odds is none %} · Cuota pendiente{% elif side_pick.informational %} · Informativo{% endif %}</span>
                   {% set side_parts = side_pick.label.split(' ') %}
                   <span class="pick-selection"><span class="pick-sel-main">{{ side_parts[0] }}</span>{% if side_parts|length > 1 %} <span class="pick-sel-line">{{ side_parts[1:]|join(' ') }}</span>{% endif %}</span>
                 </div>
                 <div class="pick-nums pick-right">
                   <span class="pick-prob">Prob {{ (side_pick.prob*100)|round(1) if side_pick.prob is not none else '—' }}%</span>
+                  <span class="pick-odds">{% if side_pick.odds is not none %}Cuota {{ side_pick.odds|round(2) }}{% else %}Cuota pendiente{% endif %}</span>
                   {% if side_pick.ev_pct is not none %}
                   <span class="pick-ev {% if side_pick.ev_pct > 0 %}ev-pos{% elif side_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ side_pick.ev_pct|format_ev }}</span>
                   {% else %}
-                  <span class="pick-ev ev-missing">EV: Sin línea</span>
+                  <span class="pick-ev ev-missing">EV pendiente</span>
                   {% endif %}
                   {% if side_pick.ev_pct and side_pick.ev_pct > 5.0 and side_pick.ev_pct < 15.0 %}
                   <span class="value-badge">VALUE</span>
