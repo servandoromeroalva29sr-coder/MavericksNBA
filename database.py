@@ -148,6 +148,9 @@ CREATE TABLE IF NOT EXISTS games (
 );
 CREATE INDEX IF NOT EXISTS idx_games_date ON games(game_date);
 CREATE INDEX IF NOT EXISTS idx_games_status ON games(status);
+CREATE INDEX IF NOT EXISTS idx_games_date_status ON games(game_date, status);
+CREATE INDEX IF NOT EXISTS idx_games_date_home_away ON games(game_date, home_abbr, away_abbr);
+CREATE INDEX IF NOT EXISTS idx_games_status_date ON games(status, game_date);
 
 CREATE TABLE IF NOT EXISTS injuries_log (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -234,6 +237,8 @@ CREATE TABLE IF NOT EXISTS predictions (
     notes              TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pred_settled ON predictions(settled);
+CREATE INDEX IF NOT EXISTS idx_predictions_game_id ON predictions(game_id);
+CREATE INDEX IF NOT EXISTS idx_predictions_game_settled ON predictions(game_id, settled);
 
 CREATE TABLE IF NOT EXISTS market_lines (
     game_id    TEXT NOT NULL,
@@ -253,6 +258,8 @@ CREATE TABLE IF NOT EXISTS market_lines (
     frozen_at TEXT,
     PRIMARY KEY(game_id, market, selection)
 );
+CREATE INDEX IF NOT EXISTS idx_market_lines_game_market ON market_lines(game_id, market);
+CREATE INDEX IF NOT EXISTS idx_market_lines_game_selection ON market_lines(game_id, market, selection);
 
 CREATE TABLE IF NOT EXISTS market_lines_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
