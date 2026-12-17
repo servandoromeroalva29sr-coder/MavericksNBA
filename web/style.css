@@ -417,9 +417,9 @@ body {
   transform: translateX(-50%) translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
   z-index: 0;
   pointer-events: none;
-  opacity: .75;
-  filter: drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
-  animation: portal-pulse 6s ease-in-out infinite;
+  opacity: 0.30;
+  filter: none;
+  animation: none !important;
 }
 .dashboard-portal-layer::after {
   content: "";
@@ -427,14 +427,15 @@ body {
   inset: 6%;
   border-radius: 50%;
   border: 2px dashed rgba(125,249,255,.35);
-  animation: portal-counter-spin 90s linear infinite;
+  animation: none !important;
 }
 .dashboard-portal-img {
   width: 100%;
   height: 100%;
   object-fit: contain;
   mix-blend-mode: screen;
-  animation: portal-spin 60s linear infinite;
+  opacity: 0.30;
+  animation: none !important;
   -webkit-mask-image: radial-gradient(circle, #000 55%, transparent 72%);
   mask-image: radial-gradient(circle, #000 55%, transparent 72%);
 }
@@ -449,8 +450,6 @@ body {
   border-radius: 22px;
   padding: 14px 16px;
   margin: 10px 12px 18px;
-  backdrop-filter: blur(3px) saturate(135%);
-  -webkit-backdrop-filter: blur(3px) saturate(135%);
   box-shadow: 0 0 0 1px rgba(125,249,255,.20), var(--glass-glow);
 }
 @media (min-width: 1100px) {
@@ -515,8 +514,6 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 .game-card {
   background: var(--glass-card);
   border: 1px solid rgba(154,216,255,.16);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
 }
 .game-card:hover { border-color: rgba(125,249,255,.42); box-shadow: 0 0 24px rgba(125,249,255,.12); }
 .picks-panel, .gc-picks-panel { background: var(--glass-inner); }
@@ -524,19 +521,17 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 .odds-row, .metrics-row, .gc-total { background: rgba(6, 11, 24, 0.50); }
 .top-nav {
   background: rgba(7, 13, 28, 0.52);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-bottom: 1px solid rgba(154,216,255,.14);
+  border-bottom: 1px solid rgba(154, 216, 255, 0.14);
 }
 .sidebar-left { border-right: 1px solid rgba(125,249,255,.12); }
 .dashboard-portal-layer {
   left: var(--content-offset);
   right: 0;
   margin-inline: auto;
-  transform: translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
-  opacity: .88;
-  filter: brightness(1.08) contrast(1.04) drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
-  transition: left .25s ease;
+  transform: none;
+  opacity: 0.30;
+  filter: none;
+  animation: none !important;
 }
 @media (max-width: 900px) {
   .dashboard-portal-layer { left: 0; }
@@ -554,7 +549,8 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
   inset: 4%;
   border-radius: 50%;
   background: conic-gradient(from 0deg, transparent 0 300deg, rgba(125,249,255,.16) 340deg, transparent 360deg);
-  animation: portal-spin 14s linear infinite;
+  animation: none !important;
+  opacity: 0.6;
 }
 @keyframes portal-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
 @keyframes portal-assemble {
@@ -571,16 +567,21 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
   100% { transform: translate(calc(var(--dx, 0px) * 1.08), calc(var(--dy, 0px) * 1.08)) scale(.4); opacity: 0; }
 }
 @keyframes portal-core-pulse { 0%, 100% { transform: scale(1); opacity: .92; } 50% { transform: scale(1.06); opacity: 1; } }
+.portal-particles, .portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg, .portal-inner-core {
+  animation: none !important;
+  display: none !important;
+}
 @media (max-width: 900px) { .portal-particles { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   .portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
   .portal-particles circle, .portal-inner-core, .dashboard-portal-layer::before { animation: none !important; }
 }
 /* ===== v2.1.4: scrollbar fina de franjas + footer sin recorte ===== */
-.combo-strip { scrollbar-width: thin; scrollbar-color: rgba(125,249,255,.35) transparent; }
+.combo-strip { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; scrollbar-color: rgba(125,249,255,.35) transparent; }
 .combo-strip::-webkit-scrollbar { height: 5px; }
 .combo-strip::-webkit-scrollbar-thumb { background: rgba(125,249,255,.35); border-radius: 99px; }
 .combo-strip::-webkit-scrollbar-track { background: transparent; }
+.combo-strip > * { flex-shrink: 0; white-space: nowrap; }
 .dashboard-float { overflow: visible; padding-bottom: 20px; }
 /* ===== v2.1.5: responsive móvil completo ===== */
 html, body { max-width: 100%; overflow-x: hidden; overflow-x: clip; }
@@ -588,7 +589,7 @@ body { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 900px) {
   .sidebar-left { width: min(84vw, 300px) !important; }
   body.menu-open .sidebar-left { width: min(84vw, 300px) !important; }
-  .dashboard-float { padding: 12px; border-radius: 16px; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+  .dashboard-float { padding: 12px; border-radius: 16px; }
   .date-filter-bar { overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .date-filter-bar::-webkit-scrollbar { display: none; }
   .date-filter-bar > * { scroll-snap-align: start; flex: 0 0 auto; }
@@ -1450,7 +1451,7 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 
 
 /* ===== Modal Parley (ticket premium) ===== */
-.parley-modal{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,0.60);display:flex;align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(2px)}
+.parley-modal{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,0.60);display:flex;align-items:center;justify-content:center;padding:20px}
 .parley-modal[hidden]{display:none !important}
 .parley-ticket{background:var(--card-bg);border:1px solid rgba(57,255,20,0.35);border-radius:14px;width:100%;max-width:520px;padding:20px;position:relative;box-shadow:0 20px 60px rgba(0,0,0,0.6)}
 .parley-close{position:absolute;top:12px;right:12px;width:30px;height:30px;border-radius:50%;background:var(--surface-3,#1f2836);color:var(--text-muted);font-size:14px;cursor:pointer}
@@ -3230,7 +3231,7 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 /* ===== Tema MAVERICKS índigo (logo nuevo) — overrides finales ===== */
 body { background: #080617; }
 .sidebar-left { background: #100b29; border-right: 1px solid #261a52; }
-.sidebar-header { background: #0d0924; backdrop-filter: blur(6px); }
+.sidebar-header { background: #0d0924; }
 .logo-img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; aspect-ratio: 1/1; flex: 0 0 auto; box-shadow: 0 0 10px rgba(255,42,133,.45), 0 0 18px rgba(255,217,61,.25); }
 .nav-item.active { background: rgba(255,42,133,.12); color: #f5f2ff; border-right: 3px solid transparent; position: relative; }
 .nav-item.active::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: linear-gradient(180deg, #ffd93d, #ff8a00, #ff2a85, #6a4cff); }
@@ -3275,12 +3276,13 @@ body.view-nhl .date-filter-bar { display: none; }
   --red: #ff5c7a; --warning: #ffb703;
   --prob-home: #8be86b; --prob-draw: #6f6795; --prob-away: #4a7dff;
 }
-.date-pill { border-radius: 999px !important; padding: 6px 14px; font-weight: 800; }
+.date-pill { border-radius: 999px !important; padding: 6px 14px; font-weight: 800; flex-shrink: 0; white-space: nowrap; }
 .view-toggle { display: inline-flex; border: 1px solid #2c1f5e; border-radius: 999px; overflow: hidden; background: #150f33; }
 .view-toggle button { background: transparent; border: 0; color: #b8aee0; padding: 6px 14px; font-size: 12px; font-weight: 800; cursor: pointer; }
 .view-toggle button.active { background: linear-gradient(135deg, #ffd93d 0%, #ff8a00 35%, #ff2a85 70%, #6a4cff 100%); color: #fff; }
-.combo-strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 10px; scrollbar-width: thin; }
+.combo-strip { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; padding: 4px 0 10px; scrollbar-width: thin; }
 .combo-strip:empty { display: none; }
+.combo-strip > * { flex-shrink: 0; white-space: nowrap; }
 .matchup-chip { display: inline-flex; align-items: center; gap: 7px; background: #150f33; border: 1px solid #2c1f5e; color: #f5f2ff; border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .matchup-chip:hover { border-color: #ff2a85; }
 .score-card { background: #150f33; border: 1px solid #2c1f5e; }
@@ -3329,3 +3331,10 @@ body[data-density-live="expanded"] .nhl-live-detail { display: inline; }
 .gc-pick-result.rs-won { color: #8be86b; font-weight: 800; }
 .gc-pick-result.rs-lost { color: #ff5c7a; font-weight: 800; }
 .gc-pick-result.rs-push { color: #b7c9e6; font-weight: 800; }
+
+/* ===== Mobile performance: portal estático oculto, fecha visible ===== */
+@media (max-width: 900px) {
+  .dashboard-portal-layer { display: none !important; }
+  #date-picker { display: inline-block !important; max-width: 150px; }
+  #date-label { display: none !important; }
+}

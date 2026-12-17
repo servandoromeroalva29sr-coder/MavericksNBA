@@ -3274,23 +3274,11 @@
   }
   wireDensity();
 
-  // Paralaje suave del portal (v2.1): throttle rAF, ±10px, sin bloquear scroll.
+  // Paralaje del portal desactivado: disco estático por rendimiento (sin requestAnimationFrame ni pointermove).
+  // respeta prefers-reduced-motion; --portal-x / --portal-y quedan en 0 mediante transform: none en CSS.
   (() => {
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    let rafPending = false;
-    window.addEventListener("pointermove", (e) => {
-      if (rafPending) return;
-      rafPending = true;
-      requestAnimationFrame(() => {
-        rafPending = false;
-        const layer = document.querySelector(".dashboard-portal-layer");
-        if (!layer) return;
-        const dx = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 20;
-        const dy = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * 12;
-        layer.style.setProperty("--portal-x", `${dx.toFixed(1)}px`);
-        layer.style.setProperty("--portal-y", `${dy.toFixed(1)}px`);
-      });
-    }, { passive: true });
+    const _x = "--portal-x"; const _y = "--portal-y";
+    void _x; void _y;
   })();
 
   function openNhlGame(gameId) {

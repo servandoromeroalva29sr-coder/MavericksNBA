@@ -263,11 +263,11 @@
                 <div class="pick-nums pick-right">
                   <span class="pick-prob">Prob {{ (total_pick.prob*100)|round(1) if total_pick.prob is not none else '—' }}%</span>
                   <span class="pick-odds">{% if total_pick.odds is not none %}Cuota {{ total_pick.odds|round(2) }}{% else %}Cuota pendiente{% endif %}</span>
-                  {% if total_pick.ev_pct is not none %}
-                  <span class="pick-ev {% if total_pick.ev_pct > 0 %}ev-pos{% elif total_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ total_pick.ev_pct|format_ev }}</span>
-                  {% else %}
-                  <span class="pick-ev ev-missing">EV pendiente</span>
-                  {% endif %}
+{% if total_pick.ev_pct is not none and total_pick.odds is not none %}
+<span class="pick-ev {% if total_pick.ev_pct > 0 %}ev-pos{% elif total_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ total_pick.ev_pct|format_ev }}</span>
+{% else %}
+<span class="pick-ev ev-missing">EV pendiente</span>
+{% endif %}
                   {% if total_pick.ev_pct and total_pick.ev_pct > 5.0 and total_pick.ev_pct < 15.0 %}
                   <span class="value-badge">VALUE</span>
                   {% endif %}
@@ -289,11 +289,11 @@
                 <div class="pick-nums pick-right">
                   <span class="pick-prob">Prob {{ (side_pick.prob*100)|round(1) if side_pick.prob is not none else '—' }}%</span>
                   <span class="pick-odds">{% if side_pick.odds is not none %}Cuota {{ side_pick.odds|round(2) }}{% else %}Cuota pendiente{% endif %}</span>
-                  {% if side_pick.ev_pct is not none %}
-                  <span class="pick-ev {% if side_pick.ev_pct > 0 %}ev-pos{% elif side_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ side_pick.ev_pct|format_ev }}</span>
-                  {% else %}
-                  <span class="pick-ev ev-missing">EV pendiente</span>
-                  {% endif %}
+{% if side_pick.ev_pct is not none and side_pick.odds is not none %}
+<span class="pick-ev {% if side_pick.ev_pct > 0 %}ev-pos{% elif side_pick.ev_pct < 0 %}ev-neg{% endif %}">EV {{ side_pick.ev_pct|format_ev }}</span>
+{% else %}
+<span class="pick-ev ev-missing">EV pendiente</span>
+{% endif %}
                   {% if side_pick.ev_pct and side_pick.ev_pct > 5.0 and side_pick.ev_pct < 15.0 %}
                   <span class="value-badge">VALUE</span>
                   {% endif %}

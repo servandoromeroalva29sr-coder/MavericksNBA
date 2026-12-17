@@ -347,7 +347,7 @@ class TestUiV21PortalFloat:
         for needle in ("@keyframes portal-spin", "@keyframes portal-pulse",
                        "@keyframes portal-counter-spin", "prefers-reduced-motion",
                        ".dashboard-float", ".dashboard-portal-layer",
-                       "minmax(0, 1.55fr)", "blur(6px)"):
+                       "minmax(0, 1.55fr)", "animation: none !important"):
             assert needle in css, needle
 
     def test_parallax_js_present(self):
@@ -389,7 +389,7 @@ class TestUiV212PortalPaleta:
         assert "--portal-cyan: #7df9ff" in css and "--portal-ice: #9ad8ff" in css
         assert "154, 216, 255" in css or "154,216,255" in css
         float_rule = re.search(r"\.dashboard-float\s*\{([^}]*)\}", css)
-        assert float_rule and "blur(3px)" in float_rule.group(1)
+        assert float_rule and "blur(3px)" not in float_rule.group(1)
         assert "rgba(14, 10, 38, 0.78)" not in css  # fondo opaco anterior reemplazado
 
     def test_portal_anchored_to_content_offset(self):
@@ -649,7 +649,7 @@ class TestV220FrozenSettlementAdmin:
     def test_glass_transparency_and_portal_opacity(self):
         css = (BASE_DIR / "web" / "style.css").read_text(encoding="utf-8")
         assert "--glass-bg: rgba(6, 12, 26, 0.24)" in css
-        assert "blur(3px) saturate(135%)" in css
+        assert "blur(3px) saturate(135%)" not in css
         assert "@keyframes portal-pulse { 0%, 100% { opacity: .78; } 50% { opacity: .9; } }" in css
 
 
