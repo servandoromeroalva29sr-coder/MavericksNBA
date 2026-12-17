@@ -303,7 +303,7 @@ def normalize_status(status: str) -> str:
         return "doubtful"
     if "question" in s:
         return "questionable"
-    if "day" in s and "day" in s:
+    if "day-to-day" in s:
         return "day-to-day"
     if "probable" in s:
         return "probable"

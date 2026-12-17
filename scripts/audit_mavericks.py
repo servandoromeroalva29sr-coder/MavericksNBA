@@ -150,7 +150,10 @@ def check_readonly_no_write(tmpdir):
     web_app._NHL_STATE_CACHE.clear()
     try:
         from tzutil import local_today
-        today = local_today().isoformat()
+        _con_nhl = sqlite3.connect(str(BASE / "nhl_slim.db"))
+        _nhl_date_row = _con_nhl.execute("SELECT MIN(game_date) FROM nhl_games").fetchone()
+        _con_nhl.close()
+        today = _nhl_date_row[0] if _nhl_date_row and _nhl_date_row[0] else local_today().isoformat()
         state = web_app.get_nhl_state({"date": [today]}, connector=_OfflineConnector())
         ok = len(state.get("games") or []) > 0
         out.append(_check("READ_ONLY", "state NHL desde slim sin red", ok, f"games={len(state.get('games') or [])}"))

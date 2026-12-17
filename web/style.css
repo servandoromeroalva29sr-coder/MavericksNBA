@@ -442,6 +442,21 @@ body {
 @keyframes portal-spin { to { transform: rotate(360deg); } }
 @keyframes portal-counter-spin { to { transform: rotate(-360deg); } }
 @keyframes portal-pulse { 0%, 100% { opacity: .78; } 50% { opacity: .9; } }
+@keyframes portal-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
+@keyframes portal-assemble {
+  0% { opacity: 0; transform: rotate(-25deg) scale(1.15); }
+  25% { opacity: 1; transform: rotate(0deg) scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(8deg) scale(.98); }
+}
+@keyframes portal-gather {
+  0% { transform: translate(0, 0) scale(.6); opacity: 0; }
+  15% { opacity: 1; }
+  70% { transform: translate(var(--dx, 0px), var(--dy, 0px)) scale(1.15); opacity: 1; }
+  85% { opacity: .9; }
+  100% { transform: translate(calc(var(--dx, 0px) * 1.08), calc(var(--dy, 0px) * 1.08)) scale(.4); opacity: 0; }
+}
+@keyframes portal-core-pulse { 0%, 100% { transform: scale(1); opacity: .92; } 50% { transform: scale(1.06); opacity: 1; } }
 .dashboard-float {
   position: relative;
   z-index: 2;
@@ -536,13 +551,6 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 @media (max-width: 900px) {
   .dashboard-portal-layer { left: 0; }
 }
-/* ===== v2.1.3: portal por capas (ensamblaje/respiración/convergencia/scan) ===== */
-.portal-outer-gear { animation: portal-spin 60s linear infinite; transform-box: fill-box; transform-origin: center; }
-.portal-mid-rings { animation: portal-counter-spin 90s linear infinite; transform-box: fill-box; transform-origin: center; }
-.portal-breathe { animation: portal-breathe 9s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
-.portal-seg { animation: portal-assemble 12s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
-.portal-particles circle { animation: portal-gather 7s ease-in infinite; }
-.portal-inner-core { animation: portal-core-pulse 6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
 .dashboard-portal-layer::before {
   content: "";
   position: absolute;
@@ -552,21 +560,6 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
   animation: none !important;
   opacity: 0.6;
 }
-@keyframes portal-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
-@keyframes portal-assemble {
-  0% { opacity: 0; transform: rotate(-25deg) scale(1.15); }
-  25% { opacity: 1; transform: rotate(0deg) scale(1); }
-  80% { opacity: 1; }
-  100% { opacity: 0; transform: rotate(8deg) scale(.98); }
-}
-@keyframes portal-gather {
-  0% { transform: translate(0, 0) scale(.6); opacity: 0; }
-  15% { opacity: 1; }
-  70% { transform: translate(var(--dx, 0px), var(--dy, 0px)) scale(1.15); opacity: 1; }
-  85% { opacity: .9; }
-  100% { transform: translate(calc(var(--dx, 0px) * 1.08), calc(var(--dy, 0px) * 1.08)) scale(.4); opacity: 0; }
-}
-@keyframes portal-core-pulse { 0%, 100% { transform: scale(1); opacity: .92; } 50% { transform: scale(1.06); opacity: 1; } }
 .portal-particles, .portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg, .portal-inner-core {
   animation: none !important;
   display: none !important;

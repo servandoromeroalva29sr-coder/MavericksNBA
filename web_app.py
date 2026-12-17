@@ -2873,40 +2873,6 @@ class Dashboard:
             "daily_top3": _json_safe(self.db.get_daily_top3(start.isoformat())),
             "daily_parlay": _json_safe(self.db.get_daily_parlay(start.isoformat())),
         }
-        _set_state_cache(cache_key, result)
-        return result
-        game_id = str(body.get("game_id") or "")
-        game = self.db.get_game(game_id)
-        if not game:
-            raise ValueError("Partido inexistente o ya no disponible.")
-        updates = body.get("lines")
-        if not isinstance(updates, list):
-            raise ValueError("Se esperaba una lista de líneas.")
-        allowed_markets = {"ml", "spread", "total", "tt_home", "tt_away"}
-        allowed_selections = {"home", "away", "over", "under"}
-        saved = 0
-        for item in updates:
-            if not isinstance(item, dict):
-                raise ValueError("Formato de línea inválido.")
-            market = str(item.get("market") or "")
-            selection = str(item.get("selection") or "")
-            if market not in allowed_markets or selection not in allowed_selections:
-                raise ValueError("Mercado o selección no permitidos.")
-            if (market == "ml" and selection not in {"home", "away"}) or (
-                market in {"total", "tt_home", "tt_away"} and selection not in {"over", "under"}
-            ):
-                raise ValueError("Selección incompatible con el mercado.")
-            line = _optional_float(item.get("line"))
-            odds_decimal, odds_label = parse_odds(item.get("odds"))
-            if line is None and odds_decimal is None:
-                continue
-            if self.db.save_market_line(
-                game_id, market, selection, line, odds_decimal,
-                odds_label, source="manual", respect_manual=False,
-                bookmaker=str(item.get("bookmaker") or "Manual"),
-            ):
-                saved += 1
-        return {"saved": saved}
 
     def save_injury(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """Guarda un ajuste manual del impacto de una baja y lo deja como último dato."""

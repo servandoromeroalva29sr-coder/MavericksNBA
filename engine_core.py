@@ -350,10 +350,10 @@ class AnalyticsEngine:
     # ------------------------------------------------------------------
     def ev_per_unit(self, prob: float, decimal_odds: float) -> float:
         """Valor esperado por unidad apostada."""
-        if prob is None or odds is None or odds <= 1:
+        if prob is None or decimal_odds is None or decimal_odds <= 1:
             return 0.0
         p = float(prob)
-        return round((p * (float(odds) - 1) - (1 - p)) * 100.0, 1)
+        return round((p * (float(decimal_odds) - 1) - (1 - p)) * 100.0, 1)
 
     def compute_market_efficiency(
         self,

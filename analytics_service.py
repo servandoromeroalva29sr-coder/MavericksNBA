@@ -1842,7 +1842,7 @@ def _market_summary(
         )
         spread_selection = (
             f"{spread_pick.get('label')} · {float(spread_pick.get('prob') or 0):.1%}"
-            if spread_pick else f"{home} {float(lines['spread_home']):+.1f}"
+            if spread_pick else             f"{home} {float(lines.get('spread_home', 0)):+.1f}"
         )
         spread_detail = (
             f"Margen proyectado {spread_team} {team_margin:+.1f} pts · "
@@ -1878,7 +1878,7 @@ def _market_summary(
             key=lambda row: float(row.get("prob") or 0),
             default=None,
         )
-        total_line = float(lines["total"])
+        total_line = float(lines.get("total", 0))
         total_proj = float(projection.get("exp_total") or 0)
         delta = total_proj - total_line
         side = str(total_pick.get("selection") or ("over" if delta >= 0 else "under")) if total_pick else ("over" if delta >= 0 else "under")
@@ -1922,7 +1922,7 @@ def _market_summary(
                 "positive": False,
             })
             continue
-        line_value = float(lines[line_key])
+        line_value = float(lines.get(line_key, 0))
         delta = model_value - line_value
         tt_pick = max(
             (row for row in markets if row["market"] == market_key),
@@ -2244,8 +2244,8 @@ def _clear_picks(
             f"{spread_pick['label']} · {spread_probability:.1%}"
         )
         spread_detail = (
-            f"Proyección: {away if projection['exp_margin'] < 0 else home} "
-            f"por {abs(float(projection['exp_margin'])):.1f} pts · "
+            f"Proyección: {away if projection.get('exp_margin', 0) < 0 else home} "
+            f"por {abs(float(projection.get('exp_margin', 0))):.1f} pts · "
             f"Δ de cobertura {float(spread_pick.get('model_delta') or 0):+.1f} pts · "
             f"{price_detail(spread_pick)}"
         )
@@ -2255,26 +2255,26 @@ def _clear_picks(
             )
     else:
         spread_probability = None
-        favored_team = away if projection["exp_margin"] < 0 else home
-        spread_conclusion = f"Proyección: {favored_team} -{abs(float(projection['exp_margin'])):.1f}"
+        favored_team = away if projection.get("exp_margin", 0) < 0 else home
+        spread_conclusion = f"Proyección: {favored_team} -{abs(float(projection.get('exp_margin', 0))):.1f}"
         spread_detail = "Línea real de spread no publicada; no se calcula probabilidad de cubrir."
 
     total_pick = best_row("total")
     if total_pick:
         total_probability = float(total_pick.get("prob") or 0)
         total_line = float(total_pick.get("line") or lines.get("total") or 0)
-        total_delta = float(projection["exp_total"]) - total_line
+        total_delta = float(projection.get("exp_total", 0)) - total_line
         total_conclusion = (
             f"{str(total_pick['selection']).upper()} {total_line:.1f} · "
             f"{total_probability:.1%}"
         )
         total_detail = (
-            f"Proyección {float(projection['exp_total']):.1f} pts · "
+            f"Proyección {float(projection.get('exp_total', 0)):.1f} pts · "
             f"Δ {total_delta:+.1f} pts · {price_detail(total_pick)}"
         )
     else:
         total_probability = None
-        total_conclusion = f"{float(projection['exp_total']):.1f} puntos proyectados"
+        total_conclusion = f"{float(projection.get('exp_total', 0)):.1f} puntos proyectados"
         total_detail = "Total de mercado no publicado; no se asigna Over/Under."
 
     team_total_summaries = []
@@ -2292,7 +2292,7 @@ def _clear_picks(
                 f"{team} {str(pick['selection']).upper()} {line:.1f} · {probability:.1%}"
             )
             detail = (
-                f"{team}: proyección {float(projection[projection_key]):.1f} · "
+                f"{team}: proyección {float(projection.get(projection_key, 0)):.1f} · "
                 f"Δ {float(pick.get('model_delta') or 0):+.1f} pts · "
                 f"{price_detail(pick)}"
             )
@@ -2300,7 +2300,7 @@ def _clear_picks(
             team_total_rows.append(pick)
         else:
             team_total_summaries.append(
-                f"{team} {float(projection[projection_key]):.1f} pts proyectados"
+                f"{team} {float(projection.get(projection_key, 0)):.1f} pts proyectados"
             )
             team_total_details.append(f"{team}: línea real de Team Total no publicada")
 
@@ -2524,7 +2524,11 @@ def _primary_market_picks(
         )
         if other is None:
             return False
-        p1, p2 = 1.0 / float(row["odds"]), 1.0 / float(other["odds"])
+        o1 = row.get("odds")
+        o2 = other.get("odds")
+        if o1 is None or o2 is None or float(o1) <= 1 or float(o2) <= 1:
+            return False
+        p1, p2 = 1.0 / float(o1), 1.0 / float(o2)
         fair = p1 / (p1 + p2)
         return _pick_probability(row) > fair
 

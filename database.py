@@ -1536,16 +1536,6 @@ class Database:
             row["picks"] = _json_loads(row.get("picks_json"), [])
         return rows
 
-    def get_all_daily_top3(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Get all daily Top 3 snapshots, most recent first."""
-        rows = self.query(
-            "SELECT game_date, created_at, picks_json FROM daily_top3 ORDER BY game_date DESC LIMIT ?",
-            (limit,),
-        )
-        for row in rows:
-            row["picks"] = _json_loads(row.get("picks_json"), [])
-        return rows
-
     def save_daily_parlay(self, game_date: str, parley_3: List[Dict[str, Any]], parley_6: List[Dict[str, Any]]) -> bool:
         """Save or update the daily Parley snapshot for a specific date."""
         try:
