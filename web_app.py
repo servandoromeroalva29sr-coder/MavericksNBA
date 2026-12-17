@@ -25,6 +25,23 @@ try:
 except Exception:  # pragma: no cover
     _JINJA2_AVAILABLE = False
 
+# ===== Caché en memoria con TTL para /api/state =====
+_STATE_CACHE: Dict[str, Any] = {}
+_STATE_CACHE_TTL = 60  # segundos
+_STATE_CACHE_TS: float = 0.0
+
+
+def _get_state_cache(key: str) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    if now - _STATE_CACHE_TS > _STATE_CACHE_TTL:
+        return None
+    return _STATE_CACHE.get(key)
+
+
+def _set_state_cache(key: str, value: Dict[str, Any]) -> None:
+    _STATE_CACHE[key] = value
+    _STATE_CACHE_TS = time.time()
+
 from analytics_service import (
     _is_pre_game,
     _market_pick_view,
@@ -2745,6 +2762,11 @@ class Dashboard:
         today = local_today()
         start = _valid_date(_first(query, "date"), today)
         days = max(1, min(14, _to_int(_first(query, "days"), 1)))
+        cache_key = f"{start.isoformat()}:{days}:{_first(query, 'game_id') or ''}"
+        cached = _get_state_cache(cache_key)
+        if cached is not None:
+            return cached
+
         self.request_refresh()
         games = self.db.get_games(start.isoformat(), days=days)
         # Overlay en vivo (solo lectura): actualiza marcador/estado sin tocar la
@@ -2845,8 +2867,8 @@ class Dashboard:
             "daily_top3": _json_safe(self.db.get_daily_top3(start.isoformat())),
             "daily_parlay": _json_safe(self.db.get_daily_parlay(start.isoformat())),
         }
-
-    def save_lines(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        _set_state_cache(cache_key, result)
+        return result
         game_id = str(body.get("game_id") or "")
         game = self.db.get_game(game_id)
         if not game:
