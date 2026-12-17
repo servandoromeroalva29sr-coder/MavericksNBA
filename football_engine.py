@@ -1153,20 +1153,41 @@ def select_two_picks(rows: List[Dict[str, Any]],
         steam_map=steam_map, ctx=ctx,
     )
     if total is None:
+        total_candidates = [
+            row for row in rows
+            if row.get("market") == "OU"
+            and row.get("selection") in ("over", "under")
+            and row.get("line") is not None
+            and 0.0 < float(row.get("prob") or 0.0) < 1.0
+        ]
+        total = max(total_candidates, key=lambda row: float(row.get("prob") or 0.0), default=None)
+        if total is not None:
+            total = {**total, "informational": True}
+            total["pick_status"] = (
+                "Total obligatorio · Cuota/EV pendiente"
+                if total.get("odds") is None
+                else "Total obligatorio · Informativo (-EV)"
+            )
+    if total is None:
         return []
 
     secondary_rows = [
         row for row in rows
         if row.get("market") != "OU"
-        and row.get("odds") is not None
-        and float(row.get("ev_pct") or 0.0) > 0.0
-        and row.get("edge_cons_pp") is not None
-        and float(row.get("edge_cons_pp") or 0.0) > 0.0
+        and 0.0 < float(row.get("prob") or 0.0) < 1.0
     ]
     secondary = select_top_pick(
         secondary_rows, breakers=breakers, corr_matrix=corr_matrix,
         steam_map=steam_map, ctx=ctx,
     )
+    if secondary is None:
+        secondary = max(secondary_rows, key=lambda row: float(row.get("prob") or 0.0), default=None)
+    if secondary is not None and secondary.get("action") == "veto":
+        secondary = None
+    if secondary is not None and secondary.get("ev_pct") is not None and float(secondary["ev_pct"]) <= 0:
+        secondary = {**secondary, "informational": True, "pick_status": "Secundario · Informativo (-EV)"}
+    elif secondary is not None and secondary.get("odds") is None:
+        secondary = {**secondary, "informational": True, "pick_status": "Secundario · Cuota/EV pendiente"}
     return [total] + ([secondary] if secondary else [])
 
 

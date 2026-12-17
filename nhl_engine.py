@@ -664,8 +664,32 @@ def analyze_nhl(
             return None
         return max(eligible_rows, key=lambda row: (float(row["ev_pct"]), float(row.get("prob") or 0.0)))
 
-    total_pick = _best([m for m in markets if m["market"] == "total"])
-    side_pick = _best([m for m in markets if m["market"] in ("ml", "puck_line", "tt_home", "tt_away")])
+    total_rows = [m for m in markets if m["market"] == "total"]
+    total_pick = _best(total_rows)
+    if total_pick is None:
+        total_pick = max(total_rows, key=lambda row: float(row.get("prob") or 0.0), default=None)
+        if total_pick is not None:
+            total_pick = {**total_pick, "informational": True}
+            total_pick["pick_status"] = (
+                "Total obligatorio · Cuota/EV pendiente"
+                if total_pick.get("odds") is None
+                else "Total obligatorio · Informativo (-EV)"
+            )
+    side_rows = [
+        m for m in markets
+        if m["market"] in ("ml", "puck_line", "tt_home", "tt_away")
+        and 0.0 < float(m.get("prob") or 0.0) < 1.0
+    ]
+    side_pick = _best(side_rows)
+    if side_pick is None:
+        side_pick = max(side_rows, key=lambda row: float(row.get("prob") or 0.0), default=None)
+        if side_pick is not None:
+            side_pick = {**side_pick, "informational": True}
+            side_pick["pick_status"] = (
+                "Secundario · Cuota/EV pendiente"
+                if side_pick.get("odds") is None
+                else "Secundario · Informativo (-EV)"
+            )
     two_picks: List[Dict[str, Any]] = []
     for pick_row in ((total_pick, side_pick) if total_pick is not None else ()):
         if pick_row is None:
@@ -678,6 +702,10 @@ def analyze_nhl(
             "no_vig_prob": pick_row.get("no_vig_prob"),
             "ev_basis": pick_row.get("ev_basis"),
             "odds_stale": bool(pick_row.get("odds_stale")),
+            "informational": bool(pick_row.get("informational")),
+            "pick_status": pick_row.get("pick_status"),
+            "odds_pending": pick_row.get("odds") is None,
+            "ev_pending": pick_row.get("ev_pct") is None,
         })
 
     probabilities = {
