@@ -297,13 +297,12 @@ def implied_probability(decimal_odds: Optional[float]) -> Optional[float]:
 # del mercado. Mantiene el EV realista y coherente (evita valores inflados).
 MAX_MODEL_EDGE = 0.15
 
-# Tope duro del EV publicado (1.0 = 100%). El informe recomienda mantener el
-# +EV en un rango realista (1.5%–12%); este cap evita colas patológicas.
+# Legacy tuning value retained for compatibility; published EV is the exact
+# expectation from the displayed probability and offered decimal odds.
 MAX_EV_CAP = 0.15
 
-# Umbral mínimo de probabilidad para considerar +EV válido (evita cuotas largas
-# con probabilidad minúscula que inflan el EV artificialmente).
-MIN_PROB_FOR_EV = 0.12  # 12% mínimo (~+750 en cuota americana)
+# Legacy threshold retained for compatibility; it no longer hides calculable EV.
+MIN_PROB_FOR_EV = 0.12
 
 # ============================================================================
 # Constantes metodológicas NBA modernas (Jacobs Four Factors, Pace, μ)
@@ -3004,7 +3003,6 @@ def build_market_rows(
     if weights:
         w.update({k: v for k, v in weights.items() if v is not None})
     base_w_model = clamp(float(w.get("model_shrink_weight", 0.25)), 0.0, 1.0)
-    base_ev_cap = clamp(float(w.get("max_ev_cap", MAX_EV_CAP)), 0.0, 1.0)
     lines = probs.get("lines") or {}
     push = probs.get("push") or {}
     home_pts = float(proj.get("home_pts") or 0)
@@ -3086,20 +3084,6 @@ def build_market_rows(
             return clamp(base_w - extra_shrink, 0.10, base_w)
         return base_w
 
-    def dynamic_ev_cap(dec_odds: Optional[float], base_cap: float) -> float:
-        """Reduce el cap de EV para cuotas largas (menos confianza en +EV extremo)."""
-        if not dec_odds or dec_odds <= 1.0:
-            return base_cap
-        imp = 1.0 / dec_odds
-        if imp < 0.40:  # cuota > +150 aprox
-            # Reducir cap progresivamente: a +300 (imp ~0.25) cap ~0.10
-            reduction = clamp((0.40 - imp) / 0.25, 0.0, 1.0) * (base_cap - 0.10)
-            return round(base_cap - reduction, 4)
-        if imp < 0.30:  # cuota > +233 aprox
-            reduction = clamp((0.30 - imp) / 0.20, 0.0, 1.0) * (base_cap - 0.08)
-            return round(base_cap - reduction, 4)
-        return base_cap
-
     rows = []
     for key, market, selection, label, line, prob, push_p, _ in specs:
         o = odds.get(key) or {}
@@ -3108,8 +3092,7 @@ def build_market_rows(
         # decidir el lado coherente con la proyección (favorito/perro, over/
         # under) y evitar que el shrinkage invierta el lado del pick.
         p_model = float(prob or 0.0)
-        # Prob. CRUDA calibrada (para EV): viene pre-shrink desde
-        # market_probabilities (*_raw); si no, la recibida tal cual.
+        # Probabilidad cruda calibrada, conservada para edge/diagnóstico.
         _raw_src = raw_by_key.get(key)
         p_raw_cal = clamp(
             apply_calibration(float(_raw_src if _raw_src is not None else p_model),
@@ -3129,8 +3112,8 @@ def build_market_rows(
             if devig is not None:
                 p_mkt_novig = devig[0] if devig[0] is not None else imp
         # Shrinkage bayesiano dinámico en espacio logit HACIA mercado sin
-        # vig, aplicado UNA vez desde la cruda calibrada. Esta encogida
-        # manda en Kelly/tamano; el EV de abajo usa la cruda (sin circular).
+        # vig, aplicado UNA vez desde la cruda calibrada. La probabilidad
+        # resultante es la que se muestra y se usa para EV y Kelly.
         w_model = dynamic_w_model(dec, base_w_model, market)
         p_shrunk = p_raw_cal
         if p_mkt_novig is not None and 0.0 < p_mkt_novig < 1.0:
@@ -3139,35 +3122,9 @@ def build_market_rows(
         edge_novig = (p - p_mkt_novig) if p_mkt_novig is not None else None
         edge_raw = (p_raw_cal - p_mkt_novig) if p_mkt_novig is not None else None
 
-        # Cap de EV dinámico
-        ev_cap = dynamic_ev_cap(dec, base_ev_cap)
-
-        # EV sobre la prob. CRUDA calibrada (nunca sobre la encogida).
-        ev = ev_per_unit(p_raw_cal, dec, push_p)
-        # Exigir probabilidad mínima calibrada para EV válido (evita +EV inflado en long-shots)
-        if ev is not None:
-            if p_raw_cal < MIN_PROB_FOR_EV:
-                ev = None  # No mostrar EV si probabilidad calibrada es muy baja
-            else:
-                ev = min(ev, ev_cap)
-        
-        # Requisito de edge mínimo vs mercado sin vig para mostrar +EV
-        # Moneyline underdogs (+120+): edge_novig > 2pp (0.02)
-        # Moneyline favoritos: edge_novig > 1pp
-        # Spread/Total: edge_novig > 1.5pp
-        if ev is not None and edge_raw is not None:
-            min_edge = 0.0
-            if market == "ml":
-                imp = implied_probability(dec)
-                if imp is not None and imp < 0.455:  # underdog +120+
-                    min_edge = 0.02  # 2pp mínimo
-                else:
-                    min_edge = 0.01  # 1pp para favoritos
-            elif market in ("spread", "total"):
-                min_edge = 0.015  # 1.5pp
-            if edge_raw < min_edge:
-                ev = None
-                ev_cap = 0.0  # para que kelly también sea 0
+        # Public EV matches the displayed, market-adjusted probability and
+        # offered price; it is not capped or hidden by a recommendation threshold.
+        ev = ev_per_unit(p, dec, push_p)
         model_value = float(model_values.get(key) or 0)
         model_delta = None
         projected_line = None
@@ -3198,8 +3155,7 @@ def build_market_rows(
                 mfactor = clamp(float(mf.get("factor") or 1.0), 0.90, 1.0)
             except (TypeError, ValueError):
                 mfactor = 1.0
-        if ev is not None and mfactor < 1.0:
-            ev = ev * mfactor
+
         rows.append(
             {
                 "key": key,

@@ -1409,6 +1409,27 @@ def two_picks_from_prediction(
             _entry["alt_market_ev_pct"] = (
                 round(max(float(p["ev_pct"]) for p in _others), 1) if _others else None)
             break
+    # Fallback: si no hay candidatos que pasen los filtros pero hay datos
+    # disponibles, devolver los mejores 2 ordenados por support_score.
+    # Esto garantiza que SIEMPRE haya al menos 2 picks (Total + lado) cuando
+    # haya datos de proyección, incluso sin cuotas de mercado o con EV negativo.
+    if not out and candidates:
+        _fb = sorted(candidates, key=_score, reverse=True)[:2]
+        for _c in _fb:
+            out.append({
+                "market": _c.get("market"), "selection": _c.get("selection"),
+                "label": _c.get("label"), "prob": _c.get("prob"),
+                "odds": _c.get("odds"), "line": _c.get("line"),
+                "ev_pct": _c.get("ev_pct"), "result": _c.get("result"),
+                "edge_novig": _c.get("edge_novig"),
+                "model_delta": _c.get("model_delta"),
+                "market_line": _c.get("market_line"),
+                "line_source": _c.get("line_source"),
+                "informational": True,
+                "pick_status": _c.get("pick_status"),
+                "odds_pending": bool(_c.get("odds_pending")),
+                "ev_pending": bool(_c.get("ev_pending")),
+            })
     return out
 
 
