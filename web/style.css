@@ -402,56 +402,21 @@ body[data-density-nba="compact"] .gc-total { display: none !important; }
 .gc-no-picks { grid-column: 1 / -1; width: 100%; margin-top: 8px; }
 .expand-btn:disabled { pointer-events: none; cursor: not-allowed; opacity: .55; border-style: dashed; }
 .expand-btn:disabled .arrow { display: none; }
-/* ===== UI v2.1: escenario con portal + dashboard flotante Bento ===== */
+/* ===== UI v2.1: escenario limpio sin animaciones pesadas ===== */
 body {
-  background: radial-gradient(1200px 800px at 50% -10%, #120a2e 0%, #0b0820 45%, #060414 100%);
+  background: #080617;
 }
 .dashboard-stage { position: relative; }
-.dashboard-stage > *:not(.dashboard-portal-layer) { position: relative; z-index: 1; }
-.dashboard-portal-layer {
-  position: fixed;
-  left: 50%;
-  bottom: -24vh;
-  width: min(78vw, 920px);
-  aspect-ratio: 1 / 1;
-  transform: translateX(-50%) translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
-  z-index: 0;
-  pointer-events: none;
-  opacity: .75;
-  filter: drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
-  animation: portal-pulse 6s ease-in-out infinite;
-}
-.dashboard-portal-layer::after {
-  content: "";
-  position: absolute;
-  inset: 6%;
-  border-radius: 50%;
-  border: 2px dashed rgba(125,249,255,.35);
-  animation: portal-counter-spin 90s linear infinite;
-}
-.dashboard-portal-img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  mix-blend-mode: screen;
-  animation: portal-spin 60s linear infinite;
-  -webkit-mask-image: radial-gradient(circle, #000 55%, transparent 72%);
-  mask-image: radial-gradient(circle, #000 55%, transparent 72%);
-}
-@keyframes portal-spin { to { transform: rotate(360deg); } }
-@keyframes portal-counter-spin { to { transform: rotate(-360deg); } }
-@keyframes portal-pulse { 0%, 100% { opacity: .78; } 50% { opacity: .9; } }
+/* Portal eliminado: fondo plano sin animaciones */
 .dashboard-float {
   position: relative;
   z-index: 2;
-  background: linear-gradient(180deg, rgba(154,216,255,.06), transparent 28%), var(--glass-bg);
-  border: 1px solid var(--glass-border);
+  background: rgba(8, 16, 34, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 22px;
   padding: 14px 16px;
   margin: 10px 12px 18px;
-  backdrop-filter: blur(3px) saturate(135%);
-  -webkit-backdrop-filter: blur(3px) saturate(135%);
-  box-shadow: 0 0 0 1px rgba(125,249,255,.20), var(--glass-glow);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.03);
 }
 @media (min-width: 1100px) {
   .games-section.dashboard-float {
@@ -469,17 +434,14 @@ body {
   .game-card { padding: 10px 12px; }
 }
 @media (max-width: 1099px) {
-  .dashboard-portal-layer { opacity: .45; width: min(92vw, 640px); bottom: -30vh; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dashboard-portal-img, .dashboard-portal-layer::after, .dashboard-portal-layer { animation: none !important; }
+  .dashboard-float { padding: 12px; border-radius: 16px; }
 }
 /* ===== v2.1.1: sidebar colapsable + Bento sin huecos ===== */
 :root { --sidebar-w: 240px; --sidebar-w-collapsed: 68px; }
 .dashboard { transition: grid-template-columns .25s ease; }
 .sidebar-left { transition: width .25s ease; }
 .nav-icon { display: none; }
-.sidebar-backdrop { position: fixed; inset: 0; background: rgba(3,2,12,.62); z-index: 64; }
+.sidebar-backdrop { position: fixed; inset: 0; background: transparent; z-index: 64; }
 @media (min-width: 901px) {
   body.sidebar-collapsed .dashboard { grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr); }
   body.sidebar-collapsed .nav-label,
@@ -515,8 +477,6 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 .game-card {
   background: var(--glass-card);
   border: 1px solid rgba(154,216,255,.16);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
 }
 .game-card:hover { border-color: rgba(125,249,255,.42); box-shadow: 0 0 24px rgba(125,249,255,.12); }
 .picks-panel, .gc-picks-panel { background: var(--glass-inner); }
@@ -524,59 +484,20 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 .odds-row, .metrics-row, .gc-total { background: rgba(6, 11, 24, 0.50); }
 .top-nav {
   background: rgba(7, 13, 28, 0.52);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   border-bottom: 1px solid rgba(154,216,255,.14);
 }
 .sidebar-left { border-right: 1px solid rgba(125,249,255,.12); }
+/* ===== Portal deshabilitado: sin animaciones ni elementos pesados ===== */
 .dashboard-portal-layer {
-  left: var(--content-offset);
-  right: 0;
-  margin-inline: auto;
-  transform: translate3d(var(--portal-x, 0px), var(--portal-y, 0px), 0);
-  opacity: .88;
-  filter: brightness(1.08) contrast(1.04) drop-shadow(0 0 42px rgba(125,249,255,.28)) drop-shadow(0 0 90px rgba(255,42,133,.18));
-  transition: left .25s ease;
+  display: none !important;
 }
-@media (max-width: 900px) {
-  .dashboard-portal-layer { left: 0; }
-}
-/* ===== v2.1.3: portal por capas (ensamblaje/respiración/convergencia/scan) ===== */
-.portal-outer-gear { animation: portal-spin 60s linear infinite; transform-box: fill-box; transform-origin: center; }
-.portal-mid-rings { animation: portal-counter-spin 90s linear infinite; transform-box: fill-box; transform-origin: center; }
-.portal-breathe { animation: portal-breathe 9s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
-.portal-seg { animation: portal-assemble 12s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
-.portal-particles circle { animation: portal-gather 7s ease-in infinite; }
-.portal-inner-core { animation: portal-core-pulse 6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
+.portal-particles circle, .portal-inner-core,
 .dashboard-portal-layer::before {
-  content: "";
-  position: absolute;
-  inset: 4%;
-  border-radius: 50%;
-  background: conic-gradient(from 0deg, transparent 0 300deg, rgba(125,249,255,.16) 340deg, transparent 360deg);
-  animation: portal-spin 14s linear infinite;
+  display: none !important;
+  animation: none !important;
 }
-@keyframes portal-breathe { 0%, 100% { transform: scale(.94); } 50% { transform: scale(1.04); } }
-@keyframes portal-assemble {
-  0% { opacity: 0; transform: rotate(-25deg) scale(1.15); }
-  25% { opacity: 1; transform: rotate(0deg) scale(1); }
-  80% { opacity: 1; }
-  100% { opacity: 0; transform: rotate(8deg) scale(.98); }
-}
-@keyframes portal-gather {
-  0% { transform: translate(0, 0) scale(.6); opacity: 0; }
-  15% { opacity: 1; }
-  70% { transform: translate(var(--dx, 0px), var(--dy, 0px)) scale(1.15); opacity: 1; }
-  85% { opacity: .9; }
-  100% { transform: translate(calc(var(--dx, 0px) * 1.08), calc(var(--dy, 0px) * 1.08)) scale(.4); opacity: 0; }
-}
-@keyframes portal-core-pulse { 0%, 100% { transform: scale(1); opacity: .92; } 50% { transform: scale(1.06); opacity: 1; } }
-@media (max-width: 900px) { .portal-particles { display: none; } }
-@media (prefers-reduced-motion: reduce) {
-  .portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
-  .portal-particles circle, .portal-inner-core, .dashboard-portal-layer::before { animation: none !important; }
-}
-/* ===== v2.1.4: scrollbar fina de franjas + footer sin recorte ===== */
+/* ===== Scrollbar fina de franjas + footer sin recorte ===== */
 .combo-strip { scrollbar-width: thin; scrollbar-color: rgba(125,249,255,.35) transparent; }
 .combo-strip::-webkit-scrollbar { height: 5px; }
 .combo-strip::-webkit-scrollbar-thumb { background: rgba(125,249,255,.35); border-radius: 99px; }
@@ -588,7 +509,7 @@ body { -webkit-tap-highlight-color: transparent; }
 @media (max-width: 900px) {
   .sidebar-left { width: min(84vw, 300px) !important; }
   body.menu-open .sidebar-left { width: min(84vw, 300px) !important; }
-  .dashboard-float { padding: 12px; border-radius: 16px; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+  .dashboard-float { padding: 12px; border-radius: 16px; }
   .date-filter-bar { overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .date-filter-bar::-webkit-scrollbar { display: none; }
   .date-filter-bar > * { scroll-snap-align: start; flex: 0 0 auto; }
@@ -601,8 +522,6 @@ body { -webkit-tap-highlight-color: transparent; }
   .perf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
   .modal-overlay { align-items: flex-end !important; }
   .modal-content { width: 100% !important; max-width: 100% !important; border-radius: 20px 20px 0 0 !important; max-height: 88dvh; overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
-  .dashboard-portal-layer { width: min(92vw, 520px); filter: brightness(1.05); }
-  .dashboard-portal-layer::before { display: none; }
   .nhl-h2h-controls select, .nhl-h2h-controls button { width: 100%; }
   .gc-pick-row { flex-wrap: wrap; }
 }
@@ -648,13 +567,6 @@ body { -webkit-tap-highlight-color: transparent; }
 body[data-density-nba="compact"] .quarters-table,
 body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 /* ===== v2.1.8: portal centrado en viewport + fecha limpia + compacto total ===== */
-.dashboard-portal-layer {
-  top: 0;
-  bottom: 0;
-  display: grid;
-  place-items: center;
-}
-.dashboard-portal-img { max-height: 94vh; }
 @media (min-width: 901px) {
   #date-label { display: none; }
   .games-section.dashboard-float { grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr); }
@@ -666,8 +578,6 @@ body[data-density-nba="compact"] .quarters-table,
 body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 .nba-shortcuts-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 @media (max-width: 900px) {
-  .dashboard-portal-layer { left: 0; }
-}
 /* ===== v2.1.6: móvil real — un solo menú, fecha sin solapes, compacto horizontal ===== */
 @media (max-width: 900px) {
   #menu-toggle { display: none !important; }
@@ -708,8 +618,6 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
   body[data-density-nba="compact"] .gc-trends,
   body[data-density-nba="compact"] .gc-actions,
   body[data-density-nba="compact"] .gc-context { display: none !important; }
-  .dashboard-portal-layer { width: min(92vw, 520px); opacity: .5; filter: brightness(1.05); }
-  .dashboard-portal-layer::before { display: none; }
 }
 /* A5: caja de pick cristal frío (menta solo en EV+) */
 .football-pick-card { background: rgba(8, 16, 34, 0.72); }
@@ -1029,12 +937,6 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
   border-radius: 50%;
   background: var(--accent-green);
   box-shadow: 0 0 6px var(--accent-green);
-  animation: livePulse 1.2s ease-in-out infinite;
-}
-
-@keyframes livePulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: .4; transform: scale(.8); }
 }
 
 /* Botón "2 Picks" (secundario, abajo a la derecha) */
@@ -3230,7 +3132,7 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 /* ===== Tema MAVERICKS índigo (logo nuevo) — overrides finales ===== */
 body { background: #080617; }
 .sidebar-left { background: #100b29; border-right: 1px solid #261a52; }
-.sidebar-header { background: #0d0924; backdrop-filter: blur(6px); }
+.sidebar-header { background: #0d0924; }
 .logo-img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; aspect-ratio: 1/1; flex: 0 0 auto; box-shadow: 0 0 10px rgba(255,42,133,.45), 0 0 18px rgba(255,217,61,.25); }
 .nav-item.active { background: rgba(255,42,133,.12); color: #f5f2ff; border-right: 3px solid transparent; position: relative; }
 .nav-item.active::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: linear-gradient(180deg, #ffd93d, #ff8a00, #ff2a85, #6a4cff); }
