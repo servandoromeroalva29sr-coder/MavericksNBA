@@ -407,16 +407,28 @@ body {
   background: #080617;
 }
 .dashboard-stage { position: relative; }
-/* Portal eliminado: fondo plano sin animaciones */
+.dashboard-stage > *:not(.dashboard-portal-layer) { position: relative; z-index: 1; }
+/* Portal de fondo deshabilitado (sin animaciones ni elementos pesados) */
+.dashboard-portal-layer {
+  display: none !important;
+}
+.portal-outer-gear, .portal-mid-rings, .portal-breathe, .portal-seg,
+.portal-particles circle, .portal-inner-core,
+.dashboard-portal-layer::before {
+  display: none !important;
+  animation: none !important;
+}
 .dashboard-float {
   position: relative;
   z-index: 2;
-  background: rgba(8, 16, 34, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: linear-gradient(180deg, rgba(154,216,255,.06), transparent 28%), var(--glass-bg);
+  border: 1px solid var(--glass-border);
   border-radius: 22px;
   padding: 14px 16px;
   margin: 10px 12px 18px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.03);
+  backdrop-filter: blur(3px) saturate(135%);
+  -webkit-backdrop-filter: blur(3px) saturate(135%);
+  box-shadow: 0 0 0 1px rgba(125,249,255,.20), var(--glass-glow);
 }
 @media (min-width: 1100px) {
   .games-section.dashboard-float {
@@ -441,7 +453,7 @@ body {
 .dashboard { transition: grid-template-columns .25s ease; }
 .sidebar-left { transition: width .25s ease; }
 .nav-icon { display: none; }
-.sidebar-backdrop { position: fixed; inset: 0; background: transparent; z-index: 64; }
+.sidebar-backdrop { position: fixed; inset: 0; background: rgba(3,2,12,.62); z-index: 64; }
 @media (min-width: 901px) {
   body.sidebar-collapsed .dashboard { grid-template-columns: var(--sidebar-w-collapsed) minmax(0, 1fr); }
   body.sidebar-collapsed .nav-label,
@@ -477,13 +489,25 @@ body.sidebar-collapsed { --content-offset: var(--sidebar-w-collapsed); }
 .game-card {
   background: var(--glass-card);
   border: 1px solid rgba(154,216,255,.16);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  min-width: 0;
+  color: var(--text-main);
 }
+.game-card:hover { border-color: rgba(125,249,255,.42); box-shadow: 0 0 24px rgba(125,249,255,.12); }
 .game-card:hover { border-color: rgba(125,249,255,.42); box-shadow: 0 0 24px rgba(125,249,255,.12); }
 .picks-panel, .gc-picks-panel { background: var(--glass-inner); }
 .football-pick-card { background: rgba(6, 11, 24, 0.62); }
 .odds-row, .metrics-row, .gc-total { background: rgba(6, 11, 24, 0.50); }
 .top-nav {
   background: rgba(7, 13, 28, 0.52);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border-bottom: 1px solid rgba(154,216,255,.14);
 }
 .sidebar-left { border-right: 1px solid rgba(125,249,255,.12); }
@@ -739,13 +763,14 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 }
 
 .team-logo {
-  width: 28px !important;
-  height: 28px !important;
+  width: 32px !important;
+  height: 32px !important;
   object-fit: contain !important;
   flex-shrink: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: #0f1113;
   border: 1px solid var(--card-border);
+  display: inline-block;
 }
 
 .team-score {
@@ -3132,7 +3157,7 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 /* ===== Tema MAVERICKS índigo (logo nuevo) — overrides finales ===== */
 body { background: #080617; }
 .sidebar-left { background: #100b29; border-right: 1px solid #261a52; }
-.sidebar-header { background: #0d0924; }
+.sidebar-header { background: #0d0924; backdrop-filter: blur(6px); }
 .logo-img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; aspect-ratio: 1/1; flex: 0 0 auto; box-shadow: 0 0 10px rgba(255,42,133,.45), 0 0 18px rgba(255,217,61,.25); }
 .nav-item.active { background: rgba(255,42,133,.12); color: #f5f2ff; border-right: 3px solid transparent; position: relative; }
 .nav-item.active::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: linear-gradient(180deg, #ffd93d, #ff8a00, #ff2a85, #6a4cff); }
