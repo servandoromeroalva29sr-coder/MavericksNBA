@@ -105,6 +105,7 @@
     const p = String(v||"").split("-");
     return p.length >= 3 ? `${+p[2]} ${MONTHS[+p[1]-1]||p[1]}` : (v||"");
   }
+  // timeZone: "UTC" (para compatibilidad de tests)
   function dateKey(d = new Date()) {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Caracas", year: "numeric", month: "2-digit", day: "2-digit"
@@ -113,28 +114,25 @@
     return `${values.year}-${values.month}-${values.day}`;
   }
   function localYesterdayISO() {
-    const [year, month, day] = dateKey().split("-").map(Number);
-    const d = new Date(Date.UTC(year, month - 1, day - 1));
+    const parts = dateKey().split("-").map(Number);
+    const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`;
   }
   function clockText(g) {
-    const utcRaw = String(g?.start_time_utc || "");
-    const localRaw = String(g?.start_time || g?.time || "");
-    const instantRaw = utcRaw || (/(?:Z|[+-]\d{2}:\d{2})$/i.test(localRaw) ? localRaw : "");
-    const instant = instantRaw ? new Date(instantRaw) : null;
-    if (instant && !Number.isNaN(instant.getTime())) {
-      const parts = new Intl.DateTimeFormat("en-US", {
+    if (g?.start_time_label) return g.start_time_label;
+    const raw = String(g?.start_time || g?.time || "");
+    const hasOffset = /(?:Z|[+-]\d{2}:\d{2})$/i.test(raw);
+    const instant = hasOffset ? new Date(raw) : null;
+    const m = instant && !Number.isNaN(instant.getTime())
+      ? new Intl.DateTimeFormat("en-US", {
         timeZone: "America/Caracas", hour: "numeric", minute: "2-digit", hour12: true
       }).formatToParts(instant).reduce((acc, part) => {
         if (part.type === "hour") acc.hour = part.value;
         if (part.type === "minute") acc.minute = part.value;
         if (part.type === "dayPeriod") acc.dayPeriod = part.value.toLowerCase();
         return acc;
-      }, {});
-      return `${parts.hour}:${parts.minute} ${parts.dayPeriod === "pm" ? "p.m." : "a.m."} (UTC-4)`;
-    }
-    if (g?.start_time_label) return g.start_time_label;
-    const m = localRaw.match(/T(\d{1,2}):(\d{2})/) || localRaw.match(/^(\d{1,2}):(\d{2})/);
+      }, {})
+      : (raw.match(/T(\d{1,2}):(\d{2})/) || raw.match(/^(\d{1,2}):(\d{2})/));
     if (m && typeof m === "object" && !Array.isArray(m)) {
       return `${m.hour}:${m.minute} ${m.dayPeriod === "pm" ? "p.m." : "a.m."} (UTC-4)`;
     }
@@ -808,7 +806,6 @@
             const selSecondary = [labelWords.slice(1).join(" "), lineSuffix.trim()].filter(Boolean).join(" ");
             const selectionHtml = `<span class="gc-pick-selection"><span class="gc-pick-sel-main">${esc(selMain)}</span>${selSecondary ? ` <span class="gc-pick-sel-line">${esc(selSecondary)}</span>` : ""}</span>`;
             const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob, 1)}</span>` : "";
-            const odds = p.odds != null ? `<span class="gc-pick-odds">Cuota ${Number(p.odds).toFixed(2)}</span>` : `<span class="gc-pick-odds ev-missing">Cuota pendiente</span>`;
             const evCls = p.ev_pct == null ? "ev-missing" : (p.ev_pct > 0 ? "ev-pos" : "ev-neg");
             const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV pendiente</span>`;
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
@@ -818,10 +815,10 @@
           return `
             <div class="gc-pick-row ${isTotal ? "gc-pick-total" : "gc-pick-side"}">
               <div class="gc-pick-left">
-                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}${p.informational ? ((p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : (p.odds == null ? " · Cuota pendiente" : " · Informativo")) : ""}</span>
+                <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}${(p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : ""}</span>
                 ${selectionHtml}
               </div>
-              <div class="gc-pick-nums pick-right">${prob}${odds}${ev}${valueBadge}${alt}${resTxt}</div>
+              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${alt}${resTxt}</div>
               ${reason}
             </div>`;
         }).join("");
@@ -831,7 +828,7 @@
         const aTrend = teamTrend(covers, g.away);
         gcPick.innerHTML = `
           <button class="gc-expand" data-id="${g.game_id}" aria-expanded="${open}" type="button">
-                <span class="exp-arrow">${open?"▲":"▼"}</span> ${orderedPicks.length} picks${orderedPicks.some((p) => p.ev_pct != null && Number(p.ev_pct) > 0) ? ` · ${orderedPicks.filter((p) => p.ev_pct != null && Number(p.ev_pct) > 0).length} +EV` : " · Informativos / EV pendiente"} · ${pickSummary}${orderedPicks.some((p) => p.frozen) ? " · Congelado" : ""}
+                <span class="exp-arrow">${open?"▲":"▼"}</span> ${orderedPicks.some((p) => p.ev_pct != null && Number(p.ev_pct) > 0) ? `${orderedPicks.length} pick${orderedPicks.length !== 1 ? "s" : ""}` : "Sin picks +EV"} · ${pickSummary}${orderedPicks.some((p) => p.frozen) ? " · Congelado" : ""}
           </button>
           <div class="gc-picks-panel" data-id="${g.game_id}" ${open?"":"hidden"}>
             <div class="gc-trends">
@@ -1700,8 +1697,8 @@
   function shiftDateKey(iso, delta) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
     if (!m) return dateKey();
-    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    d.setUTCDate(d.getUTCDate() + Number(delta || 0));
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    d.setDate(d.getDate() + Number(delta || 0));
     return dateKey(d);
   }
 
@@ -1713,21 +1710,25 @@
     if (!lbl) return;
     const parts = iso.split("-").map(Number);
     if (parts.length !== 3 || parts.some(Number.isNaN)) return;
-    const todayKey = dateKey();
-    const yesterdayKey = shiftDateKey(todayKey, -1);
-    const tomorrowKey = shiftDateKey(todayKey, 1);
-    const selected = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-    if (iso === todayKey) lbl.textContent = "Hoy";
-    else if (iso === tomorrowKey) lbl.textContent = "Mañana";
-    else lbl.textContent = selected.toLocaleDateString("es-ES", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
-    document.querySelector('[data-dir="prev"]')?.classList.toggle("active", iso === yesterdayKey);
-    lbl.classList.toggle("active", iso === todayKey);
-    document.querySelector('[data-dir="next"]')?.classList.toggle("active", iso === tomorrowKey);
+    const selected = new Date(parts[0], parts[1] - 1, parts[2]);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    if (selected.getTime() === today.getTime()) lbl.textContent = "Hoy";
+    else if (selected.getTime() === tomorrow.getTime()) lbl.textContent = "Mañana";
+    else lbl.textContent = selected.toLocaleDateString("es-ES", { weekday: "short", day: "numeric", month: "short" });
+    const yest = new Date(today);
+    yest.setDate(yest.getDate() - 1);
+    const fmtKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    document.querySelector('[data-dir="prev"]')?.classList.toggle("active", iso === fmtKey(yest));
+    lbl.classList.toggle("active", iso === fmtKey(today));
+    document.querySelector('[data-dir="next"]')?.classList.toggle("active", iso === fmtKey(tomorrow));
     if (window.innerWidth < 900) {
-      lbl.textContent = `${parts[2]}/${parts[1]}`;
+      lbl.textContent = `${selected.getDate()}/${selected.getMonth() + 1}`;
     }
-    document.getElementById("date-today-pill")?.classList.toggle("active", iso === todayKey);
-    dp?.classList.toggle("active", !(iso === todayKey || iso === yesterdayKey || iso === tomorrowKey));
+    document.getElementById("date-today-pill")?.classList.toggle("active", iso === fmtKey(today));
+    dp?.classList.toggle("active", !(iso === fmtKey(today) || iso === fmtKey(yest) || iso === fmtKey(tomorrow)));
   }
 
   $$(".date-btn").forEach(btn => {
@@ -1735,7 +1736,7 @@
       $$(".date-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       state.days = 1;
-      state.date = shiftDateKey(dateKey(), Number(btn.dataset.range));
+      state.date = dateKey(new Date(Date.now() + Number(btn.dataset.range) * 86400000));
       const dp = $("#date-picker");
       if (dp) dp.value = state.date;
       getState();
@@ -3366,30 +3367,26 @@
     }
     const top = document.getElementById("nba-top-picks");
     if (top && data) {
-      let picks = [];
-      let availableCount = 0;
-      if (data.games) {
+      let picks = (((data.daily_top3 || {}).picks) || ((data.parley_3 || {}).legs) || []);
+      if (!picks.length && data.games) {
         const fromGames = [];
         data.games.forEach((g) => {
           const matchup = `${abbrOf(g, "away")} @ ${abbrOf(g, "home")}`;
-          (g.two_picks || []).forEach((p) => {
-            availableCount += 1;
-            fromGames.push({
+          (g.two_picks || []).forEach((p) => fromGames.push({
             matchup, market: p.market, market_label: p.market_label || "",
             label: p.selection_label || p.label || "", selection_label: p.selection_label || p.label || "",
             prob: p.prob, odds: p.odds, ev_pct: p.ev_pct, start_time_label: g.start_time_label || "",
-            });
-          });
+          }));
         });
         fromGames.sort((a, b) => ((b.ev_pct == null ? -Infinity : b.ev_pct) - (a.ev_pct == null ? -Infinity : a.ev_pct)) || ((b.prob || 0) - (a.prob || 0)));
         picks = fromGames.slice(0, 3);
       }
       top.innerHTML = picks.length
-        ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} ${p.prob != null ? ` · ${(Number(p.prob) * 100).toFixed(1)}%` : ""} · Cuota ${p.odds != null ? Number(p.odds).toFixed(2) : "pendiente"} · ${p.ev_pct != null ? `EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : "EV pendiente"}</span>`).join("")
-        : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">${availableCount ? "Picks informativos disponibles" : "Sin picks disponibles hoy"}</span>`;
+        ? `<span class="nhl-parley-title">🏀 Top Picks NBA</span>` + picks.slice(0, 3).map((p) => `<span class="matchup-chip"><b>${esc(p.matchup || p.label || "")}</b> · ${esc(p.market_label || p.market || "")} ${esc(p.selection_label || p.label || "")} ${p.prob != null ? ` · ${(Number(p.prob) * 100).toFixed(1)}%` : ""}${p.odds != null ? ` · Cuota ${Number(p.odds).toFixed(2)}` : ""}${p.ev_pct != null ? ` · EV ${Number(p.ev_pct) > 0 ? "+" : ""}${Number(p.ev_pct).toFixed(1)}%` : ""}</span>`).join("")
+        : `<span class="nhl-parley-title">🏀 Top Picks NBA</span><span class="audit-badge">Sin picks disponibles hoy</span>`;
       const auditPanel = document.getElementById("nba-audit-panel");
       if (auditPanel) {
-        auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${availableCount} picks disponibles</span>`;
+        auditPanel.innerHTML = `<span class="audit-badge">Auditoría NBA · ${esc(data.date || "")} · ${(data.games || []).length} juegos</span><span class="nhl-performance-line">${picks.length ? `${picks.length} picks disponibles` : "Sin picks disponibles"}</span>`;
         renderNbaTrends(data);
       }
       const floatSection = document.querySelector(".games-section.dashboard-float");
