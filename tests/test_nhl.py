@@ -810,7 +810,7 @@ class TestNhlFrozenRecovery:
         state = web_app.get_nhl_state({"date": ["2026-12-15"]}, connector=_FakeNhlConnector())
         game = state["games"][0]
         assert game["frozen_missing"] is True
-        assert game["frozen_reason"] == "Sin pick congelado registrado"
+        assert game["frozen_reason"] == "Sin pick congelado pre-partido"
         assert game["two_picks"] == []  # no se recalcula en vivo sin fuente congelada
 
 

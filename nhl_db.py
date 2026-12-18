@@ -1015,19 +1015,26 @@ def recover_frozen_from_previous_slim(conn, prev_path) -> Dict[str, int]:
                     feats = {}
                 cand = feats.get("two_picks") or []
                 if cand:
+                    # Check if picks have real market data (odds/EV)
+                    has_real_data = any(
+                        isinstance(p, dict) and p.get("odds") is not None and p.get("ev_pct") is not None
+                        for p in cand
+                    )
+                    is_frozen = has_real_data
+                    source = "recovered_git" if has_real_data else "live_reanalyze"
                     picks = [
-                        {**p, "frozen": True, "frozen_source": "recovered_git",
-                         "frozen_at": prow["updated_at"]}
+                        {**p, "frozen": is_frozen, "frozen_source": source,
+                         "frozen_at": prow["updated_at"], "informational": not has_real_data}
                         for p in cand if isinstance(p, dict)
                     ][:2]
                     frozen_at = prow["updated_at"]
             if not picks:
                 picks = recovered_picks_for_game(prev, gid)
                 if picks:
-                    picks = [{**p, "frozen_source": "recovered_git"} for p in picks]
+                    # Keep recovered_snapshot source for real pre-game snapshots
                     frozen_at = picks[0].get("frozen_at")
             if picks:
-                _apply_frozen_picks(conn, gid, picks, "recovered_git", frozen_at)
+                _apply_frozen_picks(conn, gid, picks, picks[0].get("frozen_source", "recovered_git"), frozen_at)
                 recovered += 1
     finally:
         prev.close()

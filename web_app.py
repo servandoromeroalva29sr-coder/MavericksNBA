@@ -2172,10 +2172,13 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                     _stored_pred = nhl_db.get_prediction(conn, game["game_id"])
                 except Exception:
                     _stored_pred = None
-            _frozen = bool(_stored_pred and _stored_pred.get("is_frozen"))
-            # Recuperación retroactiva (v2.0.7): en vivo/final mandan los
-            # picks congelados (BD -> snapshot pre-partido); sin fuente,
-            # frozen_missing con banner en vez de pick recalculado.
+            _stored_frozen = bool(_stored_pred and _stored_pred.get("is_frozen"))
+            _stored_source = (_stored_pred or {}).get("frozen_source")
+            # Distinguir: pre-game congelado (bake/recovered_pre) vs live_reanalyze (no es "congelado" real)
+            _is_pregame_frozen = _stored_frozen and _stored_source in ("bake", "recovered_pre", "recovered_snapshot")
+            _is_live_reanalyze = _stored_frozen and _stored_source == "live_reanalyze"
+            _frozen = _is_pregame_frozen
+            # Recuperación retroactiva: solo para pre-game congelados reales
             _frozen_missing = False
             _frozen_reason = None
             _status_state_hl = str(game.get("status_state") or "").lower()
@@ -2185,34 +2188,48 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 or "progress" in _status_low_hl or "live" in _status_low_hl or "final" in _status_low_hl
             )
             if _post_or_live_hl:
-                _fpicks_hl = None
-                if _stored_pred and _stored_pred.get("is_frozen"):
+                if _is_pregame_frozen:
+                    # Usar picks pre-partido reales
                     try:
                         _fpicks_hl = (json.loads(_stored_pred.get("features_json") or "{}") or {}).get("two_picks") or []
                     except Exception:
                         _fpicks_hl = []
-                if not _fpicks_hl:
-                    try:
-                        _fpicks_hl = nhl_db.recovered_picks_for_game(conn, str(game["game_id"]))
-                    except Exception:
-                        _fpicks_hl = None
-                if _fpicks_hl:
-                    analysis["two_picks"] = [
-                        {**_p, "frozen": True} for _p in _fpicks_hl if isinstance(_p, dict)
-                    ][:2]
-                    _frozen = True
+                    if not _fpicks_hl:
+                        try:
+                            _fpicks_hl = nhl_db.recovered_picks_for_game(conn, str(game["game_id"]))
+                        except Exception:
+                            _fpicks_hl = None
+                    if _fpicks_hl:
+                        analysis["two_picks"] = [
+                            {**_p, "frozen": True} for _p in _fpicks_hl if isinstance(_p, dict)
+                        ][:2]
+                        _frozen = True
+                    else:
+                        analysis["two_picks"] = []
+                        _frozen_missing = True
+                        _frozen_reason = "Sin pick congelado pre-partido"
+                elif _is_live_reanalyze:
+                    # Live reanalyze: mostrar picks pero NO como congelados
+                    _fpicks_hl = (json.loads(_stored_pred.get("features_json") or "{}") or {}).get("two_picks") or []
+                    if _fpicks_hl:
+                        analysis["two_picks"] = [
+                            {**_p, "frozen": False, "frozen_source": "live_reanalyze", "informational": True}
+                            for _p in _fpicks_hl if isinstance(_p, dict)
+                        ][:2]
+                        _frozen = False
+                    else:
+                        analysis["two_picks"] = []
+                        _frozen_missing = True
+                        _frozen_reason = "Sin pick congelado pre-partido"
                 else:
                     analysis["two_picks"] = []
                     _frozen_missing = True
-                    _frozen_reason = "Sin pick congelado registrado"
+                    _frozen_reason = "Sin pick congelado pre-partido"
             analysis["two_picks"] = [
                 {
                     **_p,
-                    "frozen": bool(_frozen),
-                    "frozen_source": (
-                        (_stored_pred or {}).get("frozen_source") or "bake"
-                        if _frozen else None
-                    ),
+                    "frozen": _p.get("frozen", _frozen),
+                    "frozen_source": _p.get("frozen_source") or ((_stored_pred or {}).get("frozen_source") or "bake" if _frozen else None),
                 }
                 for _p in (analysis.get("two_picks") or [])
                 if isinstance(_p, dict)
@@ -2226,13 +2243,22 @@ def _get_nhl_state_uncached(query: Dict[str, Any], connector: Any, date_str: str
                 _mkt = str(_p.get("market") or "")
                 _label = str(_p.get("label") or "")
                 _suffix = {"ml": " (ML 2 vías)", "total": " (Total)"}.get(_mkt, "")
+                _p_frozen = bool(_p.get("frozen"))
+                _p_source = _p.get("frozen_source")
+                _p_informational = bool(_p.get("informational"))
+                if _p_frozen and _p_source in ("bake", "recovered_pre", "recovered_snapshot"):
+                    _p_status = "Congelado"
+                elif _p_source == "live_reanalyze" or _p_informational:
+                    _p_status = "En vivo · Modelo"
+                else:
+                    _p_status = "En análisis"
                 _picks_enriched.append({
                     **_p,
                     "market_label": _market_labels.get(_mkt, _mkt.upper()),
                     "selection_label": f"{_label}{_suffix}" if _label else _label,
                     "prob_pct": round(float(_p.get("prob")) * 100.0, 1) if _p.get("prob") is not None else None,
-                    "frozen": _frozen,
-                    "status": "Congelado" if _frozen else "En análisis",
+                    "frozen": _p_frozen,
+                    "status": _p_status,
                 })
             if analysis.get("odds_stale"):
                 for _p in _picks_enriched:
