@@ -608,9 +608,124 @@ def _generate_fallback_picks(game: Dict[str, Any], stored: Dict[str, Any], weigh
             pick["label"] = f"{pick.get('market', 'total')} (-EV)" if not pick.get("label", "").startswith("(-EV)") else pick["label"]
         pick["informational"] = True
         pick["frozen"] = 1
-    
     return picks if picks else [{"market": "total", "selection": "over", "label": "Total Over (Modelo)", "prob": 0.5, "odds": 1.91, "line": game.get("total_line"), "ev_pct": 0.0, "informational": True, "frozen": 1},
                                 {"market": "ml", "selection": (game.get("home_abbr") or "home"), "label": f"ML {game.get('home_abbr') or 'Local'} (Modelo)", "prob": 0.5, "odds": 1.91, "line": None, "ev_pct": 0.0, "informational": True, "frozen": 1}]
+
+
+def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Extrae los 2 picks congelados (Total + Secundario) directamente de la predicción almacenada.
+    Usa las probabilidades, líneas, odds y EV guardados en odds_json/ev_json para no recalcular.
+    """
+    import json as _json
+    from typing import List, Dict, Any, Optional, Tuple
+    
+    # Cargar odds y EV guardados
+    try:
+        _frozen_odds_map = _json.loads(stored.get("odds_json") or "{}") or {}
+    except Exception:
+        _frozen_odds_map = {}
+    try:
+        _frozen_ev_map = _json.loads(stored.get("ev_json") or "{}") or {}
+    except Exception:
+        _frozen_ev_map = {}
+    
+    home_abbr = game.get("home_abbr")
+    away_abbr = game.get("away_abbr")
+    
+    def _frozen_pick(market: str, sel: str, prob: float, line: Optional[float], odds_v: Optional[float], ev_v: Optional[float]) -> Optional[Dict[str, Any]]:
+        if prob is None or not (0.0 <= prob <= 1.0):
+            return None
+        if odds_v is not None and odds_v <= 1.0:
+            odds_v = None
+        if ev_v is not None:
+            try:
+                ev_v = round(float(ev_v) * 100.0, 1)
+            except (TypeError, ValueError):
+                ev_v = None
+        team_v = home_abbr if sel == "home" else away_abbr
+        if market == "total":
+            label_v = f"{sel.capitalize()} {line:g}" if line is not None else sel.capitalize()
+        elif market == "spread":
+            label_v = f"{team_v} {float(line):+.1f}" if line is not None else team_v
+        elif market == "ml":
+            label_v = team_v
+        else:
+            label_v = f"{team_v} {sel.capitalize()} {line:g}" if line is not None else team_v
+        return {
+            "market": market, "selection": sel, "label": label_v,
+            "line": line, "prob": float(prob),
+            "odds": float(odds_v) if odds_v is not None else None, "ev_pct": ev_v,
+            "odds_missing": odds_v is None,
+            "informational": ev_v is None or ev_v <= 0,
+            "frozen": True,
+            "frozen_source": "stored_prediction",
+        }
+
+    def _stored_pair_picks(market: str, selections: List[Tuple[str, str, str]], line: Optional[float]) -> List[Dict[str, Any]]:
+        if line is None:
+            return []
+        out = []
+        for selection, probability_key, _opposite in selections:
+            key = f"{market}:{selection}"
+            try:
+                prob_v = float(stored[probability_key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            try:
+                _oe = _frozen_odds_map.get(key)
+                odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
+                if odds_v is not None and odds_v <= 1.0:
+                    odds_v = None
+            except (KeyError, TypeError, ValueError, AttributeError):
+                odds_v = None
+            ev_v = _frozen_ev_map.get(key)
+            pick_line = -float(line) if market == "spread" and selection == "away" else line
+            candidate = _frozen_pick(market, selection, prob_v, pick_line, odds_v, ev_v)
+            if candidate:
+                out.append(candidate)
+        return out
+
+    def _candidate_rank(candidate: Dict[str, Any]) -> Tuple:
+        ev = candidate.get("ev_pct")
+        return (
+            ev is not None and float(ev) > 0,
+            ev is not None,
+            float(ev) if ev is not None else float("-inf"),
+            float(candidate.get("prob") or 0),
+        )
+
+    two_picks = []
+    
+    # Pick 1: Total (obligatorio)
+    total_line_frozen = stored.get("total_line")
+    if total_line_frozen is not None:
+        total_picks = _stored_pair_picks("total", [("over", "prob_over", "under"), ("under", "prob_under", "over")], float(total_line_frozen))
+        if total_picks:
+            total_pick = max(total_picks, key=_candidate_rank)
+            two_picks.append(total_pick)
+    
+    # Pick 2: Secundario (ML / Spread / Team Total)
+    secondary_picks = []
+    # ML
+    secondary_picks.extend(_stored_pair_picks("ml", [("home", "prob_home_ml", "away"), ("away", "prob_away_ml", "home")], 0.0))
+    # Spread
+    spread_line_frozen = stored.get("spread_line")
+    if spread_line_frozen is not None:
+        secondary_picks.extend(_stored_pair_picks("spread", [("home", "prob_home_spread", "away"), ("away", "prob_away_spread", "home")], float(spread_line_frozen)))
+    # Team Total Home
+    home_tt_line_frozen = stored.get("home_tt_line")
+    if home_tt_line_frozen is not None:
+        secondary_picks.extend(_stored_pair_picks("tt_home", [("over", "prob_home_tt_over", "under"), ("under", "prob_home_tt_under", "over")], float(home_tt_line_frozen)))
+    # Team Total Away
+    away_tt_line_frozen = stored.get("away_tt_line")
+    if away_tt_line_frozen is not None:
+        secondary_picks.extend(_stored_pair_picks("tt_away", [("over", "prob_away_tt_over", "under"), ("under", "prob_away_tt_under", "over")], float(away_tt_line_frozen)))
+    
+    if secondary_picks:
+        two_picks.append(max(secondary_picks, key=_candidate_rank))
+    
+    return two_picks
+
 
 def _frozen_analysis(
     db: Any,
@@ -817,9 +932,7 @@ def _frozen_analysis(
         "line_history": history,
         "market_lines": raw_lines,
         "covers": covers,
-        "two_picks": two_picks_from_prediction(
-            pred_for_picks, game.get("home_abbr"), game.get("away_abbr"), weights=weights
-        ),
+        "two_picks": _extract_frozen_picks(stored, game, weights),
         "stats_available": bool(features.get("home") and features.get("away")),
         "prediction_lines_missing": dict(stored_missing_lines),
         "lines_recomputed_from_market": recomputed_line_markets,
