@@ -1342,6 +1342,27 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         {**_sp, "frozen": True, "frozen_source": "recovered_snapshot", "frozen_reason": "Pick pre-partido congelado (snapshot al inicio)"}
                         for _sp in _snap_picks
                     ][:2]
+                # 3) Fallback final: si no hay predicción ni snapshot, usar modelo en vivo
+                # (solo READ_ONLY sin slim o primer despliegue). Etiquetar como modelo en vivo.
+                else:
+                    try:
+                        _live_analysis = analyze_game(
+                            db, {"game_id": gid, "game_date": g["game_date"], "status": g["status"],
+                                 "home_abbr": g["home_abbr"], "away_abbr": g["away_abbr"]},
+                            ro_adapter=Database.readonly_adapter(DB_PATH)
+                        )
+                        _live_picks = _live_analysis.get("two_picks") or []
+                        if _live_picks:
+                            for _lp in _live_picks:
+                                _lp["frozen"] = False
+                                _lp["frozen_source"] = "live_model"
+                                _lp["frozen_reason"] = "Modelo en vivo (sin snapshot pre-partido)"
+                                _ev = _lp.get("ev_pct")
+                                if _ev is None or float(_ev) <= 0:
+                                    _lp["informational"] = True
+                            two_picks = _live_picks[:2]
+                    except Exception:
+                        two_picks = []
         # Para pre-partido: guardar snapshot si hay picks
         if _game_pre_check and two_picks:
             _nba_snapshot_store(

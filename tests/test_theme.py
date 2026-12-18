@@ -562,9 +562,14 @@ class TestUiV218PortalCentradoFechaTrends:
             web_app._NBA_PREGAME_SNAPSHOTS.pop(gid, None)
             monkeypatch.setattr(web_app, "DB_PATH", path)
             games = web_app.get_games_for_date(db, "2026-12-15")
-            assert games[0]["frozen_missing"] is True
-            assert games[0]["frozen_reason"] == "Sin pick congelado registrado"
-            assert games[0]["two_picks"] == []
+            # Nuevo comportamiento: fallback a modelo en vivo si no hay snapshot
+            assert games[0]["two_picks"], "debe devolver picks del modelo en vivo como fallback"
+            assert len(games[0]["two_picks"]) == 2
+            # Los picks del fallback en vivo no están congelados
+            assert all(not p.get("frozen") for p in games[0]["two_picks"])
+            assert games[0]["two_picks"][0].get("frozen_source") == "live_model"
+            # frozen_missing ahora es False porque hay picks del modelo en vivo
+            assert games[0]["frozen_missing"] is False
         finally:
             db.close()
 
