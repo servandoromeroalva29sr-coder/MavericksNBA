@@ -1163,7 +1163,7 @@ def select_two_picks(rows: List[Dict[str, Any]],
         ]
         total = max(total_candidates, key=lambda row: float(row.get("prob") or 0.0), default=None)
         if total is not None:
-            total = {**total, "informational": True}
+            total = {**total, "informational": True, "pool": "goles"}
             total["pick_status"] = (
                 "Total obligatorio · Cuota/EV pendiente"
                 if total.get("odds") is None
@@ -1180,7 +1180,8 @@ def select_two_picks(rows: List[Dict[str, Any]],
         ]
         total = max(any_candidates, key=lambda row: float(row.get("prob") or 0.0), default=None)
         if total is not None:
-            total = {**total, "informational": True}
+            total = {**total, "informational": True,
+                     "pool": "goles" if str(total.get("market") or "") in GOALS_MARKETS else "resultado"}
             total["pick_status"] = (
                 "Modelo sin cuota (Informativo)"
                 if total.get("odds") is None
@@ -1208,9 +1209,13 @@ def select_two_picks(rows: List[Dict[str, Any]],
     if secondary is not None and secondary.get("action") == "veto":
         secondary = None
     if secondary is not None and secondary.get("ev_pct") is not None and float(secondary["ev_pct"]) <= 0:
-        secondary = {**secondary, "informational": True, "pick_status": "Secundario · Informativo (-EV)"}
+        secondary = {**secondary, "informational": True,
+                     "pool": "goles" if str(secondary.get("market") or "") in GOALS_MARKETS else "resultado",
+                     "pick_status": "Secundario · Informativo (-EV)"}
     elif secondary is not None and secondary.get("odds") is None:
-        secondary = {**secondary, "informational": True, "pick_status": "Secundario · Cuota/EV pendiente"}
+        secondary = {**secondary, "informational": True,
+                     "pool": "goles" if str(secondary.get("market") or "") in GOALS_MARKETS else "resultado",
+                     "pick_status": "Secundario · Cuota/EV pendiente"}
     return [total] + ([secondary] if secondary else [])
 
 

@@ -3111,8 +3111,8 @@ body[data-density-nba="compact"] .sc-quarters { display: none !important; }
 }
 
 /* ---- Fútbol (distribucion FotMob: jornada, tarjetas y acordeon) ---- */
-.football-date-nav { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-.football-date-btn { width: 34px; height: 34px; border-radius: 50%; background: #21174f; color: #b8aee0; border: 1px solid #2c1f5e; font-size: 20px; line-height: 1; cursor: pointer; flex: 0 0 auto; }
+.football-date-nav { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; overflow-x: auto; }
+.football-date-btn { width: auto; height: 34px; min-width: 34px; padding: 0 10px; border-radius: 50%; background: #21174f; color: #b8aee0; border: 1px solid #2c1f5e; font-size: 13px; line-height: 1; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
 .football-date-btn:hover { border-color: #ff2a85; color: #8be86b; }
 .football-date-label { flex: 0 0 auto; min-width: 104px; background: transparent; border: 0; color: #f5f2ff; font-size: 14px; font-weight: 700; cursor: pointer; text-transform: capitalize; }
 .football-filtersbar { background: #150f33; border: 1px solid #261a52; border-radius: 14px; padding: 10px 12px; margin-bottom: 14px; }

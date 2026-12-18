@@ -2787,10 +2787,10 @@
       const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
       const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
       const noOdds = p.odds == null;
-      const oddsTxt = noOdds ? "sin cuota" : Number(p.odds).toFixed(2);
-      const evTxt = noOdds ? "Modelo sin cuota (Informativo)" : `<span class="${cls}">EV ${ev}</span>`;
+      const oddsTxt = noOdds ? "Sin cuota de mercado" : Number(p.odds).toFixed(2);
+      const evTxt = noOdds ? "EV pendiente" : `<span class="${cls}">EV ${ev}</span>`;
       const actionCls = String(p.action || "").toLowerCase() === "veto" ? "football-action-veto" : "";
-      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${oddsTxt} · ${evTxt}</div><div class="football-pick-action ${actionCls}">${noOdds ? "Modelo sin cuota" : esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
+      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · ${oddsTxt} · ${evTxt}</div><div class="football-pick-action ${actionCls}">${noOdds ? "Modelo sin cuota" : esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
     }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.36 / −278 y EV; BTTS puede salir por modelo ≥60% sin cuota).</div>`;
     const p1x2 = (a.markets && a.markets["1X2"]) || {};
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
