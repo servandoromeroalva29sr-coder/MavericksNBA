@@ -2489,7 +2489,10 @@
   let footballChipsBuilt = false;
   let footballMatches = [];
   let footballComp = "";
-  let footballDate = dateKey();
+  let footballDate = (() => {
+    const q = new URLSearchParams(location.search).get("date");
+    return /^\d{4}-\d{2}-\d{2}$/.test(q || "") ? q : dateKey();
+  })();
   let footballTomorrow = false;
   let footballLiveOnly = false;
   let footballByTime = true;
@@ -2783,15 +2786,16 @@
       const pool = (!a.pick && a.reanalysis) ? `Reevaluación · ${poolBase}` : `${poolBase}${a.pick_frozen ? " · Congelado" : ""}`;
       const stake = p.stake_units ? ` · Stake ${Number(p.stake_units).toFixed(2)}u` : "";
       const reasonsHtml = (p.reasons || []).map((r) => `<div class="football-pick-reason">· ${esc(r)}</div>`).join("");
-      const noOddsBtts = p.market === "BTTS" && p.odds == null;
-      const oddsTxt = noOddsBtts ? "sin cuota requerida" : (p.odds ?? "pendiente");
-      const evTxt = noOddsBtts ? "análisis BTTS del modelo" : `<span class="${cls}">EV ${ev}</span>`;
-      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${oddsTxt} · ${evTxt}</div><div class="football-pick-action">${esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
+      const noOdds = p.odds == null;
+      const oddsTxt = noOdds ? "sin cuota" : Number(p.odds).toFixed(2);
+      const evTxt = noOdds ? "Modelo sin cuota (Informativo)" : `<span class="${cls}">EV ${ev}</span>`;
+      const actionCls = String(p.action || "").toLowerCase() === "veto" ? "football-action-veto" : "";
+      return `<div class="football-pick-card"><div class="football-pick-pool">${pool}</div><div class="football-pick-label">${esc(footballPickLabel(p, a))}</div><div class="football-pick-meta">Prob. ${(Number(p.prob || 0) * 100).toFixed(1)}% · Cuota ${oddsTxt} · ${evTxt}</div><div class="football-pick-action ${actionCls}">${noOdds ? "Modelo sin cuota" : esc(p.action || "")}${stake}</div>${reasonsHtml}</div>`;
     }).join("") : `<div class="football-detail-lambda">Sin pick con valor tras filtros (cuota ≥1.36 / −278 y EV; BTTS puede salir por modelo ≥60% sin cuota).</div>`;
     const p1x2 = (a.markets && a.markets["1X2"]) || {};
     const bar = `<div class="football-probbar"><span class="fb-home" style="width:${(p1x2.home || 0) * 100}%"></span><span class="fb-draw" style="width:${(p1x2.draw || 0) * 100}%"></span><span class="fb-away" style="width:${(p1x2.away || 0) * 100}%"></span></div><div class="football-probbar-labels"><span>${esc(a.match.home)} ${((p1x2.home || 0) * 100).toFixed(0)}%</span><span>Empate ${((p1x2.draw || 0) * 100).toFixed(0)}%</span><span>${esc(a.match.away)} ${((p1x2.away || 0) * 100).toFixed(0)}%</span></div>`;
     const stTxt = a.match.status && String(a.match.status).toLowerCase().includes("final") ? "Final"
-      : a.match.clock || a.match.status_detail ? `En vivo · ${esc(a.match.clock || a.match.status_detail)}` : "Programado";
+      : footballIsLive(a.match) ? `En vivo · ${esc(a.match.clock || a.match.status_detail || "")}` : "Programado";
     const audit = a.audit || {};
     const auditLine = audit.settled_total ? `<div class="football-audit-note">Auditoría ${esc(audit.competition || "")}: n=${audit.settled_total}${audit.avg_clv_pct != null ? ` · CLV ${audit.avg_clv_pct > 0 ? "+" : ""}${Number(audit.avg_clv_pct).toFixed(1)}%` : ""}${audit.pick_breaker && audit.pick_breaker.status === "triggered" ? " · precaución: stake reducido" : audit.pick_breaker && audit.pick_breaker.status === "caution" ? " · precaución" : ""}</div>` : "";
     return `<div class="football-detail-head"><div class="football-detail-comp">${esc(a.match.competition)} · ${esc(footballDateTimeLabel(a.match.date))} · ${stTxt}</div><div class="football-detail-teams"><span class="football-detail-team">${footballLogoHtml(a.match.home, a.match.home_logo, a.match.home_team_id)}<span>${esc(a.match.home)}</span></span><span class="football-vs">vs</span><span class="football-detail-team">${footballLogoHtml(a.match.away, a.match.away_logo, a.match.away_team_id)}<span>${esc(a.match.away)}</span></span></div><div class="football-detail-lambda">Goles esperados λ ${a.lambdas.home} - ${a.lambdas.away}</div></div>${bar}<div class="football-picks">${cards}</div>${auditLine}`;

@@ -1159,6 +1159,7 @@ def select_two_picks(rows: List[Dict[str, Any]],
             and row.get("selection") in ("over", "under")
             and row.get("line") is not None
             and 0.0 < float(row.get("prob") or 0.0) < 1.0
+            and str(row.get("action") or "").lower() != "veto"
         ]
         total = max(total_candidates, key=lambda row: float(row.get("prob") or 0.0), default=None)
         if total is not None:
@@ -1170,17 +1171,19 @@ def select_two_picks(rows: List[Dict[str, Any]],
             )
     if total is None:
         # Fallback amplio: sin candidato Total/OU valido, tomar el mejor
-        # candidato de CUALQUIER mercado como pick primario informativo.
+        # candidato de CUALQUIER mercado (excluyendo veto) como pick primario
+        # informativo. Nunca se muestra un pick con action="veto" como principal.
         any_candidates = [
             row for row in rows
             if 0.0 < float(row.get("prob") or 0.0) < 1.0
+            and str(row.get("action") or "").lower() != "veto"
         ]
         total = max(any_candidates, key=lambda row: float(row.get("prob") or 0.0), default=None)
         if total is not None:
             total = {**total, "informational": True}
             total["pick_status"] = (
-                "Modelo en vivo · Sin valor estricto"
-                if total.get("ev_pct") is None or float(total.get("ev_pct") or 0.0) <= 0
+                "Modelo sin cuota (Informativo)"
+                if total.get("odds") is None
                 else "Modelo en vivo · Informativo (-EV)"
             )
         if total is None:
@@ -1198,7 +1201,10 @@ def select_two_picks(rows: List[Dict[str, Any]],
         steam_map=steam_map, ctx=ctx,
     )
     if secondary is None:
-        secondary = max(secondary_rows, key=lambda row: float(row.get("prob") or 0.0), default=None)
+        secondary = max(
+            [r for r in secondary_rows if str(r.get("action") or "").lower() != "veto"],
+            key=lambda row: float(row.get("prob") or 0.0), default=None,
+        )
     if secondary is not None and secondary.get("action") == "veto":
         secondary = None
     if secondary is not None and secondary.get("ev_pct") is not None and float(secondary["ev_pct"]) <= 0:
