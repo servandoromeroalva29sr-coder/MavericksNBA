@@ -1201,7 +1201,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "label": label,
                 "line": c["line"],
                 "prob": c["prob"],
-                "odds": c.get("odds"),
+                "odds": _round_odds(c.get("odds")),
                 "ev_pct": c["ev_pct"],
                 "odds_missing": bool(c.get("odds_missing") or c.get("odds") is None),
                 "informational": c["ev_pct"] is None or float(c["ev_pct"]) <= 0,
@@ -1252,7 +1252,7 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 return {
                     "market": market, "selection": sel, "label": label_v,
                     "line": line, "prob": prob_value,
-                    "odds": odds_value, "ev_pct": ev_value,
+                    "odds": _round_odds(odds_value), "ev_pct": ev_value,
                     "odds_missing": odds_value is None,
                     "informational": ev_value is None or ev_value <= 0,
                     "frozen": True,
