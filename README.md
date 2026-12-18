@@ -189,3 +189,60 @@ bake del día, la web sirve picks desde el snapshot en memoria de la
 fase pre-partido (TTL por fecha, solo lectura).
 
 Tests: `python -m pytest tests/test_nhl.py -v`
+
+## Deploy en PythonAnywhere (cuenta volker, plan gratuito Beginner)
+
+1. Clonar el repo y descargar bases slim (Git LFS):
+
+```bash
+cd /home/volker
+git clone https://github.com/servandoromeroalva29sr-coder/MavericksNBA.git MAVERICKS
+cd MAVERICKS
+git lfs install && git lfs pull
+```
+
+2. Crear virtualenv e instalar dependencias:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements-pythonanywhere.txt
+```
+
+3. En la pestaña **Web** de PythonAnywhere:
+
+- **WSGI file:** `/var/www/volker_pythonanywhere_com_wsgi.py` (contenido en `pythonanywhere_wsgi.py`)
+- **Working directory:** `/home/volker/MAVERICKS`
+- **Python version:** 3.12
+- **Variables de entorno:**
+  - `MAVERICKS_READ_ONLY=1`
+  - `MAVERICKS_TZ=America/Caracas`
+  - `MAVERICKS_NO_BACKUP=1`
+  - `MAVERICKS_DB=/home/volker/MAVERICKS/nba_slim.db`
+  - `MAVERICKS_NHL_DB=/home/volker/MAVERICKS/nhl_slim.db`
+  - `MAVERICKS_FOOTBALL_DB=/home/volker/MAVERICKS/football_slim.db`
+
+4. El script `deploy_pythonanywhere.sh` resume los comandos de consola (copiar y pegar).
+
+5. Modo offline: el plan gratuito bloquea llamadas salientes a ESPN/OddsAPI. La app lee solo las bases slim horneadas por GitHub Actions y nunca intenta consultar internet en vivo. Sin cuotas reales, se muestra `Sin cuota de mercado / EV pendiente` con badge `Modelo sin cuota (Informativo)`.
+
+## Uso en local (Windows)
+
+Solo hay que hacer doble clic en **`INICIAR_MAVERICKS.bat`**:
+
+- Activa el entorno virtual `.venv`
+- Configura `MAVERICKS_TZ=America/Caracas`
+- Ejecuta `git pull --rebase origin main` + `git lfs pull` (si falla por cambios locales, avisa y continúa)
+- Levanta `web_app.py` en el puerto **8765** (`http://127.0.0.1:8765/`)
+- Abre automáticamente el navegador
+- Muestra la IP local para acceder desde el móvil en la misma Wi-Fi (`http://<IP-LOCAL>:8765/`)
+
+Para detener el servidor si queda colgado: **`DETENER_MAVERICKS.bat`**.
+
+Notas:
+- No requiere `MAVERICKS_READ_ONLY=1` (los refrescos en vivo funcionan).
+- Puerto configurable con la variable de entorno `PORT` (default `8765`).
+- El acceso desde móvil en LAN está soportado porque el servidor hace bind a `0.0.0.0`.
+
+## Producción (Render)
