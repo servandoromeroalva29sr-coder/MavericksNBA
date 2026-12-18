@@ -199,6 +199,34 @@ def test_select_two_picks_keeps_informative_total_and_secondary():
     assert picks[1]["market"] == "1X2"
 
 
+def test_select_two_picks_fallback_when_no_strict_candidate():
+    """Sin candidato que pase el filtro estricto (EV>=3, cuota>=1.36, edge>=1.5),
+    select_two_picks debe devolver al menos 1 pick marcado como informativo
+    en lugar de lista vacia."""
+    from football_engine import select_two_picks
+    # Todos los candidatos fallan el filtro estricto: EV bajo, cuota <1.36, edge insuficiente, veto
+    rows = [
+        {"market": "OU", "selection": "over", "line": 2.5, "prob": 0.45, "odds": 2.0,
+         "ev_pct": 1.0, "action": "allow", "edge_cons_pp": 0.5},  # EV < 3, edge < 1.5
+        {"market": "OU", "selection": "under", "line": 2.5, "prob": 0.55, "odds": 1.25,
+         "ev_pct": 5.0, "action": "allow", "edge_cons_pp": 2.0},  # cuota < 1.36
+        {"market": "1X2", "selection": "home", "prob": 0.60, "odds": 1.50, "ev_pct": 2.0,
+         "edge_cons_pp": 1.0, "action": "allow"},  # EV < 3, edge < 1.5
+        {"market": "1X2", "selection": "away", "prob": 0.30, "odds": 3.00, "ev_pct": -10.0,
+         "edge_cons_pp": 0.5, "action": "veto"},  # veto
+        {"market": "BTTS", "selection": "yes", "prob": 0.50, "odds": None, "ev_pct": None,
+         "edge_cons_pp": None, "action": "allow"},  # BTTS sin cuota pero prob < 60%
+    ]
+    picks = select_two_picks(rows)
+    assert len(picks) >= 1, f"esperaba al menos 1 pick, obtuvo {len(picks)}"
+    # El pick primario debe estar marcado como informativo
+    assert picks[0]["informational"] is True
+    assert picks[0]["pick_status"] is not None
+    assert "Informativo" in picks[0]["pick_status"] or "Sin valor estricto" in picks[0]["pick_status"]
+    # Maximo 2 picks
+    assert len(picks) <= 2
+
+
 def test_espn_parsers():
     from football_connectors import parse_scoreboard, parse_summary_odds
     payload = {"events": [{

@@ -1169,11 +1169,28 @@ def select_two_picks(rows: List[Dict[str, Any]],
                 else "Total obligatorio · Informativo (-EV)"
             )
     if total is None:
-        return []
+        # Fallback amplio: sin candidato Total/OU valido, tomar el mejor
+        # candidato de CUALQUIER mercado como pick primario informativo.
+        any_candidates = [
+            row for row in rows
+            if 0.0 < float(row.get("prob") or 0.0) < 1.0
+        ]
+        total = max(any_candidates, key=lambda row: float(row.get("prob") or 0.0), default=None)
+        if total is not None:
+            total = {**total, "informational": True}
+            total["pick_status"] = (
+                "Modelo en vivo · Sin valor estricto"
+                if total.get("ev_pct") is None or float(total.get("ev_pct") or 0.0) <= 0
+                else "Modelo en vivo · Informativo (-EV)"
+            )
+        if total is None:
+            return []
 
+    _total_key = (str(total.get("market") or ""), str(total.get("selection") or ""))
     secondary_rows = [
         row for row in rows
-        if row.get("market") != "OU"
+        if (str(row.get("market") or ""), str(row.get("selection") or "")) != _total_key
+        and row.get("market") != "OU"
         and 0.0 < float(row.get("prob") or 0.0) < 1.0
     ]
     secondary = select_top_pick(
