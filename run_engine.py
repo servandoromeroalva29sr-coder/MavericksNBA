@@ -327,8 +327,9 @@ def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = F
             # No pisar una predicción ya congelada (bake previo o recuperada).
             _existing_pred = nhl_db.get_prediction(conn, game["game_id"])
             _st_low_r = str(game.get("status") or "").lower()
-            _eligible_re = bool(reanalyze and (_st_low_r == "scheduled"
-                                               or (include_live and ("progress" in _st_low_r or _st_low_r == "live"))))
+            _is_scheduled = _st_low_r == "scheduled"
+            _is_live = "progress" in _st_low_r or _st_low_r == "live"
+            _eligible_re = bool(reanalyze and (_is_scheduled or (include_live and _is_live)))
             _skip_overwrite = bool(_existing_pred and _existing_pred.get("is_frozen")) and not _eligible_re
             _prev_picks_re = []
             if reanalyze and _existing_pred:
@@ -346,6 +347,20 @@ def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = F
                     _existing_features = _json_runner.loads(_existing_pred.get("features_json") or "{}") or {}
                 except Exception:
                     _existing_features = {}
+            # is_frozen: 1 para pre-game (scheduled) o skip_overwrite; 0 para live reanalyze
+            _is_frozen_val = 1 if (_skip_overwrite or _is_scheduled) else 0
+            # frozen_source: bake para scheduled, live_reanalyze para live reanalize, None para otros
+            if _skip_overwrite:
+                _frozen_src = _existing_pred.get("frozen_source")
+            elif _is_scheduled:
+                _frozen_src = "bake"
+            elif _is_live and include_live and reanalyze:
+                _frozen_src = "live_reanalyze"
+            else:
+                _frozen_src = None
+            _frozen_at = ((_existing_pred.get("frozen_at") if _skip_overwrite else None)
+                          or (datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
+                              if _is_scheduled else None))
             nhl_db.save_prediction(conn, {
                 "game_id": game["game_id"],
                 "exp_home_goals": analysis["projection"]["exp_home_goals"],
@@ -369,14 +384,9 @@ def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = F
                 "ev_basis": "offered" if odds else None,
                 "metrics_source": analysis.get("metrics_source"),
                 "model_version": analysis.get("model_version"),
-                # Al hornear en pre-partido la predicción nace congelada.
-                "is_frozen": 1 if (_skip_overwrite or _eligible_re or str(game.get("status") or "").lower() == "scheduled") else 0,
-                "frozen_source": (_existing_pred.get("frozen_source") if _skip_overwrite
-                                  else "reanalyze" if _eligible_re
-                                  else "bake" if str(game.get("status") or "").lower() == "scheduled" else None),
-                "frozen_at": ((_existing_pred.get("frozen_at") if _skip_overwrite else None)
-                              or (datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
-                                  if str(game.get("status") or "").lower() == "scheduled" else None)),
+                "is_frozen": _is_frozen_val,
+                "frozen_source": _frozen_src,
+                "frozen_at": _frozen_at,
             })
             # Re-guardar porteros con GSAx/delta ya calculados por el motor.
             for _side, _abbr, _stats in (
