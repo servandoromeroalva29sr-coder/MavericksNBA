@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 *.db*
 !football_analytics.db
+!nba_slim.db
+!nhl_slim.db
+!football_slim.db
 *.db.backup*
 *.db-shm
 *.db-wal

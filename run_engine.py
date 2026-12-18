@@ -85,11 +85,13 @@ def backfill_l5() -> None:
 def export_nba_slim(src_path=None, dest_path=None):
     """Exporta nba_slim.db liviana (mismo criterio que publicar_slim.ps1).
 
-    Copia la BD NBA, conserva solo tablas esenciales, deduplica
-    injuries_log al último snapshot por juego/jugador y hace VACUUM.
+    Copia la BD NBA, conserva solo tablas esenciales, poda juegos antiguos
+    (últimos 45 días), deduplica injuries_log al último snapshot por
+    juego/jugador y hace VACUUM.
     Lo usa el bake diario (GitHub Actions) para que Render READ_ONLY
     arranque con predicciones pre-partido persistidas."""
     import shutil
+    from datetime import date, timedelta
     from pathlib import Path
 
     src = Path(src_path or DB_PATH)
@@ -104,6 +106,7 @@ def export_nba_slim(src_path=None, dest_path=None):
     shutil.copy2(src, dest)
     conn = sqlite3.connect(str(dest))
     try:
+        cutoff = (date.today() - timedelta(days=45)).isoformat()
         essential = {"games", "market_lines", "market_lines_history", "predictions",
                      "teams", "team_stats", "daily_top3", "daily_parlay", "parlays",
                      "model_weights", "ruleset_versions", "settings_meta",
@@ -115,10 +118,88 @@ def export_nba_slim(src_path=None, dest_path=None):
                 continue
             if t not in essential:
                 conn.execute(f"DROP TABLE IF EXISTS {t}")
+        # Poda juegos antiguos (slim solo necesita ventana reciente)
+        conn.execute(
+            "DELETE FROM predictions WHERE game_id IN"
+            " (SELECT game_id FROM games WHERE game_date < ?)", (cutoff,))
+        conn.execute(
+            "DELETE FROM market_lines WHERE game_id IN"
+            " (SELECT game_id FROM games WHERE game_date < ?)", (cutoff,))
+        conn.execute(
+            "DELETE FROM market_lines_history WHERE game_id IN"
+            " (SELECT game_id FROM games WHERE game_date < ?)", (cutoff,))
+        conn.execute(
+            "DELETE FROM injuries_log WHERE game_id IN"
+            " (SELECT game_id FROM games WHERE game_date < ?)", (cutoff,))
+        conn.execute(
+            "DELETE FROM training_samples WHERE game_date < ?", (cutoff,))
+        conn.execute("DELETE FROM games WHERE game_date < ?", (cutoff,))
         if "injuries_log" in tables:
             conn.execute(
                 "DELETE FROM injuries_log WHERE id NOT IN"
                 " (SELECT MAX(id) FROM injuries_log GROUP BY game_id, player_name, team_abbr)")
+        conn.commit()
+        conn.isolation_level = None
+        conn.execute("VACUUM")
+        ok = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        assert ok == "ok", f"integrity_check: {ok}"
+    finally:
+        conn.close()
+    return dest
+
+
+def export_football_slim(src_path=None, dest_path=None):
+    """Exporta football_slim.db liviana para Render READ_ONLY.
+
+    Criterio idéntico al slim NHL/NBA: solo tablas esenciales, poda de
+    partidos antiguos (últimos 45 días), VACUUM. No toca la BD completa.
+    """
+    import shutil
+    from datetime import date, timedelta
+    from pathlib import Path
+
+    from football_db import resolve_db_path as _fb_resolve
+
+    src = Path(src_path or _fb_resolve())
+    dest = Path(dest_path or (Path(__file__).resolve().parent / "football_slim.db"))
+    _src_conn = sqlite3.connect(str(src))
+    try:
+        _src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    finally:
+        _src_conn.close()
+    if dest.exists():
+        dest.unlink()
+    shutil.copy2(src, dest)
+    conn = sqlite3.connect(str(dest))
+    try:
+        cutoff = (date.today() - timedelta(days=45)).isoformat()
+        essential = {"matches", "prediction_snapshots", "picks", "pick_settlements",
+                     "match_metrics", "teams", "team_metrics",
+                     "standings", "model_weights", "settings_meta"}
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
+        for t in tables:
+            if t == "sqlite_sequence":
+                continue
+            if t.startswith("tactical_") or t == "tactical_chunks_fts" or t == "tactical_vec":
+                continue
+            if t not in essential:
+                conn.execute(f"DROP TABLE IF EXISTS {t}")
+        # Poda partidos antiguos (a través de prediction_snapshots)
+        conn.execute(
+            "DELETE FROM picks WHERE snapshot_id IN"
+            " (SELECT id FROM prediction_snapshots WHERE match_id IN"
+            "  (SELECT id FROM matches WHERE substr(match_date,1,10) < ?))", (cutoff,))
+        conn.execute(
+            "DELETE FROM pick_settlements WHERE pick_id IN"
+            " (SELECT p.id FROM picks p"
+            "  JOIN prediction_snapshots sn ON sn.id=p.snapshot_id"
+            "  WHERE sn.match_id IN"
+            "   (SELECT id FROM matches WHERE substr(match_date,1,10) < ?))", (cutoff,))
+        conn.execute(
+            "DELETE FROM match_metrics WHERE match_id IN"
+            " (SELECT id FROM matches WHERE substr(match_date,1,10) < ?)", (cutoff,))
+        conn.execute("DELETE FROM matches WHERE substr(match_date,1,10) < ?", (cutoff,))
         conn.commit()
         conn.isolation_level = None
         conn.execute("VACUUM")
@@ -506,3 +587,5 @@ if __name__ == "__main__":
         if "--slim" in sys.argv and not _is_reanalyze:
             _dest = export_nba_slim()
             print(f"=== NBA SLIM exportada: {_dest} ===")
+            _dest_fb = export_football_slim()
+            print(f"=== FÚTBOL SLIM exportada: {_dest_fb} ===")

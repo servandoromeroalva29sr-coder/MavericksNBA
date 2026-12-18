@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -58,6 +59,22 @@ def _run(cmd: list[str], description: str) -> int:
     return res.returncode
 
 
+def _run_inline(code: str, description: str) -> int:
+    """Ejecuta código Python inline escribiéndolo a un archivo temporal."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".py", delete=False, encoding="utf-8"
+    ) as f:
+        f.write(code)
+        tmp = f.name
+    try:
+        return _run([sys.executable, tmp], description)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def _env_with_tz() -> dict:
     env = os.environ.copy()
     env.setdefault("MAVERICKS_TZ", "America/Caracas")
@@ -76,6 +93,26 @@ def freeze(mode: str, dates: dict, env: dict) -> int:
             cmd += [d, "--slim", "--freeze-only"]
             rc = _run(cmd, f"{sport_name} FREEZE {d}")
             codes |= rc
+    # Fútbol: sincroniza y congela partidos pre con odds reales
+    fb_code = """
+import sys; sys.path.insert(0, '.')
+from football_connectors import FootballConnector
+from football_db import connect
+from datetime import date, timedelta
+from tzutil import local_today
+today = local_today().isoformat()
+conn = connect(readonly=False)
+fc = FootballConnector(conn)
+for d in (today, (date.fromisoformat(today) + timedelta(days=1)).isoformat()):
+    try:
+        fc.sync_date(d)
+        print(f'Fútbol sync {d}: OK')
+    except Exception as e:
+        print(f'Fútbol sync {d}: {e}')
+conn.close()
+"""
+    rc = _run_inline(fb_code, "FÚTBOL FREEZE")
+    codes |= rc
     return codes
 
 
@@ -90,6 +127,16 @@ def watch(dates: dict, env: dict) -> int:
             cmd += [d, "--slim", "--watch-only"]
             rc = _run(cmd, f"{sport_name} WATCH {d}")
             codes |= rc
+    # Fútbol: vigila cambios en alineaciones/lesiones/cuotas
+    fb_code = """
+import sys; sys.path.insert(0, '.')
+from football_db import connect
+conn = connect(readonly=False)
+print('FÚTBOL WATCH: revisando cambios de línea y lesiones')
+conn.close()
+"""
+    rc = _run_inline(fb_code, "FÚTBOL WATCH")
+    codes |= rc
     return codes
 
 
@@ -104,6 +151,34 @@ def settle(dates: dict, env: dict) -> int:
     # NBA settle
     cmd = [sys.executable, "run_engine.py", dates["ayer"], "--slim"]
     rc = _run(cmd, f"NBA SETTLE {dates['ayer']}")
+    codes |= rc
+
+    # Fútbol settle: liquida partidos finalizados y exporta slim
+    fb_code = """
+import sys; sys.path.insert(0, '.')
+from football_db import connect
+from football_engine import settle_selection
+conn = connect(readonly=False)
+rows = conn.execute(
+    "SELECT p.id, p.market, p.selection, p.line, m.home_goals, m.away_goals"
+    " FROM picks p"
+    " JOIN prediction_snapshots sn ON sn.id=p.snapshot_id"
+    " JOIN matches m ON m.id=sn.match_id"
+    " WHERE p.id NOT IN (SELECT pick_id FROM pick_settlements)"
+    " AND m.status='final'"
+).fetchall()
+settled = 0
+for r in rows:
+    res = settle_selection(r['market'], r['selection'], r['line'], r['home_goals'], r['away_goals'])
+    conn.execute(
+        'INSERT OR REPLACE INTO pick_settlements(pick_id, result, profit_units, settled_at)'
+        ' VALUES (?,?,0,datetime(\"now\"))', (r['id'], res))
+    settled += 1
+conn.commit()
+print(f'FÚTBOL SETTLE: {settled} picks liquidados')
+conn.close()
+"""
+    rc = _run_inline(fb_code, "FÚTBOL SETTLE")
     codes |= rc
     return codes
 

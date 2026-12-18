@@ -266,3 +266,37 @@ class TestPickLabels:
             assert p.get("frozen") is False
             assert p.get("frozen_source") == "live_reanalyze"
             assert p.get("informational") is True
+
+
+# ---------------------------------------------------------------------------
+# Test: cobertura de los 3 deportes en el pipeline
+# ---------------------------------------------------------------------------
+
+class TestPipelineCoverage:
+    def test_pipeline_covers_nba_nhl_football(self):
+        """El pipeline incluye steps para NBA, NHL y Fútbol."""
+        from scripts.auto_pipeline import freeze, watch, settle
+        import inspect
+        src = inspect.getsource(freeze) + inspect.getsource(watch) + inspect.getsource(settle)
+        assert "NBA" in src, "freeze/watch/settle debe incluir NBA"
+        assert "NHL" in src, "freeze/watch/settle debe incluir NHL"
+        assert "FÚTBOL" in src or "Fútbol" in src or "futbol" in src.lower(), \
+            "freeze/watch/settle debe incluir Fútbol"
+
+    def test_football_slim_export_exists(self):
+        """export_football_slim está disponible en run_engine."""
+        from run_engine import export_football_slim
+        assert callable(export_football_slim)
+
+    def test_slim_size_under_threshold(self):
+        """Ningún slim supera 60 MB."""
+        import os
+        from pathlib import Path
+        limit_mb = 60
+        for fname in ("nba_slim.db", "nhl_slim.db", "football_slim.db"):
+            p = Path(fname)
+            if not p.exists():
+                continue
+            size_mb = p.stat().st_size / (1024 * 1024)
+            assert size_mb <= limit_mb, f"{fname}={size_mb:.1f} MB supera {limit_mb} MB"
+

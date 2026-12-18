@@ -1,2 +1,4 @@
 nba_slim.db filter=lfs diff=lfs merge=lfs -text
+nhl_slim.db filter=lfs diff=lfs merge=lfs -text
+football_slim.db filter=lfs diff=lfs merge=lfs -text
 *.sh text eol=lf

@@ -52,7 +52,7 @@ jobs:
           python - <<'EOF'
           import sqlite3, sys
           from pathlib import Path
-          for fname in ("nba_slim.db", "nhl_slim.db"):
+          for fname in ("nba_slim.db", "nhl_slim.db", "football_slim.db"):
               p = Path(fname)
               if not p.exists():
                   print(f"FALTA {fname}")
@@ -65,13 +65,32 @@ jobs:
           print("Validación SQLite: PASS")
           EOF
 
+      - name: Check slim sizes (<=60 MB)
+        run: |
+          python - <<'EOF'
+          import sys
+          from pathlib import Path
+          limit_mb = 60
+          for fname in ("nba_slim.db", "nhl_slim.db", "football_slim.db"):
+              p = Path(fname)
+              if not p.exists():
+                  continue
+              size_mb = p.stat().st_size / (1024 * 1024)
+              status = "OK" if size_mb <= limit_mb else "DEMASIADO GRANDE"
+              print(f"{fname}: {size_mb:.1f} MB [{status}]")
+              if size_mb > limit_mb:
+                  print(f"  ALERTA: {fname} supera {limit_mb} MB")
+                  sys.exit(1)
+          print("Validación de tamaños: PASS")
+          EOF
+
       - name: Commit and push slim DBs
         env:
           MAVERICKS_TZ: America/Caracas
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nba_slim.db nhl_slim.db logs/reanalyze_audit.jsonl 2>/dev/null || true
+          git add nba_slim.db nhl_slim.db football_slim.db logs/reanalyze_audit.jsonl 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "No hay cambios que commitear."
           else
