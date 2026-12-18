@@ -60,6 +60,12 @@
   const sgn = (v, d=1, s="") => { const x=Number(v); return !Number.isFinite(x) ? "—" : `${x>0?"+":""}${x.toFixed(d)}${s}`; };
   const american = (dec, inp) => {
     if (inp) return inp;
+    if (typeof dec === "string") {
+      const t = dec.trim();
+      if (!t) return "—";
+      // Cuota ya formateada en americano: nunca reconvertir (+149 -> +14800).
+      if (/^[+-]\d+$/.test(t)) return t;
+    }
     const o = Number(dec);
     if (!Number.isFinite(o) || o <= 1) return "—";
     return o >= 2 ? `+${Math.round((o-1)*100)}` : `${Math.round(-100/(o-1))}`;
@@ -733,7 +739,7 @@
       awayRow.querySelector(".team-name").textContent = teamFullName(g.away);
       awayRow.querySelector(".team-record").textContent = (g.away_wins + g.away_losses) > 0 ? `${g.away_wins}-${g.away_losses}` : "—";
       const aSpread = awayRow.querySelector(".odds-cell.spread");
-      aSpread.innerHTML = `<label>SPR</label><b>${hasSpread ? `${g.away} ${sgn(-g.spread_line)}` : "Sin línea"}</b>${g.spread_odds ? `<i class="odds">${american(g.spread_odds)}</i>` : ""}`;
+      aSpread.innerHTML = `<label>SPR</label><b>${hasSpread ? `${g.away} ${sgn(-g.spread_line)}` : "Sin línea"}</b>${(g.spread_away_odds ?? g.spread_odds) ? `<i class="odds">${american(g.spread_away_odds ?? g.spread_odds)}</i>` : ""}`;
       if (hasSpread) aSpread.classList.add("has-line");
       const aMl = awayRow.querySelector(".odds-cell.ml");
       aMl.innerHTML = g.ml_away_odds != null
@@ -752,7 +758,7 @@
       homeRow.querySelector(".team-name").textContent = teamFullName(g.home);
       homeRow.querySelector(".team-record").textContent = (g.home_wins + g.home_losses) > 0 ? `${g.home_wins}-${g.home_losses}` : "—";
       const hSpread = homeRow.querySelector(".odds-cell.spread");
-      hSpread.innerHTML = `<label>SPR</label><b>${hasSpread ? `${g.home} ${sgn(g.spread_line)}` : "Sin línea"}</b>${g.spread_odds ? `<i class="odds">${american(g.spread_odds)}</i>` : ""}`;
+      hSpread.innerHTML = `<label>SPR</label><b>${hasSpread ? `${g.home} ${sgn(g.spread_line)}` : "Sin línea"}</b>${(g.spread_home_odds ?? g.spread_odds) ? `<i class="odds">${american(g.spread_home_odds ?? g.spread_odds)}</i>` : ""}`;
       if (hasSpread) hSpread.classList.add("has-line");
       const hMl = homeRow.querySelector(".odds-cell.ml");
       hMl.innerHTML = g.ml_home_odds != null
@@ -761,7 +767,10 @@
       if (g.ml_home_odds != null) hMl.classList.add("has-line");
       // Total (away row)
       const aTotal = awayRow.querySelector(".odds-cell.total");
-      const ouSideAway = hasTotal && probOver >= probUnder ? "OVER" : hasTotal ? "UNDER" : "Sin línea";
+      const totalPickRow = (g.two_picks || []).find(p => p.market === "total");
+      const totalSelSide = (g.total_pick && g.total_pick.selection) || (totalPickRow && totalPickRow.selection) || ((probOver || 0) >= (probUnder || 0) ? "over" : "under");
+      const totalSideLabel = hasTotal ? String(totalSelSide).toUpperCase() : "Sin línea";
+      const ouSideAway = totalSideLabel;
       aTotal.innerHTML = !hasTotal
         ? `<label>O/U</label><b>Sin línea</b>`
         : (g.total_odds != null
@@ -770,7 +779,7 @@
       if (hasTotal) aTotal.classList.add("has-line");
       // Total (home row)
       const hTotal = homeRow.querySelector(".odds-cell.total");
-      const ouSideHome = hasTotal && probOver >= probUnder ? "OVER" : hasTotal ? "UNDER" : "Sin línea";
+      const ouSideHome = totalSideLabel;
       hTotal.innerHTML = !hasTotal
         ? `<label>O/U</label><b>Sin línea</b>`
         : (g.total_odds != null

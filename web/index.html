@@ -219,7 +219,7 @@
               </div>
               {% endif %}
               <div class="odds-row">
-                {% if _bs.get('market') == 'spread' %}{% elif game.spread_line_num is not none and game.spread_odds %}<span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ game.spread_line_num|format_spread }} <span class="odds-val">{{ game.spread_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">SPREAD</span> · Línea pendiente</span>{% endif %}
+                {% if _bs.get('market') == 'spread' %}{% elif game.away_spread_line_num is not none and game.spread_odds %}<span class="odds-badge"><span class="odds-label">SPREAD</span> {{ game.away.abbr }} {{ game.away_spread_line_num|format_spread }} <span class="odds-val">{{ game.spread_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">SPREAD</span> · Línea pendiente</span>{% endif %}
                 {% if _bs.get('market') == 'total' %}{% elif game.total_line and game.total_line != '—' and game.total_odds %}<span class="odds-badge"><span class="odds-label">TOTAL</span> {{ game.total_pick.side|upper }} {{ game.total_line|nd }} <span class="odds-val">{{ game.total_odds }}</span></span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">TOTAL</span> · Línea pendiente</span>{% endif %}
                 {% if _bs.get('market') == 'ml' %}{% elif game.ml_home_odds and game.ml_away_odds %}<span class="odds-badge"><span class="odds-label">ML</span> {{ game.ml_home_odds }} / {{ game.ml_away_odds }}</span>{% else %}<span class="odds-badge odds-pending"><span class="odds-label">ML</span> · Línea pendiente</span>{% endif %}
               </div>
@@ -572,7 +572,7 @@
             <tr>
               <td class="t-team">{{ gm.away.abbr }} @ {{ gm.home.abbr }}</td>
               <td>
-                {% if gm.spread_line_num is not none %}{{ gm.away.abbr }} {{ gm.spread_line|format_spread }}
+                {% if gm.away_spread_line_num is not none %}{{ gm.away.abbr }} {{ gm.away_spread_line_num|format_spread }}
                 <span class="lm-arrow {{ 'up' if (gm.spread_line_num or 0) < 0 else 'down' }}">{{ '▲' if (gm.spread_line_num or 0) < 0 else '▼' }}</span>{% else %}<span class="odds-pending">Línea pendiente</span>{% endif %}
               </td>
               <td>{% if gm.total_line and gm.total_line != '—' %}{{ gm.total_pick.side|upper }} {{ gm.total_line|nd }}{% else %}<span class="odds-pending">Línea pendiente</span>{% endif %}</td>

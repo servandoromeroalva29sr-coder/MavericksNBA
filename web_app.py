@@ -677,18 +677,34 @@ def _round_odds(value: Any) -> Optional[float]:
 
 
 def _format_odds(decimal_odds: Any) -> str:
-    """Convierte cuota decimal (ej. 1.91) a formato americano (ej. -110, +150)."""
-    try:
-        d = float(decimal_odds)
-    except (TypeError, ValueError):
+    """Convierte cuota decimal (ej. 1.91) a formato americano (ej. -110, +150).
+
+    Si la cuota ya viene formateada como americana (p. ej. '+149', '-110') se
+    devuelve tal cual: evita el doble formateo que convertía '+149' en '+14800'.
+    """
+    if decimal_odds is None:
         return ""
-    if d is None or d <= 1:
+    if isinstance(decimal_odds, str):
+        text = decimal_odds.strip()
+        if not text:
+            return ""
+        if text[0] in "+-" and text[1:].isdigit():
+            return text
+        try:
+            d = float(text)
+        except (TypeError, ValueError):
+            return text
+    else:
+        try:
+            d = float(decimal_odds)
+        except (TypeError, ValueError):
+            return ""
+    if d is None or d <= 1 or d > 100:
         return ""
     if d >= 2.0:
         return f"+{round((d - 1) * 100)}"
-    else:
-        val = -100 / (d - 1)
-        return f"{int(round(val))}"
+    val = -100 / (d - 1)
+    return f"{int(round(val))}"
 
 
 def _none_to_dash(value: Any) -> str:
@@ -811,6 +827,43 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         # desde el análisis read-only para servir los picks del día sin
         # depender de run_engine previo al build. No escribe la BD.
         _pred_stored = pred is not None
+
+        def _parse_json_map(raw: Any) -> Dict[str, Any]:
+            if isinstance(raw, dict):
+                return raw
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    parsed = json.loads(raw)
+                    return parsed if isinstance(parsed, dict) else {}
+                except Exception:
+                    return {}
+            return {}
+
+        _official_odds_map = _parse_json_map(pred.get("odds_json")) if pred else {}
+        _official_ev_map = _parse_json_map(pred.get("ev_json")) if pred else {}
+
+        def _official_odds_for(market: str, selection: str) -> Optional[float]:
+            raw = _official_odds_map.get(f"{market}:{selection}")
+            if isinstance(raw, dict):
+                raw = raw.get("odds")
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                return None
+            return val if val > 1.0 else None
+
+        def _official_ev_for(market: str, selection: str) -> Optional[float]:
+            raw = _official_ev_map.get(f"{market}:{selection}")
+            if isinstance(raw, dict):
+                raw = raw.get("ev", raw.get("ev_pct"))
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                return None
+            if abs(val) <= 1.0:
+                val *= 100.0
+            return round(val, 1)
+
         fallback_analysis = None
         if pred is None:
             _game_dict = {
@@ -888,17 +941,26 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             "SELECT full_name, city FROM teams WHERE abbreviation = ?", (g["away_abbr"],)
         ).fetchone()
 
-        # Líneas desde market_lines (pueden faltar en predictions)
+        # Líneas desde market_lines (pueden faltar en predictions).
+        # El snapshot almacenado manda: si la predicción trae línea, se usa esa
+        # aunque market_lines tenga una línea más nueva (p. ej. en vivo).
         spread_line_row = market_lines.get("spread:home")
         total_line_row = market_lines.get("total:over") or market_lines.get("total:under")
         spread_line = spread_line_row["line"] if spread_line_row else None
         total_line = total_line_row["line"] if total_line_row else None
+        _had_market_total = total_line is not None
+        if pred:
+            if pred.get("spread_line") is not None:
+                spread_line = float(pred.get("spread_line"))
+            if pred.get("total_line") is not None:
+                total_line = float(pred.get("total_line"))
         total_line_is_model = False
-        if total_line is None and pred:
-            total_line = pred.get("total_line")
-            total_line_is_model = total_line is not None
         if total_line is None and pred and pred.get("exp_total") is not None:
             total_line = math.floor(float(pred["exp_total"])) + 0.5
+            total_line_is_model = True
+        elif not _had_market_total and not _pred_stored and total_line is not None:
+            # Sin predicción en BD ni market_lines: la línea total vino de la
+            # sugerencia del modelo calculada en memoria.
             total_line_is_model = True
         home_tt_line_real = (market_lines.get("tt_home:over") or market_lines.get("tt_home:under") or {}).get("line")
         away_tt_line_real = (market_lines.get("tt_away:over") or market_lines.get("tt_away:under") or {}).get("line")
@@ -1096,8 +1158,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             ]:
                 if p is None:
                     continue
-                d = _odds(key)
-                ev = _est_ev(float(p), d, _push_total(total_line))
+                d = _official_odds_for("total", sel) or _odds(key)
+                ev = _official_ev_for("total", sel)
+                if ev is None:
+                    ev = _est_ev(float(p), d, _push_total(total_line))
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 total_candidatos.append({
                     "market": "total", "selection": sel, "line": total_line,
@@ -1110,9 +1174,11 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             for sel, p, key in [("home", home_sp, "spread:home"), ("away", away_sp, "spread:away")]:
                 if p is None:
                     continue
-                d = _odds(key)
+                d = _official_odds_for("spread", sel) or _odds(key)
                 line_val = spread_line if sel == "home" else -spread_line
-                ev = _est_ev(float(p), d, _push_spread(spread_line))
+                ev = _official_ev_for("spread", sel)
+                if ev is None:
+                    ev = _est_ev(float(p), d, _push_spread(spread_line))
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 candidatos.append({
                     "market": "spread", "selection": sel, "line": line_val,
@@ -1125,8 +1191,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             for sel, p, key in [("home", home_ml, "ml:home"), ("away", away_ml, "ml:away")]:
                 if p is None:
                     continue
-                d = _odds(key)
-                ev = _est_ev(float(p), d, 0.0)
+                d = _official_odds_for("ml", sel) or _odds(key)
+                ev = _official_ev_for("ml", sel)
+                if ev is None:
+                    ev = _est_ev(float(p), d, 0.0)
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 candidatos.append({
                     "market": "ml", "selection": sel, "line": None,
@@ -1147,8 +1215,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             for market, sel, p, key, linea in tt_cands:
                 if p is None or linea is None:
                     continue
-                d = _odds(key)
-                ev = _est_ev(float(p), d, _push_total(linea))
+                d = _official_odds_for(market, sel) or _odds(key)
+                ev = _official_ev_for(market, sel)
+                if ev is None:
+                    ev = _est_ev(float(p), d, _push_total(linea))
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 candidatos.append({
                     "market": market, "selection": sel, "line": float(linea),
@@ -1223,25 +1293,28 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             two_picks = []
             # 1) Usar predicción almacenada (fuente oficial horneada en bake)
             if _pred_stored:
-                import json as _json_frozen
+                _frozen_odds_map = _parse_json_map(pred.get("odds_json"))
+                _frozen_ev_map = _parse_json_map(pred.get("ev_json"))
 
-                try:
-                    _frozen_odds_map = _json_frozen.loads(pred.get("odds_json") or "{}") or {}
-                except Exception:
-                    _frozen_odds_map = {}
-                try:
-                    _frozen_ev_map = _json_frozen.loads(pred.get("ev_json") or "{}") or {}
-                except Exception:
-                    _frozen_ev_map = {}
                 def _frozen_pick(market, sel, prob, line, odds_v, ev_v):
-                    if prob is None or line is None:
+                    if prob is None or (line is None and market != "ml"):
                         return None
                     try:
                         prob_value = float(prob)
                         odds_value = float(odds_v) if odds_v is not None else None
-                        ev_value = float(ev_v) if ev_v is not None else None
                     except (TypeError, ValueError):
                         return None
+                    ev_value = None
+                    if ev_v is not None:
+                        if isinstance(ev_v, dict):
+                            ev_v = ev_v.get("ev", ev_v.get("ev_pct"))
+                        try:
+                            ev_value = float(ev_v)
+                            if abs(ev_value) <= 1.0:
+                                ev_value *= 100.0
+                            ev_value = round(ev_value, 1)
+                        except (TypeError, ValueError):
+                            ev_value = None
                     if not 0.0 <= prob_value <= 1.0 or (odds_value is not None and odds_value <= 1.0):
                         return None
                     team_v = g["home_abbr"] if sel == "home" else g["away_abbr"]
@@ -1255,16 +1328,19 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         label_v = f"{team_v} {sel.capitalize()} {line:g}" if line is not None else team_v
                     return {
                         "market": market, "selection": sel, "label": label_v,
+                        "key": f"{market}:{sel}",
                         "line": line, "prob": prob_value,
                         "odds": _round_odds(odds_value), "ev_pct": ev_value,
                         "odds_missing": odds_value is None,
                         "informational": ev_value is None or ev_value <= 0,
                         "frozen": True,
+                        "frozen_source": "stored_prediction",
+                        "market_line": line if market != "ml" else None,
                         "reason": "Pick pre-partido congelado (desde predicción almacenada).",
                     }
 
                 def _stored_pair_picks(market, selections, line, line_key=None):
-                    if line is None:
+                    if market != "ml" and line is None:
                         return []
                     out = []
                     for selection, probability_key, opposite in selections:
@@ -1281,17 +1357,15 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         except (KeyError, TypeError, ValueError, AttributeError):
                             odds_v = None
                         ev_v = _frozen_ev_map.get(key)
-                        if ev_v is not None:
-                            try:
-                                ev_v = round(float(ev_v) * 100.0, 1)
-                            except (TypeError, ValueError):
-                                ev_v = None
                         if ev_v is None:
                             push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
                                 _push_spread(line) if market == "spread" else 0.0
                             )
                             ev_v = _est_ev(prob_v, odds_v, push)
-                        pick_line = -float(line) if market == "spread" and selection == "away" else line
+                        if market == "ml":
+                            pick_line = None
+                        else:
+                            pick_line = -float(line) if market == "spread" and selection == "away" else line
                         candidate = _frozen_pick(market, selection, prob_v, pick_line, odds_v, ev_v)
                         if candidate:
                             out.append(candidate)
@@ -1325,9 +1399,6 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                             _line_frozen = None
                         else:
                             _line_frozen = pred[_line_key] if _line_key in pred.keys() else None
-                        if _market == "ml":
-                            # Moneyline has no line; use the same validated stored pair.
-                            _line_frozen = 0.0
                         _secondary.extend(_stored_pair_picks(_market, _selections, _line_frozen))
                     if _secondary:
                         two_picks.append(max(_secondary, key=_candidate_rank))
@@ -1461,6 +1532,21 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
 
         from tzutil import format_start_label as _fmt_start_label_game
 
+        # La cabecera debe reflejar exactamente los 2 picks finales (Total + Lado),
+        # no una selección recalculada por separado.
+        _final_total_pick = next((p for p in two_picks if p.get("market") == "total"), None)
+        _final_side_pick = next((p for p in two_picks if p.get("market") != "total"), None)
+        if _final_total_pick and _final_total_pick.get("selection") in ("over", "under"):
+            total_sel = _final_total_pick.get("selection")
+            total_side = "Over" if total_sel == "over" else "Under"
+        if _final_side_pick:
+            _fs_market = _final_side_pick.get("market")
+            if _fs_market in ("ml", "spread"):
+                side_market = _fs_market
+                if _final_side_pick.get("selection") in ("home", "away"):
+                    side_sel = _final_side_pick.get("selection")
+                    side_team = g["home_abbr"] if side_sel == "home" else g["away_abbr"]
+
         game_dict: Dict[str, Any] = {
             "game_id": gid,
             "game_date": g["game_date"],
@@ -1490,9 +1576,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             ) if g["home_score"] is not None and g["away_score"] is not None else None,
             "spread_line": _none_to_dash(spread_line),
             "spread_line_num": spread_line,
+            "away_spread_line_num": (-float(spread_line)) if spread_line is not None else None,
             "total_line": _none_to_dash(total_line),
-            "spread_odds": _fmt_odds(pred, conn, gid, "spread", "home"),
-            "total_odds": _fmt_odds(pred, conn, gid, "total", "over"),
+            "spread_odds": _fmt_odds(pred, conn, gid, "spread", "away") or _fmt_odds(pred, conn, gid, "spread", "home"),
+            "total_odds": _fmt_odds(pred, conn, gid, "total", total_sel),
             "ml_home_odds": _fmt_odds(pred, conn, gid, "ml", "home"),
             "ml_away_odds": _fmt_odds(pred, conn, gid, "ml", "away"),
             "home": {
@@ -1515,13 +1602,14 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             },
             "best_side": {
                 "team": side_team,
+                "selection": side_team,
                 "market": side_market,
                 "odds": _fmt_odds(
                     pred, conn, gid, side_market,
                     "home" if side_team == g["home_abbr"] else "away",
                 ),
             },
-            "total_pick": {"side": total_side},
+            "total_pick": {"side": total_side, "selection": total_sel},
             "two_picks": two_picks,
             "prediction_lines_missing": prediction_lines_missing,
             "lines_recomputed_from_market": lines_recomputed,
@@ -1542,7 +1630,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             )
             game_dict["best_side"] = {
                 "team": _side_team_ui,
+                "selection": _side_ui.get("label") or _side_team_ui,
                 "market": _side_ui.get("market"),
+                "line": _side_ui.get("line"),
                 "odds": _fmt_odds(
                     pred, conn, gid, _side_ui.get("market"),
                     _side_sel if _side_sel in ("home", "away") else ("home" if _side_ui.get("market") == "tt_home" else "away"),
@@ -3658,8 +3748,12 @@ def _game_card(
         away_tt_line = get_line("tt_away", "under")
     ml_home_odds = get_odds("ml", "home")
     ml_away_odds = get_odds("ml", "away")
-    spread_odds = get_odds("spread", "home") or get_odds("spread", "away")
-    total_odds = get_odds("total", "over") or get_odds("total", "under")
+    spread_home_odds = get_odds("spread", "home")
+    spread_away_odds = get_odds("spread", "away")
+    spread_odds = spread_home_odds or spread_away_odds
+    total_over_odds = get_odds("total", "over")
+    total_under_odds = get_odds("total", "under")
+    total_odds = total_over_odds or total_under_odds
     home_tt_odds = get_odds("tt_home", "over") or get_odds("tt_home", "under")
     away_tt_odds = get_odds("tt_away", "over") or get_odds("tt_away", "under")
 
@@ -3680,10 +3774,16 @@ def _game_card(
             ml_home_odds = (pred_odds.get("ml:home") or {}).get("odds")
         if ml_away_odds is None:
             ml_away_odds = (pred_odds.get("ml:away") or {}).get("odds")
-        if spread_odds is None:
-            spread_odds = (pred_odds.get("spread:home") or {}).get("odds") or (pred_odds.get("spread:away") or {}).get("odds")
-        if total_odds is None:
-            total_odds = (pred_odds.get("total:over") or {}).get("odds") or (pred_odds.get("total:under") or {}).get("odds")
+        if spread_home_odds is None:
+            spread_home_odds = (pred_odds.get("spread:home") or {}).get("odds")
+        if spread_away_odds is None:
+            spread_away_odds = (pred_odds.get("spread:away") or {}).get("odds")
+        spread_odds = spread_home_odds or spread_away_odds
+        if total_over_odds is None:
+            total_over_odds = (pred_odds.get("total:over") or {}).get("odds")
+        if total_under_odds is None:
+            total_under_odds = (pred_odds.get("total:under") or {}).get("odds")
+        total_odds = total_over_odds or total_under_odds
 
     # Hasta 2 picks (+EV): Total primero y el mejor secundario.
     is_final = str(game.get("status") or "").lower() == "final"
@@ -3806,6 +3906,12 @@ def _game_card(
 
     two_side = next((p for p in two_picks if p.get("market") in ("ml", "spread")), None)
     total_pick = next((p for p in two_picks if p.get("market") == "total"), None)
+    if total_pick:
+        _tp_sel = total_pick.get("selection")
+        if _tp_sel == "under" and total_under_odds is not None:
+            total_odds = total_under_odds
+        elif _tp_sel == "over" and total_over_odds is not None:
+            total_odds = total_over_odds
     evaluated_picks = [p for p in two_picks if p.get("result") in ("hit", "miss", "push")]
     settlement = {
         "settled": settled_final,
@@ -3832,6 +3938,8 @@ def _game_card(
         if isinstance(_r, dict):
             _r["odds"] = _round_odds(_r.get("odds"))
     spread_odds = _round_odds(spread_odds)
+    spread_home_odds = _round_odds(spread_home_odds)
+    spread_away_odds = _round_odds(spread_away_odds)
     total_odds = _round_odds(total_odds)
     ml_home_odds = _round_odds(ml_home_odds)
     ml_away_odds = _round_odds(ml_away_odds)
@@ -3922,6 +4030,18 @@ def _game_card(
         "ml_home_odds": ml_home_odds,
         "ml_away_odds": ml_away_odds,
         "spread_odds": spread_odds,
+        "spread_home_odds": spread_home_odds,
+        "spread_away_odds": spread_away_odds,
+        "total_pick": (
+            {
+                "side": "Over" if total_pick.get("selection") == "over" else "Under",
+                "selection": total_pick.get("selection"),
+                "line": total_pick.get("line"),
+                "odds": _round_odds(total_pick.get("odds")),
+            }
+            if total_pick
+            else None
+        ),
         "total_odds": total_odds,
         "home_tt_odds": home_tt_odds,
         "away_tt_odds": away_tt_odds,

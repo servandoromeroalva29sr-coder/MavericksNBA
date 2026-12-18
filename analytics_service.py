@@ -43,6 +43,34 @@ from model_engine import (
 PRE_GAME_STATUSES = {"", "scheduled", "pre", "pregame", "postponed", "canceled"}
 
 
+def _json_map(value: Any) -> Dict[str, Any]:
+    """Normaliza un mapa JSON que puede venir como dict o como texto."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _ev_as_pct(value: Any) -> Optional[float]:
+    """Convierte un EV almacenado (fracción decimal o porcentaje) a % con 1 dec."""
+    if isinstance(value, dict):
+        value = value.get("ev", value.get("ev_pct"))
+    if value is None:
+        return None
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    if abs(val) <= 1.0:
+        val *= 100.0
+    return round(val, 1)
+
+
 def _is_pre_game(game: Dict[str, Any]) -> bool:
     # Soporta tanto Dict como sqlite3.Row (que no tiene .get())
     if hasattr(game, "get"):
@@ -620,14 +648,8 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
     from typing import List, Dict, Any, Optional, Tuple
     
     # Cargar odds y EV guardados
-    try:
-        _frozen_odds_map = _json.loads(stored.get("odds_json") or "{}") or {}
-    except Exception:
-        _frozen_odds_map = {}
-    try:
-        _frozen_ev_map = _json.loads(stored.get("ev_json") or "{}") or {}
-    except Exception:
-        _frozen_ev_map = {}
+    _frozen_odds_map = _json_map(stored.get("odds")) or _json_map(stored.get("odds_json"))
+    _frozen_ev_map = _json_map(stored.get("ev")) or _json_map(stored.get("ev_json"))
     
     home_abbr = game.get("home_abbr")
     away_abbr = game.get("away_abbr")
@@ -638,10 +660,7 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
         if odds_v is not None and odds_v <= 1.0:
             odds_v = None
         if ev_v is not None:
-            try:
-                ev_v = round(float(ev_v) * 100.0, 1)
-            except (TypeError, ValueError):
-                ev_v = None
+            ev_v = _ev_as_pct(ev_v)
         team_v = home_abbr if sel == "home" else away_abbr
         if market == "total":
             label_v = f"{sel.capitalize()} {line:g}" if line is not None else sel.capitalize()
@@ -653,16 +672,23 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
             label_v = f"{team_v} {sel.capitalize()} {line:g}" if line is not None else team_v
         return {
             "market": market, "selection": sel, "label": label_v,
+            "key": f"{market}:{sel}",
             "line": line, "prob": float(prob),
-            "odds": float(odds_v) if odds_v is not None else None, "ev_pct": ev_v,
+            "odds": round(float(odds_v), 2) if odds_v is not None else None,
+            "ev_pct": ev_v,
             "odds_missing": odds_v is None,
             "informational": ev_v is None or ev_v <= 0,
             "frozen": True,
             "frozen_source": "stored_prediction",
+            "market_line": line if market != "ml" else None,
+            "edge_novig": None,
+            "model_delta": None,
+            "line_source": "market",
+            "reason": "Pick pre-partido congelado (desde predicción almacenada).",
         }
 
     def _stored_pair_picks(market: str, selections: List[Tuple[str, str, str]], line: Optional[float]) -> List[Dict[str, Any]]:
-        if line is None:
+        if market != "ml" and line is None:
             return []
         out = []
         for selection, probability_key, _opposite in selections:
@@ -679,7 +705,10 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
             except (KeyError, TypeError, ValueError, AttributeError):
                 odds_v = None
             ev_v = _frozen_ev_map.get(key)
-            pick_line = -float(line) if market == "spread" and selection == "away" else line
+            if market == "ml":
+                pick_line = None
+            else:
+                pick_line = -float(line) if market == "spread" and selection == "away" else line
             candidate = _frozen_pick(market, selection, prob_v, pick_line, odds_v, ev_v)
             if candidate:
                 out.append(candidate)
@@ -707,7 +736,7 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
     # Pick 2: Secundario (ML / Spread / Team Total)
     secondary_picks = []
     # ML
-    secondary_picks.extend(_stored_pair_picks("ml", [("home", "prob_home_ml", "away"), ("away", "prob_away_ml", "home")], 0.0))
+    secondary_picks.extend(_stored_pair_picks("ml", [("home", "prob_home_ml", "away"), ("away", "prob_away_ml", "home")], None))
     # Spread
     spread_line_frozen = stored.get("spread_line")
     if spread_line_frozen is not None:
@@ -1231,26 +1260,14 @@ def two_picks_from_prediction(
     def _as_map(value: Any) -> Dict[str, Any]:
         # Las filas crudas de SQLite traen ev/odds como JSON texto
         # (columnas ev_json/odds_json); las rutas via Database ya dan dict.
-        if isinstance(value, dict):
-            return value
-        if isinstance(value, str) and value.strip():
-            try:
-                parsed = json.loads(value)
-                return parsed if isinstance(parsed, dict) else {}
-            except Exception:
-                return {}
-        return {}
+        return _json_map(value)
 
     ev_map = _as_map(pred.get("ev")) or _as_map(pred.get("ev_json"))
 
     def _ev(key: str) -> Optional[float]:
-        value = ev_map.get(key)
-        if value is None:
-            return None
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return None
+        # ev_json se guarda como fracción decimal (-0.054 => -5.4%); el
+        # snapshot oficial es autoritativo y no se recalcula en vivo.
+        return _ev_as_pct(ev_map.get(key))
 
     odds_map = _as_map(pred.get("odds")) or _as_map(pred.get("odds_json"))
 
@@ -1272,6 +1289,13 @@ def two_picks_from_prediction(
             p_push = 0.035 if kind == "spread" else 0.030 if kind == "total" else 0.0
         per_unit = ev_per_unit(float(prob), float(odds), p_push)
         return round(per_unit * 100.0, 1) if per_unit is not None else None
+
+    def _ev_or_computed(key: str, prob: Optional[float], odds: Optional[float],
+                        line: Optional[float], kind: str) -> Optional[float]:
+        stored_ev = _ev(key)
+        if stored_ev is not None:
+            return stored_ev
+        return _computed_ev(prob, odds, line, kind)
 
     def _shrunk_pair(p_a, p_b, odds_a, odds_b, market):
         """Encoge el par (a,b) hacia el mercado sin vig igual que
@@ -1391,9 +1415,8 @@ def two_picks_from_prediction(
                 "prob": 0.5 if total_line_is_model else _p,
                 "odds": None if total_line_is_model else _odds,
                 "line": float(total_line),
-                "ev_pct": None if total_line_is_model else (
-                    _computed_ev(_p, _odds, total_line, "total") or _ev(f"total:{_sel}")
-                ),
+                "ev_pct": None if total_line_is_model else _ev_or_computed(
+                    f"total:{_sel}", _p, _odds, total_line, "total"),
                 "edge_novig": (_p - _nv) if _nv is not None else None,
                 "model_delta": (exp_total_v - float(total_line)) * (1.0 if _sel == "over" else -1.0),
                 "market_line": False if total_line_is_model else float(total_line),
@@ -1418,7 +1441,7 @@ def two_picks_from_prediction(
             "prob": _p,
             "odds": _odds,
             "line": None,
-            "ev_pct": _computed_ev(_p, _odds, None, "ml") or _ev(f"ml:{_sel}"),
+            "ev_pct": _ev_or_computed(f"ml:{_sel}", _p, _odds, None, "ml"),
             "result": _pick_result_from_scores("ml", _sel, None, home_score, away_score),
         })
     spread_line = pred.get("spread_line")
@@ -1433,7 +1456,7 @@ def two_picks_from_prediction(
                 "prob": _p,
                 "odds": _odds,
                 "line": _line,
-                "ev_pct": _computed_ev(_p, _odds, _line, "spread") or _ev(f"spread:{_sel}"),
+                "ev_pct": _ev_or_computed(f"spread:{_sel}", _p, _odds, _line, "spread"),
                 "result": _pick_result_from_scores("spread", _sel, _line, home_score, away_score),
             })
 
@@ -1475,7 +1498,7 @@ def two_picks_from_prediction(
                 "market": _mk, "selection": _sel,
                 "label": f"{_sel.upper()} {float(_line):.1f}",
                 "prob": _p, "odds": _odds, "line": float(_line),
-                "ev_pct": _computed_ev(_p, _odds, _line, _mk) or _ev(f"{_mk}:{_sel}"),
+                "ev_pct": _ev_or_computed(f"{_mk}:{_sel}", _p, _odds, _line, _mk),
                 "edge_novig": (_p - _nv) if _nv is not None else None,
                 "model_delta": (_exp_team - float(_line)) * (1.0 if _sel == "over" else -1.0),
                 "market_line": float(_line),
@@ -1775,6 +1798,31 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
     markets = build_market_rows(projection, probabilities, odds, weights,
                                 market_factors=market_factors)
     markets = _team_named_market_rows(game, markets)
+    # El snapshot almacenado es autoritativo: si la predicción trae EV/cuotas
+    # oficiales, se muestran tal cual (no se recalcula ni se infla en vivo).
+    _stored_odds_map = {}
+    _stored_ev_map = {}
+    if stored:
+        _stored_odds_map = _json_map(stored.get("odds")) or _json_map(stored.get("odds_json"))
+        _stored_ev_map = _json_map(stored.get("ev")) or _json_map(stored.get("ev_json"))
+    if _stored_ev_map or _stored_odds_map:
+        for row in markets:
+            key = row.get("key")
+            if not key:
+                continue
+            ev_pct = _ev_as_pct(_stored_ev_map.get(key)) if _stored_ev_map else None
+            if ev_pct is not None:
+                row["ev_pct"] = ev_pct
+                row["ev"] = ev_pct / 100.0
+            raw_odds = _stored_odds_map.get(key) if _stored_odds_map else None
+            if isinstance(raw_odds, dict):
+                raw_odds = raw_odds.get("odds")
+            try:
+                odds_val = float(raw_odds)
+            except (TypeError, ValueError):
+                odds_val = None
+            if odds_val is not None and odds_val > 1.0:
+                row["odds"] = round(odds_val, 2)
     reasons = explain_projection(features, projection)
     picks = _clear_picks(game, projection, probabilities, markets, lines)
     market_summary = _market_summary(game, projection, probabilities, markets, lines)
@@ -1794,6 +1842,11 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         {**record, "team_abbr": game["away_abbr"]}
         for record in features.get("away", {}).get("injuries", [])
     ]
+    _two_picks = _two_best_picks(game, projection, probabilities, markets, lines)
+    if stored and _is_pre_game(game) and _stored_ev_map:
+        _stored_two = _extract_frozen_picks(stored, game, weights)
+        if _stored_two:
+            _two_picks = _stored_two
     _store_prediction(db, game, features, projection, probabilities, markets, lines)
     covers = _covers_stats(db, game, features, line_history, situational)
     return {
@@ -1810,7 +1863,7 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         "market_lines": raw_lines,
         "covers": covers,
         "market_confidence": market_factors,
-        "two_picks": _two_best_picks(game, projection, probabilities, markets, lines),
+        "two_picks": _two_picks,
         "stats_available": stats_available,
         "stats_coverage": {
             side: {
