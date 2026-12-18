@@ -826,3 +826,58 @@ class TestNhlSidebar:
         assert 'id="nhl-view"' in html
         assert 'data-nhl-filter="edge"' in html
         assert 'data-nhl-filter="tt"' in html
+
+
+class TestNhlLiveReanalyzePicks:
+    """Regresión: partidos NHL en vivo (live_reanalyze) deben traer
+    2 picks en payload y renderizar tarjetas en la UI (no lista vacía)."""
+
+    def test_live_reanalyze_games_have_picks_in_payload(self):
+        # Usa la nhl_slim.db real (tiene 8 partidos 2026-12-17 con live_reanalyze)
+        state = web_app.get_nhl_state({"date": ["2026-12-17"]})
+        games = state.get("games", [])
+        assert len(games) == 8, f"esperaba 8 juegos, obtuvo {len(games)}"
+        for g in games:
+            gid = g["game_id"]
+            tp = g.get("two_picks", [])
+            picks = g.get("picks", [])
+            # Ambos arrays deben tener 2 picks
+            assert len(tp) == 2, f"{gid}: two_picks={len(tp)} (esperado 2)"
+            assert len(picks) == 2, f"{gid}: picks={len(picks)} (esperado 2)"
+            # No debe marcarse como frozen_missing
+            assert g.get("frozen_missing") is False, f"{gid}: frozen_missing={g.get('frozen_missing')}"
+            # Cada pick debe tener flags de live_reanalyze
+            for p in tp:
+                assert p.get("frozen") is False, f"{gid}: pick.frozen={p.get('frozen')} (esperado False)"
+                assert p.get("frozen_source") == "live_reanalyze", f"{gid}: pick.frozen_source={p.get('frozen_source')} (esperado live_reanalyze)"
+                assert p.get("informational") is True, f"{gid}: pick.informational={p.get('informational')} (esperado True)"
+
+    def test_live_reanalyze_picks_render_in_js(self):
+        """Verifica que nhlDetailHtml real renderiza 2 pick-cards para
+        un juego live_reanalyze (sin congelar). Se salta si no hay node."""
+        import shutil, subprocess, json, tempfile, os
+        if not shutil.which("node"):
+            pytest.skip("node no disponible, test JS omitido")
+        # Carga payload real via API
+        state = web_app.get_nhl_state({"date": ["2026-12-17"]})
+        game = state["games"][0]
+        # Escribe JSON temporal
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(game, f)
+            tmp_json = f.name
+        # Ejecuta el script Node que extrae funciones de app.js y llama nhlDetailHtml
+        script = BASE_DIR / "test_nhl_render_node.js"
+        if not script.exists():
+            pytest.skip("test_nhl_render_node.js no encontrado")
+        try:
+            result = subprocess.run(
+                ["node", str(script), tmp_json],
+                capture_output=True, text=True, timeout=30, cwd=BASE_DIR
+            )
+        finally:
+            try:
+                os.unlink(tmp_json)
+            except OSError:
+                pass
+        assert result.returncode == 0, f"Node render falló: {result.stderr}"
+        assert "Pick cards (football-pick-card) found: 2" in result.stdout
