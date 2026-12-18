@@ -336,6 +336,14 @@ MIN_TOTAL_GAP = 3.75
 MIN_SPREAD_GAP = 1.5
 MIN_ML_EDGE = 0.02  # 2pp mínimo para ML
 
+# Sanity caps para valores irreales
+MAX_EXP_MARGIN = 15.0      # margen máximo esperado en NBA
+MAX_EXP_TOTAL = 280.0      # total máximo esperado
+MIN_EXP_TOTAL = 170.0      # total mínimo esperado
+MAX_EV_PCT = 30.0          # EV máximo razonable (%)
+MIN_EV_PCT = -25.0         # EV mínimo razonable (%)
+MAX_PROB_EDGE = 0.25       # edge máximo prob modelo vs mercado
+
 
 # ============================================================================
 # De-vigging (extraccion de probabilidad justa desde cuotas con margen)
@@ -2370,13 +2378,31 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     ot_expected_pts = p_ot * OT_PTS_MEAN
     # OT suma puntos a ambos equipos, por lo que afecta al total pero no al margen
     exp_total_with_ot = float(home_pts + away_pts) + ot_expected_pts
+    
+    # Sanity caps: evitar valores irreales
+    raw_margin = home_pts - away_pts
+    capped_margin = clamp(raw_margin, -MAX_EXP_MARGIN, MAX_EXP_MARGIN)
+    capped_total = clamp(exp_total_with_ot, MIN_EXP_TOTAL, MAX_EXP_TOTAL)
+    # Si se capó, ajustar home_pts/away_pts proporcionalmente para mantener consistencia
+    if capped_margin != raw_margin:
+        # Reducir la diferencia manteniendo el punto medio
+        mid = (home_pts + away_pts) / 2.0
+        half_cap = capped_margin / 2.0
+        home_pts = mid + half_cap
+        away_pts = mid - half_cap
+    if capped_total != exp_total_with_ot:
+        # Escalar ambos equipos proporcionalmente
+        scale = capped_total / exp_total_with_ot
+        home_pts *= scale
+        away_pts *= scale
+    
     return {
         "home_poss": round(poss, 2),
         "away_poss": round(poss, 2),
         "home_pts": round(home_pts, 2),
         "away_pts": round(away_pts, 2),
-        "exp_margin": round(home_pts - away_pts, 2),
-        "exp_total": round(exp_total_with_ot, 2),
+        "exp_margin": round(capped_margin, 2),
+        "exp_total": round(capped_total, 2),
         "exp_total_regulation": round(home_pts + away_pts, 2),
         "p_ot": round(p_ot, 4),
         "ot_expected_pts": round(ot_expected_pts, 2),
@@ -3125,6 +3151,14 @@ def build_market_rows(
         # Public EV matches the displayed, market-adjusted probability and
         # offered price; it is not capped or hidden by a recommendation threshold.
         ev = ev_per_unit(p, dec, push_p)
+        # Sanity check: cap EV at reasonable limits to avoid absurd values
+        # from extreme projections or odds mismatches.
+        if ev is not None:
+            ev_pct_val = ev * 100.0
+            if ev_pct_val > MAX_EV_PCT:
+                ev = MAX_EV_PCT / 100.0
+            elif ev_pct_val < MIN_EV_PCT:
+                ev = MIN_EV_PCT / 100.0
         model_value = float(model_values.get(key) or 0)
         model_delta = None
         projected_line = None
