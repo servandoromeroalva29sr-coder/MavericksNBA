@@ -1847,7 +1847,10 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         _stored_two = _extract_frozen_picks(stored, game, weights)
         if _stored_two:
             _two_picks = _stored_two
-    _store_prediction(db, game, features, projection, probabilities, markets, lines)
+    _store_prediction(db, game, features, projection, probabilities, markets, lines,
+                      is_frozen=1 if _is_pre_game(game) else 0,
+                      frozen_source="bake" if _is_pre_game(game) else None,
+                      frozen_at=None)
     covers = _covers_stats(db, game, features, line_history, situational)
     return {
         "features": features,
@@ -2846,6 +2849,9 @@ def _store_prediction(
     probabilities: Dict[str, Any],
     markets: List[Dict[str, Any]],
     market_lines: Dict[str, float],
+    is_frozen: int = 0,
+    frozen_source: Optional[str] = None,
+    frozen_at: Optional[str] = None,
 ) -> None:
     if str(game.get("status") or "").lower() == "final":
         return
@@ -2887,6 +2893,9 @@ def _store_prediction(
         "odds": odds,
         "ev": ev,
         "notes": None if pre_game else "late_snapshot",
+        "is_frozen": is_frozen,
+        "frozen_source": frozen_source,
+        "frozen_at": frozen_at,
     })
 
 

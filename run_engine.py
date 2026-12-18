@@ -188,9 +188,17 @@ def _append_reanalyze_audit(record, audit_path=None):
 def run_reanalyze_nba(
     date_str: str, include_live: bool = False, reason: str = "",
     export_slim: bool = False,
+    freeze_only: bool = False, watch_only: bool = False,
 ) -> None:
-    """Re-análisis privado NBA: sync fresco + recálculo solo `pre` (o `in` con flag)."""
+    """Re-análisis privado NBA: sync fresco + recálculo solo `pre` (o `in` con flag).
+
+    freeze_only: congela partidos pre con odds reales (is_frozen=1, source='bake'),
+                 no sobrescribe congelados existentes.
+    watch_only:  reanálisis de partidos pre afectados por cambios de línea/lesiones,
+                 registra auditoría de diff.
+    """
     from datetime import date as _date_cls, timedelta as _td
+    from datetime import datetime, timezone
 
     from data_connectors import DataConnector
     from web_app import get_games_for_date
@@ -198,7 +206,7 @@ def run_reanalyze_nba(
     db = Database()
     start = (_date_cls.fromisoformat(date_str) - _td(days=2)).isoformat()
     prev_by_id = {g["game_id"]: (g.get("two_picks") or []) for g in get_games_for_date(db, date_str)}
-    print(f"=== NBA REANALYZE {date_str} · ESPN fresco desde {start} ===")
+    print(f"=== NBA {'FREEZE' if freeze_only else 'WATCH' if watch_only else 'REANALYZE'} {date_str} · ESPN fresco desde {start} ===")
     sync = DataConnector(db).refresh_scores(
         start_date=start, days=5, fresh=True, espn_only=True,
         replace_frozen_date=date_str,
@@ -206,19 +214,39 @@ def run_reanalyze_nba(
     print(f"  sync={sync}")
     for game in db.get_games(date_str, days=1):
         st = str(game.get("status") or "").lower()
-        eligible = st in ("scheduled", "pre", "pregame") or (include_live and ("progress" in st or st == "live"))
+        _is_pre = st in ("scheduled", "pre", "pregame")
+        _is_live = "progress" in st or st == "live"
+        eligible = _is_pre or (include_live and _is_live)
         if not eligible:
             continue
         gid = str(game["game_id"])
+        # En modo freeze_only: no sobrescribir predicciones ya congeladas.
+        if freeze_only:
+            existing_pred = db.get_prediction(gid)
+            if existing_pred and int(existing_pred.get("is_frozen") or 0) == 1:
+                print(f"  {gid} {game['away_abbr']}@{game['home_abbr']} ya congelado, se omite")
+                continue
         prev = prev_by_id.get(gid, [])
         analysis = analyze_game(db, game)
         new_picks = analysis.get("two_picks") or []
         diff = _reanalyze_diff(prev, new_picks)
+        _frozen_source_val = "bake" if _is_pre else ("live_reanalyze" if _is_live else None)
+        _is_frozen_val = 1 if _is_pre else 0
+        # Sobrescribir is_frozen/frozen_source tras analyze_game (que usa _store_prediction)
+        existing_after = db.get_prediction(gid)
+        if existing_after:
+            db.upsert_prediction({
+                **existing_after,
+                "is_frozen": _is_frozen_val,
+                "frozen_source": _frozen_source_val,
+                "frozen_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes") if _is_pre else existing_after.get("frozen_at"),
+            })
         _append_reanalyze_audit({
             "sport": "nba", "game_id": gid, "date": date_str, "reason": reason,
             "include_live": include_live, "previous": prev, "new": new_picks, "changes": diff,
+            "freeze_only": freeze_only, "watch_only": watch_only,
         })
-        print(f"  {gid} {game['away_abbr']}@{game['home_abbr']} cambios={len(diff)} motivo={reason!r}")
+        print(f"  {gid} {game['away_abbr']}@{game['home_abbr']} cambios={len(diff)} motivo={reason!r} frozen={_is_frozen_val} source={_frozen_source_val}")
         for pick in new_picks:
             prob = pick.get("prob")
             odds = pick.get("odds")
@@ -238,7 +266,8 @@ def run_reanalyze_nba(
 
 
 def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = False,
-                   include_live: bool = False, reason: str = "") -> None:
+                   include_live: bool = False, reason: str = "",
+                   freeze_only: bool = False, watch_only: bool = False) -> None:
     """Runner NHL v1.3: sync + settle + análisis + snapshots (+ slim).
 
     Uso: python run_engine.py nhl 2026-12-15 [--slim]
@@ -259,7 +288,7 @@ def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = F
         connector = NHLConnector()
         summary = connector.sync_date(conn, date_str)
         settled = nhl_db.settle_finished(conn)
-        print(f"=== NHL MOTOR {date_str} · sync={summary} liquidados={settled} ===")
+        print(f"=== NHL {'FREEZE' if freeze_only else 'WATCH' if watch_only else 'MOTOR'} {date_str} · sync={summary} liquidados={settled} ===")
         # Recuperación retroactiva (v2.0.7): snapshots locales + slim previa en Git.
         def _odds_age_minutes(raw_lines) -> tuple[str | None, float | None]:
             stamps = [v.get("captured_at") for v in (raw_lines or {}).values() if v.get("captured_at")]
@@ -273,6 +302,9 @@ def run_nhl_engine(date_str: str, export_slim: bool = False, reanalyze: bool = F
             return latest, max(age, 0.0)
 
         for game in nhl_db.get_games(conn, date_str):
+            # En modo freeze_only: solo procesar partidos pre (scheduled).
+            if freeze_only and str(game.get("status") or "").lower() != "scheduled":
+                continue
             home_stats = nhl_db.get_team_stats(conn, game["home_abbr"], date_str) or {}
             away_stats = nhl_db.get_team_stats(conn, game["away_abbr"], date_str) or {}
             raw_lines = nhl_db.get_market_lines(conn, game["game_id"])
@@ -448,13 +480,17 @@ if __name__ == "__main__":
             _reason_val = sys.argv[_ri + 1]
     _is_reanalyze = "--reanalyze" in sys.argv
     _include_live = "--include-live" in sys.argv
+    _freeze_only = "--freeze-only" in sys.argv
+    _watch_only = "--watch-only" in sys.argv
     if len(sys.argv) > 1 and sys.argv[1].lower() == "nhl":
         from config import local_today as _local_today
 
         _args = sys.argv[2:]
         _date_arg = next((a for a in _args if not a.startswith("-")), None)
         run_nhl_engine(_date_arg or _local_today().isoformat(), export_slim="--slim" in _args,
-                       reanalyze=_is_reanalyze, include_live=_include_live, reason=_reason_val)
+                       reanalyze=_is_reanalyze or _watch_only, include_live=_include_live or _watch_only,
+                       reason=_reason_val,
+                       freeze_only=_freeze_only, watch_only=_watch_only)
     else:
         _positional = [a for a in sys.argv[1:] if not a.startswith("-") and a != _reason_val]
         date_str = _positional[0] if _positional else "2026-12-04"
@@ -462,6 +498,7 @@ if __name__ == "__main__":
             run_reanalyze_nba(
                 date_str, include_live=_include_live, reason=_reason_val,
                 export_slim="--slim" in sys.argv,
+                freeze_only=_freeze_only, watch_only=_watch_only,
             )
         else:
             run_engine(date_str)

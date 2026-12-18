@@ -424,6 +424,9 @@ class Database:
                 "clv_ml_fair_prob": "REAL",
                 "clv_spread_beat": "INTEGER", "clv_total_beat": "INTEGER",
                 "clv_ml_beat": "INTEGER",
+                "is_frozen": "INTEGER DEFAULT 0",
+                "frozen_source": "TEXT",
+                "frozen_at": "TEXT",
             },
             "team_stats": {"threep_ar": "REAL", "opp_threep_ar": "REAL"},
             "model_weights": {"rating_shrink": "REAL"},
@@ -1084,6 +1087,9 @@ class Database:
             "ev_json": _json_dumps(pred.get("ev") or {}),
             "settled": int(pred.get("settled") or 0),
             "notes": pred.get("notes"),
+            "is_frozen": int(pred.get("is_frozen") or 0),
+            "frozen_source": pred.get("frozen_source"),
+            "frozen_at": pred.get("frozen_at"),
         }
         # No sobrescribir resultados ya liquidados
         if existing:
@@ -1104,6 +1110,7 @@ class Database:
             row["features"] = _json_loads(row.get("features_json"), {})
             row["odds"] = _json_loads(row.get("odds_json"), {})
             row["ev"] = _json_loads(row.get("ev_json"), {})
+            row["is_frozen"] = int(row.get("is_frozen") or 0)
         return row
 
     def get_predictions_for_date(self, game_date: str) -> List[Dict[str, Any]]:
@@ -2013,6 +2020,7 @@ class _ROAdapter:
             row["features"] = _json_loads(row.get("features_json"), {})
             row["odds"] = _json_loads(row.get("odds_json"), {})
             row["ev"] = _json_loads(row.get("ev_json"), {})
+            row["is_frozen"] = int(row.get("is_frozen") or 0)
         return row
 
     def get_game(self, game_id: str) -> Optional[Dict[str, Any]]:
