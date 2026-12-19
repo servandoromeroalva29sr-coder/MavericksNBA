@@ -102,12 +102,12 @@ def test_analyze_match_quarter_ah_and_ou():
     assert ah_home["push"] > 0
     # Etiquetas legibles con nombres de equipo (canonico home/away intacto).
     by_key = {(r["market"], r["selection"]): r for r in a["rows"]}
-    assert by_key[("1X2", "home")]["label"] == "Lazio (1X2)"
-    assert by_key[("1X2", "away")]["label"] == "AS Roma (1X2)"
-    assert by_key[("1X2", "draw")]["label"] == "Empate (1X2)"
+    assert by_key[("1X2", "home")]["label"] == "Lazio (RESULTADO)"
+    assert by_key[("1X2", "away")]["label"] == "AS Roma (RESULTADO)"
+    assert by_key[("1X2", "draw")]["label"] == "Empate (RESULTADO)"
     assert by_key[("AH", "home")]["label"] == "Lazio (-0.25 AH)"
     assert by_key[("OU", "over")]["label"] == "Más de 2.75 goles"
-    assert by_key[("BTTS", "yes")]["label"] == "Ambos Marcan · Sí"
+    assert by_key[("BTTS", "yes")]["label"] == "GOLES · BTTS"
     assert ah_home["selection"] == "home"
     # La matriz devuelta va redondeada a 6 decimales.
     assert abs(sum(sum(r) for r in a["matrix"]) - 1.0) < 0.001
@@ -665,7 +665,7 @@ def test_btts_pick_with_or_without_real_odds():
                       home_name="Lazio", away_name="AS Roma")
     pick = select_top_pick(a["rows"])
     assert pick is not None and pick["market"] == "BTTS"
-    assert pick["label"] == "Ambos Marcan · Sí"
+    assert pick["label"] == "GOLES · BTTS"
     assert 1.36 <= float(pick["odds"]) <= 2.30
     # Sin cuota BTTS en el feed: prohibido inventarla, pero el modelo si
     # puede elegir BTTS por prob. >=60% (sin cuota requerida, EV sigue None).

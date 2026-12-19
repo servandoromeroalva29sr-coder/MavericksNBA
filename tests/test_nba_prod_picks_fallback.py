@@ -259,11 +259,11 @@ class TestPrimaryMarketPicksUnification:
         finally:
             db.close()
 
-    def test_underdog_selected_over_favorite_by_support_score(
+    def test_selection_uses_support_score_not_raw_prob(
         self, tmp_path, monkeypatch
     ):
-        """Underdog con mejor support_score debe ganarle al favorito con EV
-        menor en el slot secundario, siguiendo _primary_market_picks."""
+        """La selección del slot secundario usa support_score de
+        _primary_market_picks, no probabilidad cruda ni cuota."""
         path = tmp_path / "mini.db"
         db = Database(path)
         gid = self._seed_db_with_game(db, status="Scheduled")

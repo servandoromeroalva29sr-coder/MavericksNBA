@@ -1231,6 +1231,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         # Unificación: usa _primary_market_picks como única fuente de verdad
         # para selección de picks (Total + secundario), eliminando la lógica
         # duplicada _candidate_rank.
+        # market_line=True se asigna a todos los candidatos porque todos provienen
+        # de market_lines (datos de mercado reales, no líneas modelo sintéticas).
+        # _primary_market_picks requiere market_line=True para mercados no-ML
+        # (_eligible), por lo que no forzamos picks sin línea real como elegibles.
         _all_picks = []
         for c in total_candidatos:
             c = dict(c)
