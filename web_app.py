@@ -1228,22 +1228,20 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
 
         # El pick positivo gana; si no existe, se conserva el mejor candidato
         # con cuota conocida y, finalmente, el de mayor probabilidad.
-        def _candidate_rank(candidate):
-            ev = candidate.get("ev_pct")
-            return (
-                ev is not None and float(ev) > 0,
-                ev is not None,
-                float(ev) if ev is not None else float("-inf"),
-                float(candidate.get("prob") or 0),
-            )
+        # Unificación: usa _primary_market_picks como única fuente de verdad
+        # para selección de picks (Total + secundario), eliminando la lógica
+        # duplicada _candidate_rank.
+        _all_picks = []
+        for c in total_candidatos:
+            c = dict(c)
+            c["market_line"] = True
+            _all_picks.append(c)
+        for c in candidatos:
+            c = dict(c)
+            c["market_line"] = True
+            _all_picks.append(c)
 
-        total_candidates = sorted(total_candidatos, key=_candidate_rank, reverse=True)
-        side_candidates = sorted(candidatos, key=_candidate_rank, reverse=True)
-        dos_picks = []
-        if total_candidates:
-            dos_picks.append(total_candidates[0])
-            if side_candidates:
-                dos_picks.append(side_candidates[0])
+        dos_picks = _primary_market_picks(_all_picks, limit=2) or []
 
         # Construir two_picks con formato esperado por la UI
         two_picks = []
