@@ -2115,7 +2115,7 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
 
     o1x2 = odds_map.get("1X2") or {}
     for sel in ("home", "draw", "away"):
-        _lbl = "Empate (1X2)" if sel == "draw" else f"{_team(sel)} (1X2)"
+        _lbl = "Empate (RESULTADO)" if sel == "draw" else f"{_team(sel)} (RESULTADO)"
         add("1X2", sel, _lbl, None, probs["1X2"][sel], 0.0, o1x2.get(sel))
     for sel, lbl in (("1X", "1X"), ("12", "12"), ("X2", "X2")):
         if home_name and away_name:
@@ -2156,7 +2156,7 @@ def analyze_match(lambda_home: float, lambda_away: float, odds_map: Optional[Dic
             add("OU", sel, _ou_lbl, float(ou["line"]), w, pu, ou.get(sel))
     ob = odds_map.get("BTTS") or {}
     for sel in ("yes", "no"):
-        add("BTTS", sel, "Ambos Marcan · Sí" if sel == "yes" else "Ambos Marcan · No",
+        add("BTTS", sel, "GOLES · BTTS",
             None, probs["btts"][sel], 0.0, ob.get(sel))
 
     # Fair probabilities Shin (principal) + Power (control) por mercado y
