@@ -306,3 +306,24 @@ class TestPrimaryMarketPicksUnification:
                        for p in picks), "No player props permitidos"
         finally:
             db.close()
+
+    def test_null_odds_never_invents_ev(self, tmp_path, monkeypatch):
+        """Si no hay cuota de mercado (odds null), no se genera EV numérico falso;
+        el pick se marca como informativo con EV pendiente."""
+        path = tmp_path / "mini.db"
+        db = Database(path)
+        gid = self._seed_db_with_game(db, status="Scheduled", seed_lines=False)
+        monkeypatch.setattr(web_app, "DB_PATH", path)
+        try:
+            games = get_games_for_date(db, GAME_DATE)
+            assert len(games) == 1
+            picks = games[0]["two_picks"]
+            assert len(picks) == 2
+            for p in picks:
+                # Sin cuota real → EV debe ser None, no un número inventado
+                assert p["ev_pct"] is None, f"EV no debe ser numérico sin cuota: {p}"
+                assert p["odds"] is None, f"Cuota no debe ser numérica sin datos: {p}"
+                assert p["odds_missing"] is True
+                assert p["informational"] is True
+        finally:
+            db.close()

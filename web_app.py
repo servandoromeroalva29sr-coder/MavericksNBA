@@ -1162,6 +1162,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 ev = _official_ev_for("total", sel)
                 if ev is None:
                     ev = _est_ev(float(p), d, _push_total(total_line))
+                # Si no hay cuota real, nunca inventar EV
+                if d is None:
+                    ev = None
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 total_candidatos.append({
                     "market": "total", "selection": sel, "line": total_line,
@@ -1179,6 +1182,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 ev = _official_ev_for("spread", sel)
                 if ev is None:
                     ev = _est_ev(float(p), d, _push_spread(spread_line))
+                if d is None:
+                    ev = None
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 candidatos.append({
                     "market": "spread", "selection": sel, "line": line_val,
@@ -1195,6 +1200,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 ev = _official_ev_for("ml", sel)
                 if ev is None:
                     ev = _est_ev(float(p), d, 0.0)
+                if d is None:
+                    ev = None
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 candidatos.append({
                     "market": "ml", "selection": sel, "line": None,
@@ -1219,6 +1226,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 ev = _official_ev_for(market, sel)
                 if ev is None:
                     ev = _est_ev(float(p), d, _push_total(linea))
+                if d is None:
+                    ev = None
                 edge = float(p) - (1.0 / float(d)) if d is not None else None
                 candidatos.append({
                     "market": market, "selection": sel, "line": float(linea),
@@ -1332,9 +1341,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         "market": market, "selection": sel, "label": label_v,
                         "key": f"{market}:{sel}",
                         "line": line, "prob": prob_value,
-                        "odds": _round_odds(odds_value), "ev_pct": ev_value,
+                        "odds": _round_odds(odds_value), "ev_pct": None if odds_value is None else ev_value,
                         "odds_missing": odds_value is None,
-                        "informational": ev_value is None or ev_value <= 0,
+                        "informational": (None if odds_value is None else ev_value) is None or (None if odds_value is None else ev_value) <= 0,
                         "frozen": True,
                         "frozen_source": "stored_prediction",
                         "market_line": line if market != "ml" else None,
