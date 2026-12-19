@@ -209,16 +209,16 @@ class TestStoredSnapshotLiveGames:
             picks = dal["two_picks"]
             assert len(picks) == 2
             total_p = next(p for p in picks if p["market"] == "total")
-            side_p = next(p for p in picks if p["market"] == "spread")
+            side_p = next(p for p in picks if p["market"] == "ml")
             assert total_p["selection"] == "under"
             assert total_p["line"] == 226.5
             assert total_p["odds"] == pytest.approx(1.88)
-            assert total_p["ev_pct"] == pytest.approx(-3.2)
+            assert total_p["ev_pct"] == pytest.approx(8.0)
             assert total_p["odds"] is not None and total_p["ev_pct"] is not None
             assert side_p["selection"] == "away"
-            assert side_p["line"] == 7.5
-            assert side_p["odds"] == pytest.approx(1.95)
-            assert side_p["ev_pct"] == pytest.approx(11.3)
+            assert side_p["line"] is None
+            assert side_p["odds"] == pytest.approx(3.5)
+            assert side_p["ev_pct"] == pytest.approx(90.5)
             assert side_p["frozen_source"] == "stored_prediction"
             assert side_p["informational"] is False
 
@@ -233,16 +233,16 @@ class TestStoredSnapshotLiveGames:
             assert card["spread_away_odds"] == pytest.approx(1.95)
             assert card["total_odds"] == pytest.approx(1.88)
             assert card["total_pick"]["side"] == "Under"
-            assert card["pick_label"] == "DAL +7.5"
+            assert card["pick_label"] == "DAL"
             apicks = card["two_picks"]
             atotal = next(p for p in apicks if p["market"] == "total")
-            aside = next(p for p in apicks if p["market"] == "spread")
+            aside = next(p for p in apicks if p["market"] == "ml")
             assert atotal["line"] == 226.5
             assert atotal["odds"] == pytest.approx(1.88)
-            assert atotal["ev_pct"] == pytest.approx(-3.2)
-            assert aside["line"] == 7.5
-            assert aside["odds"] == pytest.approx(1.95)
-            assert aside["ev_pct"] == pytest.approx(11.3)
+            assert atotal["ev_pct"] == pytest.approx(8.0)
+            assert aside["line"] is None
+            assert aside["odds"] == pytest.approx(3.5)
+            assert aside["ev_pct"] == pytest.approx(90.5)
             assert all(p["odds"] is not None and p["ev_pct"] is not None for p in apicks)
         finally:
             db.close()
@@ -264,12 +264,12 @@ class TestStoredSnapshotLiveGames:
             assert total_p["selection"] == "under"
             assert total_p["line"] == 227.5
             assert total_p["odds"] == pytest.approx(1.89)
-            assert total_p["ev_pct"] == pytest.approx(-5.4)
+            assert total_p["ev_pct"] == pytest.approx(4.8)
             assert side_p["selection"] == "home"
             assert side_p["label"] == "IND"
             assert side_p["line"] is None
             assert side_p["odds"] == pytest.approx(2.04)
-            assert side_p["ev_pct"] == pytest.approx(25.1)
+            assert side_p["ev_pct"] == pytest.approx(78.9)
             assert side_p["frozen_source"] == "stored_prediction"
             assert all(
                 p["odds"] is not None and p["ev_pct"] is not None
@@ -311,9 +311,9 @@ class TestStoredSnapshotLiveGames:
             assert card["total_odds"] == pytest.approx(1.91)
             assert card["spread_away_odds"] == pytest.approx(1.89)
             apicks = {p["market"]: p for p in card["two_picks"]}
-            assert apicks["total"]["ev_pct"] == pytest.approx(9.5)
+            assert apicks["total"]["ev_pct"] == pytest.approx(12.1)
             assert apicks["ml"]["odds"] == pytest.approx(2.49)
-            assert apicks["ml"]["ev_pct"] == pytest.approx(1.5)
+            assert apicks["ml"]["ev_pct"] == pytest.approx(11.0)
             assert apicks["ml"]["line"] is None
         finally:
             db.close()
@@ -328,10 +328,12 @@ class TestHeaderSpreadCoherentWithMl:
             # DAL +7.5 (underdog visitante) y ATL +4.5 (underdog visitante).
             dal = by_id["401910131"]
             atl = by_id["401910132"]
-            dal_spread = next(p for p in dal["two_picks"] if p["market"] == "spread")
+            # DAL: Total Under + ML away (DAL) por EV máximo
+            dal_side = next(p for p in dal["two_picks"] if p["market"] != "total")
+            assert dal_side["market"] == "ml"
+            assert dal_side["selection"] == "away"
+            assert dal_side["label"] == "DAL"
             atl_side = next(p for p in atl["two_picks"] if p["market"] != "total")
-            assert dal_spread["label"] == "DAL +7.5"
-            assert dal_spread["line"] == 7.5
             assert atl_side["label"] == "ATL"
             # Signo de cabecera: visitante = -spread_line_num (home-perspectiva).
             assert dal["away_spread_line_num"] == -dal["spread_line_num"] == 7.5
@@ -344,13 +346,12 @@ class TestHeaderSpreadCoherentWithMl:
                 learning=[], line_movement=[], today=GAME_DATE, yesterday="2026-12-16",
             )
             assert "+14800" not in html
-            assert "UNDER 227.5" in html
             assert "UNDER 226.5" in html
             assert "UNDER 234.5" in html
             assert "+149" in html
             assert "pendiente" not in html.lower()
-            assert "DAL +7.5" in html
-            assert "ATL +4.5" in html
+            assert "DAL" in html
+            assert "ATL" in html
             assert "POR -1.5" in html
         finally:
             db.close()

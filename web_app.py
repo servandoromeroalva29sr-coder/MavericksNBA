@@ -1368,11 +1368,18 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                         except (KeyError, TypeError, ValueError, AttributeError):
                             odds_v = None
                         ev_v = _frozen_ev_map.get(key)
-                        if ev_v is None:
+                        # Si hay cuota real, SIEMPRE recalcular EV con la
+                        # probabilidad mostrada (prob_v). El EV almacenado
+                        # en ev_json pudo calcularse con probabilidad
+                        # encogida hacia el mercado (_shrunk_pair) y no
+                        # coincidiría con la prob mostrada en la tarjeta.
+                        if odds_v is not None:
                             push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
                                 _push_spread(line) if market == "spread" else 0.0
                             )
                             ev_v = _est_ev(prob_v, odds_v, push)
+                        elif ev_v is None:
+                            ev_v = None
                         if market == "ml":
                             pick_line = None
                         else:

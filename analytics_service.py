@@ -705,6 +705,18 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
             except (KeyError, TypeError, ValueError, AttributeError):
                 odds_v = None
             ev_v = _frozen_ev_map.get(key)
+            # Si hay cuota real, SIEMPRE recalcular EV con la probabilidad
+            # mostrada (prob_v). El EV almacenado en ev_json pudo calcularse
+            # con probabilidad encogida (_shrunk_pair) y no coincidiría con
+            # la prob mostrada en la tarjeta.
+            if odds_v is not None:
+                push = 0.0
+                if line is not None and abs(float(line) - round(float(line))) < 1e-9:
+                    push = 0.035 if market == "spread" else 0.030 if market == "total" else 0.0
+                per_unit = ev_per_unit(float(prob_v), float(odds_v), push)
+                ev_v = round(per_unit * 100.0, 1) if per_unit is not None else None
+            elif ev_v is None:
+                ev_v = None
             if market == "ml":
                 pick_line = None
             else:
