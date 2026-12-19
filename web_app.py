@@ -51,6 +51,7 @@ from analytics_service import (
     effective_prediction_lines,
     explain_pick_value,
     explain_parlay,
+    shrunk_pair,
     two_picks_from_prediction,
 )
 from agents import agents_status
@@ -1354,25 +1355,46 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     if market != "ml" and line is None:
                         return []
                     out = []
+                    # Pre-cargar ambos lados para aplicar shrunk_pair y obtener
+                    # probabilidades calibradas (no crudas) para EV y display.
+                    raw_probs = {}
+                    raw_odds = {}
+                    for selection, probability_key, opposite in selections:
+                        try:
+                            raw_probs[selection] = float(pred[probability_key])
+                        except (KeyError, TypeError, ValueError):
+                            raw_probs[selection] = None
+                        try:
+                            _oe = _frozen_odds_map.get(f"{market}:{selection}")
+                            odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
+                            if odds_v is not None and odds_v <= 1.0:
+                                odds_v = None
+                            raw_odds[selection] = odds_v
+                        except (KeyError, TypeError, ValueError, AttributeError):
+                            raw_odds[selection] = None
+                    # Aplicar shrink para obtener probabilidades calibradas
+                    sel_keys = [s[0] for s in selections]
+                    shrunk_probs = dict(raw_probs)
+                    if len(sel_keys) == 2:
+                        a, b = sel_keys[0], sel_keys[1]
+                        pa, pb = raw_probs.get(a), raw_probs.get(b)
+                        oa, ob = raw_odds.get(a), raw_odds.get(b)
+                        if pa is not None and pb is not None and oa and ob:
+                            shrunk_a, shrunk_b = shrunk_pair(pa, pb, oa, ob, market)
+                            shrunk_probs = {a: shrunk_a, b: shrunk_b}
                     for selection, probability_key, opposite in selections:
                         key = f"{market}:{selection}"
-                        try:
-                            prob_v = float(pred[probability_key])
-                        except (KeyError, TypeError, ValueError):
+                        prob_v = shrunk_probs.get(selection)
+                        if prob_v is None:
                             continue
                         try:
-                            _oe = _frozen_odds_map[key]
-                            odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe)
-                            if odds_v <= 1.0:
+                            _oe = _frozen_odds_map.get(key)
+                            odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
+                            if odds_v is not None and odds_v <= 1.0:
                                 odds_v = None
                         except (KeyError, TypeError, ValueError, AttributeError):
                             odds_v = None
                         ev_v = _frozen_ev_map.get(key)
-                        # Si hay cuota real, SIEMPRE recalcular EV con la
-                        # probabilidad mostrada (prob_v). El EV almacenado
-                        # en ev_json pudo calcularse con probabilidad
-                        # encogida hacia el mercado (_shrunk_pair) y no
-                        # coincidiría con la prob mostrada en la tarjeta.
                         if odds_v is not None:
                             push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
                                 _push_spread(line) if market == "spread" else 0.0

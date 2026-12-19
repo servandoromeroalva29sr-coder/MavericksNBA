@@ -43,6 +43,41 @@ from model_engine import (
 PRE_GAME_STATUSES = {"", "scheduled", "pre", "pregame", "postponed", "canceled"}
 
 
+def shrunk_pair(p_a: Optional[float], p_b: Optional[float],
+                odds_a: Optional[float], odds_b: Optional[float],
+                market: str) -> Tuple[Optional[float], Optional[float]]:
+    """Encoge el par (a,b) hacia el mercado sin vig (mismo devig y peso
+    dinámico que build_market_rows). Sin cuotas en ambos lados devuelve el
+    par sin cambios. Nivel de módulo para poder importarse desde web_app."""
+    if p_a is None or p_b is None or not odds_a or not odds_b:
+        return p_a, p_b
+    try:
+        devig = devig_worst_case_2way(float(odds_a), float(odds_b))
+    except Exception:
+        devig = None
+    if not devig:
+        return p_a, p_b
+    base_w = clamp(float(DEFAULT_WEIGHTS.get("model_shrink_weight", 0.25)), 0.0, 1.0)
+
+    def _w(dec):
+        if not dec or float(dec) <= 1.0:
+            return base_w
+        imp = 1.0 / float(dec)
+        if market == "ml" and imp < 0.455:
+            extra = clamp((0.455 - imp) / 0.30, 0.0, 1.0) * (base_w - 0.05)
+            return clamp(base_w - extra, 0.05, base_w)
+        if imp < 0.35:
+            extra = clamp((0.35 - imp) / 0.25, 0.0, 1.0) * 0.15
+            return clamp(base_w - extra, 0.10, base_w)
+        return base_w
+
+    na = devig[0] if devig[0] is not None else p_a
+    nb = devig[1] if devig[1] is not None else p_b
+    a2 = shrink_to_market(p_a, na, _w(odds_a)) if 0.0 < float(na) < 1.0 else p_a
+    b2 = shrink_to_market(p_b, nb, _w(odds_b)) if 0.0 < float(nb) < 1.0 else p_b
+    return clamp(a2, 0.02, 0.98), clamp(b2, 0.02, 0.98)
+
+
 def _json_map(value: Any) -> Dict[str, Any]:
     """Normaliza un mapa JSON que puede venir como dict o como texto."""
     if isinstance(value, dict):
@@ -691,12 +726,38 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
         if market != "ml" and line is None:
             return []
         out = []
+        # Pre-cargar ambos lados para aplicar _shrunk_pair y obtener
+        # probabilidades calibradas (no crudas) para EV y display.
+        raw_probs: Dict[str, Optional[float]] = {}
+        raw_odds: Dict[str, Optional[float]] = {}
         for selection, probability_key, _opposite in selections:
-            key = f"{market}:{selection}"
             try:
-                prob_v = float(stored[probability_key])
+                raw_probs[selection] = float(stored[probability_key])
             except (KeyError, TypeError, ValueError):
+                raw_probs[selection] = None
+            try:
+                _oe = _frozen_odds_map.get(f"{market}:{selection}")
+                odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
+                if odds_v is not None and odds_v <= 1.0:
+                    odds_v = None
+                raw_odds[selection] = odds_v
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raw_odds[selection] = None
+        # Aplicar shrink para obtener probabilidades calibradas
+        sel_keys = [s[0] for s in selections]
+        shrunk_probs: Dict[str, Optional[float]] = dict(raw_probs)
+        if len(sel_keys) == 2:
+            a, b = sel_keys[0], sel_keys[1]
+            pa, pb = raw_probs.get(a), raw_probs.get(b)
+            oa, ob = raw_odds.get(a), raw_odds.get(b)
+            if pa is not None and pb is not None and oa and ob:
+                shrunk_a, shrunk_b = shrunk_pair(pa, pb, oa, ob, market)
+                shrunk_probs = {a: shrunk_a, b: shrunk_b}
+        for selection, probability_key, _opposite in selections:
+            prob_v = shrunk_probs.get(selection)
+            if prob_v is None:
                 continue
+            key = f"{market}:{selection}"
             try:
                 _oe = _frozen_odds_map.get(key)
                 odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
@@ -704,18 +765,13 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
                     odds_v = None
             except (KeyError, TypeError, ValueError, AttributeError):
                 odds_v = None
-            ev_v = _frozen_ev_map.get(key)
-            # Si hay cuota real, SIEMPRE recalcular EV con la probabilidad
-            # mostrada (prob_v). El EV almacenado en ev_json pudo calcularse
-            # con probabilidad encogida (_shrunk_pair) y no coincidiría con
-            # la prob mostrada en la tarjeta.
             if odds_v is not None:
                 push = 0.0
                 if line is not None and abs(float(line) - round(float(line))) < 1e-9:
                     push = 0.035 if market == "spread" else 0.030 if market == "total" else 0.0
                 per_unit = ev_per_unit(float(prob_v), float(odds_v), push)
                 ev_v = round(per_unit * 100.0, 1) if per_unit is not None else None
-            elif ev_v is None:
+            else:
                 ev_v = None
             if market == "ml":
                 pick_line = None
