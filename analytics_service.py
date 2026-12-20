@@ -753,6 +753,8 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
             if pa is not None and pb is not None and oa and ob:
                 shrunk_a, shrunk_b = shrunk_pair(pa, pb, oa, ob, market)
                 shrunk_probs = {a: shrunk_a, b: shrunk_b}
+        # Tope de EV unificado (config.max_ev_cap = 0.15 = 15%)
+        max_ev_cap_pct = float(DEFAULT_WEIGHTS.get("max_ev_cap", 0.15)) * 100.0
         for selection, probability_key, _opposite in selections:
             prob_v = shrunk_probs.get(selection)
             if prob_v is None:
@@ -771,6 +773,9 @@ def _extract_frozen_picks(stored: Dict[str, Any], game: Dict[str, Any], weights:
                     push = 0.035 if market == "spread" else 0.030 if market == "total" else 0.0
                 per_unit = ev_per_unit(float(prob_v), float(odds_v), push)
                 ev_v = round(per_unit * 100.0, 1) if per_unit is not None else None
+                # Clamp al tope configurado (15%)
+                if ev_v is not None and ev_v > max_ev_cap_pct:
+                    ev_v = round(max_ev_cap_pct, 1)
             else:
                 ev_v = None
             if market == "ml":

@@ -260,16 +260,16 @@ class TestStoredSnapshotLiveGames:
             assert por["ml_home_odds"] == "+104"
             picks = {p["market"]: p for p in por["two_picks"]}
             total_p = picks["total"]
-            side_p = picks["ml"]
+            side_p = picks["spread"]
             assert total_p["selection"] == "under"
             assert total_p["line"] == 227.5
             assert total_p["odds"] == pytest.approx(1.89)
             assert total_p["ev_pct"] == pytest.approx(-2.2)
             assert side_p["selection"] == "home"
-            assert side_p["label"] == "IND"
-            assert side_p["line"] is None
-            assert side_p["odds"] == pytest.approx(2.04)
-            assert side_p["ev_pct"] == pytest.approx(25.1)
+            assert side_p["label"] == "IND +1.5"
+            assert side_p["line"] == 1.5
+            assert side_p["odds"] == pytest.approx(1.94)
+            assert side_p["ev_pct"] == pytest.approx(15.0)
             assert side_p["frozen_source"] == "stored_prediction"
             assert all(
                 p["odds"] is not None and p["ev_pct"] is not None
