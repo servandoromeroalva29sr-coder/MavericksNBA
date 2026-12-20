@@ -340,7 +340,7 @@ MIN_ML_EDGE = 0.02  # 2pp mínimo para ML
 MAX_EXP_MARGIN = 15.0      # margen máximo esperado en NBA
 MAX_EXP_TOTAL = 280.0      # total máximo esperado
 MIN_EXP_TOTAL = 170.0      # total mínimo esperado
-MAX_EV_PCT = 30.0          # EV máximo razonable (%)
+MAX_EV_PCT = 15.0          # EV máximo razonable (%) - unificado con config.max_ev_cap
 MIN_EV_PCT = -25.0         # EV mínimo razonable (%)
 MAX_PROB_EDGE = 0.25       # edge máximo prob modelo vs mercado
 
