@@ -355,3 +355,22 @@ class TestHeaderSpreadCoherentWithMl:
             assert "POR -1.5" in html
         finally:
             db.close()
+
+
+class TestPick1TotalRule:
+    def test_pick1_is_total_when_total_available(self, tmp_path, monkeypatch):
+        """Regla de negocio: Pick 1 es Total obligatorio si hay total_line,
+        aunque el EV sea negativo (nunca el lado/ML sube a Pick 1)."""
+        db, _ = _mini_db(tmp_path, monkeypatch)
+        try:
+            games = get_games_for_date(db, GAME_DATE)
+            for g in games:
+                two_picks = g.get("two_picks") or []
+                assert len(two_picks) <= 2, f"{g['game_id']}: {len(two_picks)} picks (maximo 2)"
+                if g.get("total_line") is not None:
+                    assert len(two_picks) >= 1, f"{g['game_id']}: sin picks a pesar de tener total"
+                    assert two_picks[0]["market"] == "total", (
+                        f"{g['game_id']}: Pick 1 es {two_picks[0]['market']}, esperaba total")
+                    assert float(two_picks[0]["line"]) == float(g["total_line"])
+        finally:
+            db.close()

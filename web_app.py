@@ -1293,6 +1293,31 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "reason": reason,
             })
 
+        # ==== GARANTÍA DE NEGOCIO: Pick 1 es Total obligatorio si hay línea de total ====
+        # _primary_market_picks solo elige mercados con EV>0, así que un Total con
+        # EV negativo se descarta y el lado (ML/Spread) subiría a Pick 1, violando
+        # la regla "Pick 1 = Total". Se reordena/crea el Total primero.
+        _tp_idx = next((i for i, _p in enumerate(two_picks) if _p.get("market") == "total"), None)
+        _side_picks = [p for p in two_picks if p.get("market") != "total"]
+        _tp = two_picks[_tp_idx] if _tp_idx is not None else None
+        if total_line is not None and _tp is None:
+            _tc = next((c for c in (total_candidatos or []) if c.get("market") == "total"), None)
+            if _tc is not None:
+                _sel = _tc.get("selection") or "over"
+                _tp = {
+                    "market": "total", "selection": _sel,
+                    "label": f"{_sel.capitalize()} {_tc.get('line')}" if _tc.get("line") is not None else _sel.capitalize(),
+                    "line": _tc.get("line"), "prob": _tc.get("prob"), "odds": _tc.get("odds"),
+                    "ev_pct": _tc.get("ev_pct"), "edge": _tc.get("edge"),
+                    "informational": True, "line_source": "market", "frozen": True,
+                    "frozen_source": "bake", "reason": "Total obligatorio (sin valor de mercado).",
+                }
+        if total_line is not None and _tp is not None:
+            two_picks = [_tp] + _side_picks[:1]
+        else:
+            two_picks = _side_picks[:1]
+        # ================================================================================
+
         _game_pre_check = _is_pre_game({
             "status": g["status"], "start_time": g["start_time"],
             "game_date": g["game_date"],
