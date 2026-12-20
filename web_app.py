@@ -55,7 +55,7 @@ from analytics_service import (
     two_picks_from_prediction,
 )
 from agents import agents_status
-from config import APP_NAME, BASE_DIR, DB_PATH, MIN_GAMES_FOR_TRAINING, normalize_abbr, team_name, local_today
+from config import APP_NAME, BASE_DIR, DB_PATH, DEFAULT_WEIGHTS, MIN_GAMES_FOR_TRAINING, normalize_abbr, team_name, local_today
 from data_connectors import (
     DataConnector,
     LiveConnector,
@@ -1355,6 +1355,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     if market != "ml" and line is None:
                         return []
                     out = []
+                    # Tope de EV unificado (config.max_ev_cap = 0.15 = 15%)
+                    max_ev_cap_pct = float(DEFAULT_WEIGHTS.get("max_ev_cap", 0.15)) * 100.0
                     # Pre-cargar ambos lados para aplicar shrunk_pair y obtener
                     # probabilidades calibradas (no crudas) para EV y display.
                     raw_probs = {}
@@ -1400,6 +1402,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                                 _push_spread(line) if market == "spread" else 0.0
                             )
                             ev_v = _est_ev(prob_v, odds_v, push)
+                            # Clamp al tope configurado (15%)
+                            if ev_v is not None and ev_v > max_ev_cap_pct:
+                                ev_v = round(max_ev_cap_pct, 1)
                         elif ev_v is None:
                             ev_v = None
                         if market == "ml":
