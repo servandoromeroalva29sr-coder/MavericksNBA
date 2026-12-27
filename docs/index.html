@@ -178,12 +178,25 @@
       border: 1px solid var(--border);
       border-radius: 12px;
     }
+    .state-footer {
+      margin-top: 20px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: #c7cbeb;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 6px 12px;
+      letter-spacing: 0.01em;
+    }
     @media (max-width: 900px) {
       body { padding: 12px; }
       .games-grid { grid-template-columns: 1fr; }
       .game-head, .pick-top, .badges { flex-wrap: wrap; gap: 6px; }
       .btn, .pill { min-height: 40px; }
       .badge { font-size: 12px; padding: 4px 8px; }
+      .state-footer { flex-direction: column; align-items: flex-start; gap: 4px; }
     }
   </style>
 </head>
@@ -206,6 +219,10 @@
 
   <div class="summary-strip" id="summary-strip"></div>
   <main id="games-root" class="games-grid"></main>
+  <footer class="state-footer" id="state-footer">
+    <span id="footer-mode">Modo: —</span>
+    <span id="footer-generated">Snapshot: —</span>
+  </footer>
 
   <script>
     const STATE_URL = "./data/state.json";
@@ -237,8 +254,13 @@
     function render(state) {
       const nba = state.nba || {};
       const games = Array.isArray(nba.games) ? nba.games : [];
+      const localTs = state.generated_at ? new Date(state.generated_at).toLocaleString("es") : "—";
       document.getElementById("meta-line").textContent =
-        `Fecha ${state.date || "—"} · Actualizado ${state.generated_at ? new Date(state.generated_at).toLocaleString("es") : "—"}`;
+        `Fecha ${state.date || "—"} · Actualizado ${localTs}`;
+      document.getElementById("footer-mode").textContent =
+        `Modo: ${state.mode || "static_slim"}`;
+      document.getElementById("footer-generated").textContent =
+        `Snapshot: ${localTs}`;
 
       const strip = document.getElementById("summary-strip");
       strip.innerHTML = [
@@ -312,7 +334,10 @@
 
     async function loadState(force = false) {
       const url = force ? `${STATE_URL}?t=${Date.now()}` : STATE_URL;
-      const res = await fetch(url, { cache: force ? "no-store" : "default" });
+      const opts = force
+        ? { cache: "no-store", headers: { "Cache-Control": "no-cache" } }
+        : { cache: "no-store" };
+      const res = await fetch(url, opts);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (lastGeneratedAt && data.generated_at && data.generated_at !== lastGeneratedAt) {

@@ -1,5 +1,5 @@
 /* MAVERICKS V3.0 Service Worker — no cachea /api/*, network-first para ./data/state.json */
-const CACHE_NAME = "mavericks-pwa-v1";
+const CACHE_NAME = "mavericks-pwa-v2";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -42,8 +42,10 @@ self.addEventListener("fetch", (event) => {
   // Nunca cachear endpoints dinámicos del backend local
   if (url.pathname.startsWith("/api/")) return;
 
-  // Network-first para state.json (siempre prioriza picks recientes)
-  if (url.pathname.endsWith("/data/state.json") || url.pathname === "/data/state.json") {
+  // Network-first para state.json y navegación HTML (evita servir versiones viejas)
+  const isStateJson = url.pathname.endsWith("/data/state.json") || url.pathname === "/data/state.json";
+  const isHtmlNav = req.mode === "navigate" || url.pathname.endsWith("/index.html") || url.pathname.endsWith("/");
+  if (isStateJson || isHtmlNav) {
     event.respondWith(
       fetch(req, { cache: "no-store" })
         .then((res) => {
