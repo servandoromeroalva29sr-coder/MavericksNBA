@@ -118,7 +118,7 @@ class TestCaptureClosingWithIsoStored:
         from database import Database
         db = Database(tmp_path / "mini.db")
         try:
-            start = (local_now() + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+            start = (local_now() + timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%S")
             db.upsert_games([{"game_id": "gciso", "game_date": start[:10], "start_time": start,
                               "home_abbr": "MIL", "away_abbr": "PHI", "status": "Scheduled",
                               "source": "espn"}])

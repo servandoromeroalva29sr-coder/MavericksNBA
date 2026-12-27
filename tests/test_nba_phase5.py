@@ -26,7 +26,7 @@ class TestClosingWindowParsing:
 
     def test_time_only_start_time_within_window_captured(self, tmp_path):
         from config import local_now
-        soon = local_now() + timedelta(hours=1)
+        soon = local_now() + timedelta(minutes=15)
         start = soon.strftime("%H:%M")
         db = self._setup(tmp_path, start, game_date=soon.date().isoformat())
         try:

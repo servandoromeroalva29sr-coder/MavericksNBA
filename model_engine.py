@@ -988,6 +988,20 @@ def injury_multiplier(status: str, manual_out: bool = False) -> float:
     return float(STATUS_IMPACT.get(normalize_status(status), 0.0))
 
 
+def _count_out_injuries(team_features: Dict[str, Any]) -> int:
+    """Cuenta bajas confirmadas (OUT) de un equipo sin alterar el cap de impacto."""
+    if not isinstance(team_features, dict):
+        return 0
+    if team_features.get("out_count") is not None:
+        return max(0, int(team_features.get("out_count") or 0))
+    return sum(
+        1
+        for item in (team_features.get("injuries") or [])
+        if isinstance(item, dict)
+        and (normalize_status(item.get("status")) == "out" or bool(item.get("manual")))
+    )
+
+
 def aggregate_injuries(injuries: Iterable[Dict[str, Any]],
                        team_abbr: str,
                        manual_out: Optional[Iterable[str]] = None,
@@ -1877,12 +1891,14 @@ def build_features(
     h["inj_uncertainty"] = hi["uncertainty"]
     h["inj_minute_share"] = hi.get("minute_share", 0.0)
     h["injuries"] = hi["details"]
+    h["out_count"] = _count_out_injuries(h)
     a["inj_off_pts"] = ai["off"]
     a["inj_def_pts"] = ai["def"]
     a["inj_total"] = ai["total"]
     a["inj_uncertainty"] = ai["uncertainty"]
     a["inj_minute_share"] = ai.get("minute_share", 0.0)
     a["injuries"] = ai["details"]
+    a["out_count"] = _count_out_injuries(a)
 
     # Four Factors: capa UNICA en project() (matchup asimetrico). Aqui solo
     # viajan los valores propios/permitidos ya encogidos en _blend_team;
@@ -2370,6 +2386,21 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
     combined_uncertainty = math.hypot(
         home_injury_uncertainty, away_injury_uncertainty
     )
+    home_out_count = _count_out_injuries(h)
+    away_out_count = _count_out_injuries(a)
+    total_out_count = home_out_count + away_out_count
+    high_injury_uncertainty = (
+        total_out_count >= 6 or home_out_count >= 4 or away_out_count >= 4
+    )
+    base_margin_sd_extra = min(4.0, 0.45 * combined_uncertainty)
+    base_total_sd_extra = min(3.0, 0.30 * combined_uncertainty)
+    if high_injury_uncertainty:
+        out_excess = max(total_out_count - 5, home_out_count - 3, away_out_count - 3, 1)
+        margin_sd_extra = min(5.5, base_margin_sd_extra + min(2.5, 0.65 * out_excess))
+        total_sd_extra = min(4.5, base_total_sd_extra + min(2.0, 0.50 * out_excess))
+    else:
+        margin_sd_extra = base_margin_sd_extra
+        total_sd_extra = base_total_sd_extra
     # --- Ajuste esperado de prórroga (OT) ---
     # P(OT | exp_margin) es máxima cuando el margen está cerca de 0 (partido parejo)
     # y decrece a medida que el margen proyectado se aleja de 0.
@@ -2413,6 +2444,9 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
         "possessions": round(poss, 2),
         "home_injury_uncertainty": round(home_injury_uncertainty, 2),
         "away_injury_uncertainty": round(away_injury_uncertainty, 2),
+        "home_out_count": home_out_count,
+        "away_out_count": away_out_count,
+        "high_injury_uncertainty": high_injury_uncertainty,
         "home_court_margin": round(situational_adj.get("home_court", HOME_COURT_MODERN), 2),
         "home_rest_adjustment": round(home_rest_adjustment, 2),
         "away_rest_adjustment": round(away_rest_adjustment, 2),
@@ -2421,8 +2455,8 @@ def project(features: Dict[str, Any], weights: Optional[Dict[str, float]] = None
         "home_altitude_adjustment": round(situational_adj.get("home_altitude", 0), 2),
         "away_altitude_adjustment": round(situational_adj.get("away_altitude", 0), 2),
         "rest_advantage": round(situational_adj.get("rest_advantage", 0), 2),
-        "margin_sd_extra": round(min(4.0, 0.45 * combined_uncertainty), 2),
-        "total_sd_extra": round(min(3.0, 0.30 * combined_uncertainty), 2),
+        "margin_sd_extra": round(margin_sd_extra, 2),
+        "total_sd_extra": round(total_sd_extra, 2),
         "home_tt_sd_extra": round(min(3.0, 0.45 * home_injury_uncertainty), 2),
         "away_tt_sd_extra": round(min(3.0, 0.45 * away_injury_uncertainty), 2),
         "home_ppp": round(home_ppp, 2),

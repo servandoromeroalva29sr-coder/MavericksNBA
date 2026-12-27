@@ -424,6 +424,9 @@ class Database:
                 "clv_ml_fair_prob": "REAL",
                 "clv_spread_beat": "INTEGER", "clv_total_beat": "INTEGER",
                 "clv_ml_beat": "INTEGER",
+                "kelly_spread_stake": "REAL", "kelly_spread_ev": "REAL",
+                "kelly_total_stake": "REAL", "kelly_total_ev": "REAL",
+                "kelly_ml_stake": "REAL", "kelly_ml_ev": "REAL",
                 "is_frozen": "INTEGER DEFAULT 0",
                 "frozen_source": "TEXT",
                 "frozen_at": "TEXT",
@@ -1267,13 +1270,14 @@ class Database:
         misma seleccion y buscaba sufijos *_closing sobre la linea
         original, por lo que nunca poblaba predictions.closing_*.
         Fuente marcada con sufijo +closing_capture (verificado en el
-        instante de captura, ventana [now-30min, now+2h] hasta el tip-off).
+        instante de captura, ventana [tip_off - 30 min, tip_off] solo para
+        partidos en estado previo, sin tocar is_frozen=1 ni odds_json/ev_json).
         """
         from datetime import datetime, timedelta, time as dtime
         from config import local_now
         now = local_now()
-        soon = now + timedelta(hours=2)
-        past = now - timedelta(minutes=30)
+        soon = now + timedelta(minutes=30)
+        past = now
 
         def _start_datetime(game_date: Any, start_time: Any):
             """Combina game_date + start_time en aware local; None si no parsea.

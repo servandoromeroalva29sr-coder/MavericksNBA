@@ -207,19 +207,23 @@ def settle_predictions(db, game_date: Optional[str] = None,
             except Exception:
                 pass
         
-        # Fallback to standard vig if closing odds not available
-        # Spread: -110 both sides = 1.909 odds
-        # Total: -110/-112 = 1.909/1.893 odds
-        if "spread_home" not in closing_odds or closing_odds.get("spread_home") is None:
-            closing_odds["spread_home"] = 1.9090909090909092  # -110
-            closing_odds["spread_away"] = 1.9090909090909092
-        if "total_over" not in closing_odds or closing_odds.get("total_over") is None:
-            closing_odds["total_over"] = 1.9090909090909092   # -110
-            closing_odds["total_under"] = 1.925925925925926    # -108
+        # Solo calcular CLV real cuando existan cuotas de cierre reales (sin fallback sintético -110/-108)
+        spread_closing_real = bool(
+            closing_odds.get("spread_home") is not None
+            and closing_odds.get("spread_away") is not None
+        )
+        total_closing_real = bool(
+            closing_odds.get("total_over") is not None
+            and closing_odds.get("total_under") is not None
+        )
         if "ml_home" not in closing_odds or closing_odds.get("ml_home") is None:
             closing_odds["ml_home"] = pred.get("closing_ml_home")
         if "ml_away" not in closing_odds or closing_odds.get("ml_away") is None:
             closing_odds["ml_away"] = pred.get("closing_ml_away")
+        ml_closing_real = bool(
+            closing_odds.get("ml_home") is not None
+            and closing_odds.get("ml_away") is not None
+        )
         
         # Build closing lines dict for CLV calculation (use odds, not lines)
         closing_lines = {}
@@ -240,12 +244,12 @@ def settle_predictions(db, game_date: Optional[str] = None,
         # Calculate CLV for each market using new function
         clv_metrics = {}
         
-        # Spread CLV
+        # Spread CLV (solo con cierre real)
         if spread_home is not None:
             spread_sel = "home" if pred.get("prob_home_spread", 0.5) >= pred.get("prob_away_spread", 0.5) else "away"
             spread_prob = pred.get(f"prob_{spread_sel}_spread", 0.5)
             spread_odds = (pred.get("odds") or {}).get(f"spread:{spread_sel}", {}).get("odds")
-            if spread_odds:
+            if spread_odds and spread_closing_real:
                 clv_spread = calculate_clv_from_market(
                     pick_key=f"spread:{spread_sel}",
                     pick_odds=spread_odds,
@@ -254,13 +258,13 @@ def settle_predictions(db, game_date: Optional[str] = None,
                     market="spread"
                 )
         
-        # Total CLV
+        # Total CLV (solo con cierre real)
         total_line = _optional_line(pred.get("total_line"))
         if total_line is not None:
             total_sel = "over" if pred.get("prob_over", 0.5) >= pred.get("prob_under", 0.5) else "under"
             total_prob = pred.get(f"prob_{total_sel}", 0.5)
             total_odds = (pred.get("odds") or {}).get(f"total:{total_sel}", {}).get("odds")
-            if total_odds:
+            if total_odds and total_closing_real:
                 clv_total = calculate_clv_from_market(
                     pick_key=f"total:{total_sel}",
                     pick_odds=total_odds,
@@ -269,11 +273,11 @@ def settle_predictions(db, game_date: Optional[str] = None,
                     market="total"
                 )
         
-        # ML CLV
+        # ML CLV (solo con cierre real)
         ml_sel = "home" if pred.get("prob_home_ml", 0.5) >= pred.get("prob_away_ml", 0.5) else "away"
         ml_prob = pred.get(f"prob_{ml_sel}_ml", 0.5)
         ml_odds = (pred.get("odds") or {}).get(f"ml:{ml_sel}", {}).get("odds")
-        if ml_odds:
+        if ml_odds and ml_closing_real:
             clv_ml = calculate_clv_from_market(
                 pick_key=f"ml:{ml_sel}",
                 pick_odds=ml_odds,
@@ -1594,6 +1598,52 @@ def sample_progress(db, goal: int = 200) -> Dict[str, Any]:
             "pct": round(min(1.0, total / goal) * 100, 1) if goal else 0}
 
 
+def compute_clv_by_market(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Agrega CLV real por mercado (total, spread, ml) excluyendo fallbacks sin cierre real."""
+    buckets: Dict[str, Dict[str, Any]] = {
+        m: {"pcts": [], "beats": []} for m in ("total", "spread", "ml")
+    }
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        specs = (
+            ("total", r.get("closing_total") is not None, "clv_total_pct", "clv_total", "clv_total_beat"),
+            ("spread", r.get("closing_spread") is not None, "clv_spread_pct", "clv_spread", "clv_spread_beat"),
+            ("ml", (r.get("closing_ml_home") is not None or r.get("closing_ml_away") is not None), "clv_ml_pct", "clv_ml", "clv_ml_beat"),
+        )
+        for mkt, has_real, pct_k, val_k, beat_k in specs:
+            if not has_real:
+                continue
+            pct_v = r.get(pct_k)
+            if pct_v is None and r.get(val_k) is not None:
+                try:
+                    pct_v = float(r.get(val_k)) * 100.0
+                except (TypeError, ValueError):
+                    pct_v = None
+            if pct_v is None:
+                continue
+            try:
+                buckets[mkt]["pcts"].append(float(pct_v))
+            except (TypeError, ValueError):
+                continue
+            if r.get(beat_k) is not None:
+                try:
+                    buckets[mkt]["beats"].append(int(float(r.get(beat_k))))
+                except (TypeError, ValueError):
+                    pass
+    out: Dict[str, Dict[str, Any]] = {}
+    for mkt, data in buckets.items():
+        pcts = data["pcts"]
+        beats = data["beats"]
+        n = len(pcts)
+        out[mkt] = {
+            "mean_pct": round(sum(pcts) / n, 2) if n else None,
+            "beat_pct": round(100.0 * sum(beats) / len(beats), 1) if beats else None,
+            "n": n,
+        }
+    return out
+
+
 def performance_report(db) -> Dict[str, Any]:
     summary = db.get_performance_summary()
     weights = db.get_active_weights()
@@ -1695,37 +1745,35 @@ def performance_report(db) -> Dict[str, Any]:
     )
     min_games = int(MIN_GAMES_FOR_TRAINING)
     
-    # Aggregate CLV metrics from settled predictions
+    # Aggregate CLV metrics from settled predictions (solo cierres reales)
     clv_rows = []
     for r in rows:
-        if any(r.get(k) is not None for k in ["clv_spread", "clv_total", "clv_ml",
-                                               "clv_spread_pct", "clv_total_pct", "clv_ml_pct"]):
-            # Transform to format expected by aggregate_clv_metrics
-            clv_data = []
-            if r.get("clv_spread") is not None:
-                clv_data.append({
-                    "clv": r.get("clv_spread"),
-                    "clv_pct": r.get("clv_spread_pct"),
-                    "beat_closing": r.get("clv_spread_beat"),
-                    "pick_ev": r.get("kelly_spread_ev"),
-                })
-            if r.get("clv_total") is not None:
-                clv_data.append({
-                    "clv": r.get("clv_total"),
-                    "clv_pct": r.get("clv_total_pct"),
-                    "beat_closing": r.get("clv_total_beat"),
-                    "pick_ev": r.get("kelly_total_ev"),
-                })
-            if r.get("clv_ml") is not None:
-                clv_data.append({
-                    "clv": r.get("clv_ml"),
-                    "clv_pct": r.get("clv_ml_pct"),
-                    "beat_closing": r.get("clv_ml_beat"),
-                    "pick_ev": r.get("kelly_ml_ev"),
-                })
-            clv_rows.extend(clv_data)
-    
+        clv_data = []
+        if r.get("closing_spread") is not None and (r.get("clv_spread") is not None or r.get("clv_spread_pct") is not None):
+            clv_data.append({
+                "clv": r.get("clv_spread"),
+                "clv_pct": r.get("clv_spread_pct"),
+                "beat_closing": r.get("clv_spread_beat"),
+                "pick_ev": r.get("kelly_spread_ev"),
+            })
+        if r.get("closing_total") is not None and (r.get("clv_total") is not None or r.get("clv_total_pct") is not None):
+            clv_data.append({
+                "clv": r.get("clv_total"),
+                "clv_pct": r.get("clv_total_pct"),
+                "beat_closing": r.get("clv_total_beat"),
+                "pick_ev": r.get("kelly_total_ev"),
+            })
+        if (r.get("closing_ml_home") is not None or r.get("closing_ml_away") is not None) and (r.get("clv_ml") is not None or r.get("clv_ml_pct") is not None):
+            clv_data.append({
+                "clv": r.get("clv_ml"),
+                "clv_pct": r.get("clv_ml_pct"),
+                "beat_closing": r.get("clv_ml_beat"),
+                "pick_ev": r.get("kelly_ml_ev"),
+            })
+        clv_rows.extend(clv_data)
+
     clv_aggregate = aggregate_clv_metrics(clv_rows) if clv_rows else {}
+    clv_by_market = compute_clv_by_market(rows)
     
     learning = {
         "version": active_version,
@@ -1754,6 +1802,7 @@ def performance_report(db) -> Dict[str, Any]:
         "backtest": backtest_report(db),
         "sample_progress": sample_progress(db),
         "clv_aggregate": clv_aggregate,
+        "clv_by_market": clv_by_market,
     }
 
 
