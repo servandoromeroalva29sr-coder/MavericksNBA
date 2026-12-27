@@ -73,7 +73,7 @@ from model_engine import (
     parlay_metrics,
     parse_odds,
 )
-from training_engine import close_and_learn, performance_report, settle_predictions, calibrate
+from training_engine import close_and_learn, compute_clv_by_market, performance_report, settle_predictions, calibrate
 
 def _format_spread(value: Any) -> str:
     try:
@@ -533,11 +533,14 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
 
         _mae_m, _rmse_m = _mae_rmse(_err_m)
         _mae_t, _rmse_t = _mae_rmse(_err_t)
-        _clv_mean_pct = None
-        if _clv_pct_vals:
-            _clv_mean_pct = round(sum(_clv_pct_vals) / len(_clv_pct_vals), 2)
-        elif _clv_vals:
-            _clv_mean_pct = round((sum(_clv_vals) / len(_clv_vals)) * 100.0, 2)
+        _clv_by_market = compute_clv_by_market(settled_rows)
+        _clv_real_pcts = []
+        for _mk in ("total", "spread", "ml"):
+            _md = _clv_by_market.get(_mk) or {}
+            if _md.get("mean_pct") is not None and _md.get("n"):
+                _clv_real_pcts.extend([float(_md["mean_pct"])] * int(_md["n"]))
+        _clv_mean_pct = round(sum(_clv_real_pcts) / len(_clv_real_pcts), 2) if _clv_real_pcts else None
+        _clv_real_count = sum(int((_clv_by_market.get(_mk) or {}).get("n") or 0) for _mk in ("total", "spread", "ml"))
 
         try:
             _samples_count = int(db.count_training_samples()) if db is not None and hasattr(db, "count_training_samples") else len(settled_rows)
@@ -568,7 +571,8 @@ def get_performance_history(db: Database, days: int = 7) -> Dict[str, Any]:
             "rmse_margin": _rmse_m,
             "rmse_total": _rmse_t,
             "clv_mean_pct": _clv_mean_pct,
-            "clv_count": len(_clv_pct_vals) or len(_clv_vals),
+            "clv_count": _clv_real_count,
+            "clv_by_market": _clv_by_market,
             "training_samples": _samples_count,
             "minimum_samples": int(MIN_GAMES_FOR_TRAINING),
             "sample_progress_pct": round(100.0 * _samples_count / float(MIN_GAMES_FOR_TRAINING), 1) if MIN_GAMES_FOR_TRAINING else None,
@@ -4149,6 +4153,9 @@ def _game_card(
         "away_b2b": int((analysis.get("features") or {}).get("away", {}).get("b2b") or 0),
         "home_injuries": len([i for i in (analysis.get("injuries") or []) if i.get("team_abbr") == game["home_abbr"] and i.get("impact_pts", 0) > 0]),
         "away_injuries": len([i for i in (analysis.get("injuries") or []) if i.get("team_abbr") == game["away_abbr"] and i.get("impact_pts", 0) > 0]),
+        "home_out_count": int(projection.get("home_out_count") or 0),
+        "away_out_count": int(projection.get("away_out_count") or 0),
+        "high_injury_uncertainty": bool(projection.get("high_injury_uncertainty")),
         "odds_ml_home": next((r.get("odds") for r in markets if r.get("key") == "ml:home"), None),
         "odds_ml_away": next((r.get("odds") for r in markets if r.get("key") == "ml:away"), None),
         "odds_spread_home": next((r.get("odds") for r in markets if r.get("key") == "spread:home"), None),

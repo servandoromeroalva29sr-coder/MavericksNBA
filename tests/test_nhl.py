@@ -832,43 +832,147 @@ class TestNhlLiveReanalyzePicks:
     """Regresión: partidos NHL en vivo (live_reanalyze) deben traer
     2 picks en payload y renderizar tarjetas en la UI (no lista vacía)."""
 
-    def test_live_reanalyze_games_have_picks_in_payload(self):
-        # Usa la nhl_slim.db real (tiene 8 partidos 2026-12-17 con live_reanalyze)
-        state = web_app.get_nhl_state({"date": ["2026-12-17"]})
+    @staticmethod
+    def _seed_live_reanalyze_db(tmp_path: Path) -> Path:
+        import json
+        import sqlite3
+        import nhl_db
+
+        db_path = tmp_path / "nhl_live_reanalyze.db"
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.executescript(nhl_db.SCHEMA)
+            teams = [
+                ("BOS", "FLA"), ("NYR", "NJD"), ("TOR", "MTL"), ("EDM", "CGY"),
+                ("COL", "DAL"), ("VGK", "LAK"), ("CAR", "WSH"), ("TBL", "DET"),
+            ]
+            for idx, (home, away) in enumerate(teams):
+                gid = f"40189294{idx}"
+                conn.execute(
+                    """
+                    INSERT INTO nhl_games(
+                        game_id, sport, game_date, start_time, start_time_utc,
+                        home_abbr, away_abbr, home_name, away_name,
+                        status, status_detail, home_score, away_score,
+                        period, clock, source
+                    ) VALUES (?, 'NHL', '2026-12-17', '2026-12-17T20:00:00-04:00',
+                              '2026-12-18T00:00:00+00:00', ?, ?, ?, ?,
+                              'In Progress', '2nd 10:00', 2, 1, 2, '10:00', 'espn')
+                    """,
+                    (gid, home, away, home, away),
+                )
+                two_picks = [
+                    {
+                        "market": "total",
+                        "selection": "over",
+                        "label": "Over 6.5",
+                        "prob": 0.56,
+                        "odds": 1.91,
+                        "line": 6.5,
+                        "ev_pct": 6.9,
+                        "market_line": True,
+                        "no_vig_prob": 0.50,
+                        "ev_basis": "offered",
+                        "odds_stale": False,
+                        "informational": True,
+                        "pick_status": None,
+                        "odds_pending": False,
+                        "ev_pending": False,
+                        "frozen": False,
+                        "frozen_source": "live_reanalyze",
+                        "frozen_at": None,
+                    },
+                    {
+                        "market": "ml",
+                        "selection": "home",
+                        "label": f"{home} Moneyline",
+                        "prob": 0.54,
+                        "odds": 2.05,
+                        "line": None,
+                        "ev_pct": 10.7,
+                        "market_line": True,
+                        "no_vig_prob": 0.51,
+                        "ev_basis": "offered",
+                        "odds_stale": False,
+                        "informational": True,
+                        "pick_status": None,
+                        "odds_pending": False,
+                        "ev_pending": False,
+                        "frozen": False,
+                        "frozen_source": "live_reanalyze",
+                        "frozen_at": None,
+                    },
+                ]
+                conn.execute(
+                    """
+                    INSERT INTO nhl_predictions(
+                        game_id, sport, created_at, updated_at,
+                        exp_home_goals, exp_away_goals, exp_total, exp_diff,
+                        prob_home_ml, prob_away_ml, prob_home_puck, prob_away_puck,
+                        prob_over, prob_under, spread_line, total_line,
+                        odds_json, features_json, lambda_home, lambda_away,
+                        p_home_reg, p_draw_reg, p_away_reg, p_home_2way, p_away_2way,
+                        total_60, total_full, metrics_source, model_version,
+                        is_frozen, frozen_source, frozen_at
+                    ) VALUES (?, 'NHL', '2026-12-17T21:00:00+00:00', '2026-12-17T21:00:00+00:00',
+                              3.2, 2.8, 6.0, 0.4,
+                              0.54, 0.46, 0.30, 0.70,
+                              0.56, 0.44, -1.5, 6.5,
+                              '{}', ?, 3.2, 2.8,
+                              0.44, 0.18, 0.38, 0.54, 0.46,
+                              5.9, 6.0, 'proxy', 'nhl-poisson-v1.3',
+                              1, 'live_reanalyze', NULL)
+                    """,
+                    (gid, json.dumps({"two_picks": two_picks})),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        return db_path
+
+    def test_live_reanalyze_games_have_picks_in_payload(self, tmp_path, monkeypatch):
+        import nhl_db
+
+        db_path = self._seed_live_reanalyze_db(tmp_path)
+        monkeypatch.setattr(nhl_db, "resolve_db_path", lambda: db_path)
+        web_app._NHL_STATE_CACHE.clear()
+
+        state = web_app.get_nhl_state({"date": ["2026-12-17"], "fresh": ["1"]})
         games = state.get("games", [])
         assert len(games) == 8, f"esperaba 8 juegos, obtuvo {len(games)}"
         for g in games:
             gid = g["game_id"]
             tp = g.get("two_picks", [])
             picks = g.get("picks", [])
-            # Ambos arrays deben tener 2 picks
             assert len(tp) == 2, f"{gid}: two_picks={len(tp)} (esperado 2)"
             assert len(picks) == 2, f"{gid}: picks={len(picks)} (esperado 2)"
-            # No debe marcarse como frozen_missing
             assert g.get("frozen_missing") is False, f"{gid}: frozen_missing={g.get('frozen_missing')}"
-            # Cada pick debe tener flags de live_reanalyze
             for p in tp:
                 assert p.get("frozen") is False, f"{gid}: pick.frozen={p.get('frozen')} (esperado False)"
                 assert p.get("frozen_source") == "live_reanalyze", f"{gid}: pick.frozen_source={p.get('frozen_source')} (esperado live_reanalyze)"
                 assert p.get("informational") is True, f"{gid}: pick.informational={p.get('informational')} (esperado True)"
 
-    def test_live_reanalyze_picks_render_in_js(self):
+    def test_live_reanalyze_picks_render_in_js(self, tmp_path, monkeypatch):
         """Verifica que nhlDetailHtml real renderiza 2 pick-cards para
         un juego live_reanalyze (sin congelar). Se salta si no hay node."""
         import shutil, subprocess, json, tempfile, os
+        import nhl_db
+
         if not shutil.which("node"):
             pytest.skip("node no disponible, test JS omitido")
-        # Carga payload real via API
-        state = web_app.get_nhl_state({"date": ["2026-12-17"]})
-        game = state["games"][0]
-        # Escribe JSON temporal
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as f:
-            json.dump(game, f)
-            tmp_json = f.name
-        # Ejecuta el script Node que extrae funciones de app.js y llama nhlDetailHtml
         script = BASE_DIR / "test_nhl_render_node.js"
         if not script.exists():
             pytest.skip("test_nhl_render_node.js no encontrado")
+
+        db_path = self._seed_live_reanalyze_db(tmp_path)
+        monkeypatch.setattr(nhl_db, "resolve_db_path", lambda: db_path)
+        web_app._NHL_STATE_CACHE.clear()
+
+        state = web_app.get_nhl_state({"date": ["2026-12-17"], "fresh": ["1"]})
+        game = state["games"][0]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(game, f)
+            tmp_json = f.name
         try:
             result = subprocess.run(
                 ["node", str(script), tmp_json],

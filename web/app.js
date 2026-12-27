@@ -358,9 +358,18 @@
         <span class="cs-name">${esc(name)}</span>
         <span class="cs-abbr">${esc(abbr)}</span>
       </div>`;
+    const outMassTooltip = (gm) => {
+      const hasCounts = gm.home_out_count != null || gm.away_out_count != null;
+      if (!hasCounts) return "Alta incertidumbre por bajas OUT masivas";
+      return `Bajas OUT: ${gm.away || "Visita"} ${gm.away_out_count ?? 0} · ${gm.home || "Local"} ${gm.home_out_count ?? 0}`;
+    };
+    const outMassBadgeHtml = (gm) => {
+      if (!gm || !gm.high_injury_uncertainty) return "";
+      return `<span class="out-mass-badge" title="${esc(outMassTooltip(gm))}">OUT masivos</span>`;
+    };
     const scoreStr = (d.status?.type || info.label);
     board.innerHTML = `
-      <div class="cs-status ${info.kind}">${esc(scoreStr)} ${d.status?.clock ? "· " + esc(d.status.clock) : ""} ${frozen ? "· FROZEN" : ""}</div>
+      <div class="cs-status ${info.kind}">${esc(scoreStr)} ${d.status?.clock ? "· " + esc(d.status.clock) : ""} ${frozen ? "· FROZEN" : ""} ${outMassBadgeHtml(g)}</div>
       <div class="cs-grid">
         ${teamBlock(g.away, teamFullName(g.away), g.away, "away")}
         <div class="cs-center">
@@ -646,6 +655,7 @@
           <div class="gc-head">
             <span class="gc-time"></span>
             <span class="gc-date"></span>
+            <span class="out-mass-badge" hidden>OUT masivos</span>
             <span class="gc-status"></span>
           </div>
           <div class="team-row away" data-side="away">
@@ -722,6 +732,19 @@
       const st = card.querySelector(".gc-status");
       st.textContent = info.label;
       st.className = `gc-status ${info.kind}`;
+      const outBadge = card.querySelector(".out-mass-badge");
+      if (outBadge) {
+        const showOut = Boolean(g.high_injury_uncertainty);
+        outBadge.hidden = !showOut;
+        if (showOut) {
+          const hasCounts = g.home_out_count != null || g.away_out_count != null;
+          outBadge.title = hasCounts
+            ? `Bajas OUT: ${g.away || "Visita"} ${g.away_out_count ?? 0} · ${g.home || "Local"} ${g.home_out_count ?? 0}`
+            : "Alta incertidumbre por bajas OUT masivas";
+        } else {
+          outBadge.removeAttribute("title");
+        }
+      }
       const showScore = info.kind === "live" || info.kind === "final";
       // Reloj/periodo prominente en vivo (estilo CBS)
       const timeEl = card.querySelector(".gc-time");
@@ -989,6 +1012,7 @@
         <div class="ms-score">
           ${info.kind === "scheduled" ? `<div class="ms-time">${clockText(g)}</div>` : `<span>${g.away_score??"—"}</span><span class="sep">:</span><span>${g.home_score??"—"}</span>`}
           <div style="font-size:9px;color:var(--muted);margin-top:2px">${esc(info.label)} · ${shortDate(g.date)}</div>
+          ${g.high_injury_uncertainty ? `<div style="margin-top:4px"><span class="out-mass-badge" title="${esc((g.home_out_count != null || g.away_out_count != null) ? `Bajas OUT: ${g.away || "Visita"} ${g.away_out_count ?? 0} · ${g.home || "Local"} ${g.home_out_count ?? 0}` : "Alta incertidumbre por bajas OUT masivas")}">OUT masivos</span></div>` : ""}
         </div>
         <div class="ms-team home">
           <img class="team-logo" src="${teamLogo(g.home)}" alt="${esc(g.home)}">
@@ -1880,11 +1904,29 @@
     </div>`;
 
     if (!recent.length) {
+      const clvMkt0 = perf.clv_by_market || {};
+      const clvRows0 = ["total", "spread", "ml"].map((k) => {
+        const m = clvMkt0[k] || {};
+        const lbl = k === "total" ? "Total" : k === "spread" ? "Spread" : "ML";
+        const meanTxt = m.mean_pct != null ? `${Number(m.mean_pct) >= 0 ? "+" : ""}${Number(m.mean_pct).toFixed(2)}%` : "—";
+        const beatTxt = m.beat_pct != null ? `${Number(m.beat_pct).toFixed(1)}%` : "—";
+        return `<div class="wf-row"><span>CLV ${lbl} · n=${m.n ?? 0}</span><b>${meanTxt}${m.beat_pct != null ? ` · beat ${beatTxt}` : ""}</b></div>`;
+      }).join("");
+      html += `<div class="cal-wf" style="margin-top:10px"><h4>CLV real por mercado</h4>${clvRows0}</div>`;
       html += '<div class="empty" style="margin-top:10px">Aún no hay picks liquidados. El historial aparece al finalizar y liquidar partidos.</div>';
       el.innerHTML = html;
       return;
     }
 
+    const clvMkt = perf.clv_by_market || {};
+    const clvRowsHtml = ["total", "spread", "ml"].map((k) => {
+      const m = clvMkt[k] || {};
+      const lbl = k === "total" ? "Total" : k === "spread" ? "Spread" : "ML";
+      const meanTxt = m.mean_pct != null ? `${Number(m.mean_pct) >= 0 ? "+" : ""}${Number(m.mean_pct).toFixed(2)}%` : "—";
+      const beatTxt = m.beat_pct != null ? `${Number(m.beat_pct).toFixed(1)}%` : "—";
+      return `<div class="wf-row"><span>CLV ${lbl} · n=${m.n ?? 0}</span><b>${meanTxt}${m.beat_pct != null ? ` · beat ${beatTxt}` : ""}</b></div>`;
+    }).join("");
+    html += `<div class="cal-wf" style="margin-top:10px"><h4>CLV real por mercado</h4>${clvRowsHtml}</div>`;
     const resultLabel = { hit: "ACIERTO", miss: "FALLO", push: "PUSH", not_evaluated: "SIN LÍNEA" };
     const marketLabelMap = { ml: "ML", spread: "SPREAD", total: "TOTAL", tt_home: "TT LOCAL", tt_away: "TT VISITA" };
     
@@ -2100,6 +2142,16 @@
         <div class="sp-chips">${chips}</div>
         <div class="cal-note">Objetivo ~${sp.goal} liquidados para calibración fiable (~13/día → 2 semanas).</div>
       </div>`;
+    }
+    const clvMkt = perf?.clv_by_market || {};
+    if (Object.keys(clvMkt).length) {
+      const clvLabels = { total: "Total", spread: "Spread", ml: "Moneyline" };
+      html += `<div class="cal-wf"><h4>CLV real por mercado</h4>` +
+        ["total", "spread", "ml"].map((k) => {
+          const m = clvMkt[k] || {};
+          const meanTxt = m.mean_pct != null ? `${Number(m.mean_pct) >= 0 ? "+" : ""}${Number(m.mean_pct).toFixed(2)}%` : "—";
+          return `<div class="wf-row"><span>${esc(clvLabels[k] || k)} · n=${m.n ?? 0}</span><b>${meanTxt}${m.beat_pct != null ? ` · beat ${Number(m.beat_pct).toFixed(1)}%` : ""}</b></div>`;
+        }).join("") + `</div>`;
     }
     html += `<div class="cal-note">n=${cal.n} liquidados · método ${esc(cal.method||"platt")} · cierres=${cal.closing_count ?? 0} · CLV=${cal.clv_count ?? 0} · Moneyline local (walk-forward, sin datos futuros).</div>`;
     el.innerHTML = html;
