@@ -298,6 +298,38 @@ def sync_static_assets(web_dir: Path, docs_dir: Path) -> List[str]:
     return synced
 
 
+def _validate_state_payload(payload: Dict[str, Any]) -> None:
+    """Valida el esquema mínimo y reglas clave antes de escribir docs/data/state.json."""
+    if payload.get("mode") != "static_slim":
+        raise ValueError(f"mode inválido en state.json: {payload.get('mode')!r}")
+    gen = payload.get("generated_at")
+    if not isinstance(gen, str) or not gen.endswith("Z"):
+        raise ValueError(f"generated_at inválido en state.json: {gen!r}")
+    if not isinstance(payload.get("date"), str) or not payload["date"]:
+        raise ValueError("date vacío o inválido en state.json")
+    nba = payload.get("nba")
+    if not isinstance(nba, dict) or not isinstance(nba.get("games"), list):
+        raise ValueError("nba.games debe ser una lista")
+    games = nba["games"]
+    counts = nba.get("counts") or {}
+    if counts.get("today_games") != len(games):
+        raise ValueError(
+            f"counts.today_games ({counts.get('today_games')}) != len(nba.games) ({len(games)})"
+        )
+    for g in games:
+        for req_key in ("game_id", "away_abbr", "home_abbr", "two_picks", "injury_audit", "clv"):
+            if req_key not in g:
+                raise ValueError(f"Falta campo requerido '{req_key}' en juego {g.get('game_id')}")
+        picks = g["two_picks"]
+        if not isinstance(picks, list) or len(picks) > 2:
+            raise ValueError(f"Juego {g['game_id']}: two_picks inválido ({len(picks) if isinstance(picks, list) else type(picks)})")
+        for p in picks:
+            if p.get("market") not in ALLOWED_MARKETS:
+                raise ValueError(f"Mercado no permitido en state.json: {p.get('market')!r}")
+            if p.get("odds") is None and p.get("ev_pct") is not None:
+                raise ValueError(f"ev_pct debe ser None sin cuota real en juego {g['game_id']}")
+
+
 def export_static_state(
     root: Path = ROOT,
     target_date: Optional[str] = None,
@@ -317,6 +349,7 @@ def export_static_state(
         "nhl": nhl_summary,
         "football": football_summary,
     }
+    _validate_state_payload(payload)
 
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
     if len(encoded) > MAX_STATE_BYTES:
