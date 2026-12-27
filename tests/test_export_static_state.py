@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""Tests unitarios para scripts/export_static_state.py."""
+
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+
+from scripts.export_static_state import ALLOWED_MARKETS, export_static_state
+
+
+def _create_mini_nba_db(db_path: Path) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE games (
+            game_id TEXT PRIMARY KEY,
+            game_date TEXT,
+            start_time TEXT,
+            start_time_utc TEXT,
+            home_abbr TEXT,
+            away_abbr TEXT,
+            status TEXT,
+            status_detail TEXT,
+            home_score INTEGER,
+            away_score INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE predictions (
+            game_id TEXT PRIMARY KEY,
+            home_pts REAL,
+            away_pts REAL,
+            exp_margin REAL,
+            exp_total REAL,
+            prob_home_ml REAL,
+            prob_away_ml REAL,
+            prob_home_spread REAL,
+            prob_away_spread REAL,
+            prob_over REAL,
+            prob_under REAL,
+            spread_line REAL,
+            total_line REAL,
+            closing_spread REAL,
+            closing_total REAL,
+            odds_json TEXT,
+            ev_json TEXT,
+            features_json TEXT,
+            is_frozen INTEGER,
+            created_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO games VALUES (
+            'G1', '2026-12-27', '20:00', '2026-12-28T00:00:00Z',
+            'LAL', 'BOS', 'final', 'Final', 110, 108
+        )
+        """
+    )
+    features = {
+        "home": {"out_count": 4, "injuries": []},
+        "away": {"out_count": 2, "injuries": []},
+    }
+    conn.execute(
+        """
+        INSERT INTO predictions VALUES (
+            'G1', 112.0, 109.0, 3.0, 221.0,
+            0.58, 0.42, 0.52, 0.48, 0.55, 0.45,
+            -2.5, 220.5, -3.0, 221.0,
+            '{}', '{}', ?, 1, '2026-12-27T18:00:00Z'
+        )
+        """,
+        (json.dumps(features),),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_export_static_state_read_only_and_rules(tmp_path: Path) -> None:
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    before_hash = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    out_path = export_static_state(root=tmp_path, target_date="2026-12-27", sync_assets=False)
+    after_hash = hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+    # Nunca escribe SQLite
+    assert after_hash == before_hash
+    assert out_path.exists()
+
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+    assert data["mode"] == "static_slim"
+    assert data["date"] == "2026-12-27"
+    games = data["nba"]["games"]
+    assert len(games) == 1
+
+    g = games[0]
+    assert g["is_frozen"] == 1
+    assert g["injury_audit"]["high_injury_uncertainty"] is True
+    assert g["clv"]["closing_spread"] == -3.0
+    assert g["clv"]["clv_spread"] == -0.5
+
+    picks = g["two_picks"]
+    assert len(picks) <= 2
+    for p in picks:
+        assert p["market"] in ALLOWED_MARKETS
+        if p["odds"] is None:
+            assert p["ev_pct"] is None

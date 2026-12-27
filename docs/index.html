@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080617">
+  <title>MAVERICKS · Match Center</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./assets/favicon.png">
+  <link rel="apple-touch-icon" href="./assets/mavericks-icon.png">
+  <style>
+    :root {
+      --bg: #080617;
+      --card: #121028;
+      --card-2: #191636;
+      --border: #2c2857;
+      --text: #f3f4ff;
+      --muted: #b4b7d9;
+      --accent: #38bdf8;
+      --pos-bg: #052e16;
+      --pos-bd: #22c55e;
+      --pos-tx: #dcfce7;
+      --neg-bg: #450a0a;
+      --neg-bd: #ef4444;
+      --neg-tx: #fee2e2;
+      --frz-bg: #1e3a5f;
+      --frz-bd: #3b82f6;
+      --frz-tx: #e0f2fe;
+      --warn-bg: #451a03;
+      --warn-bd: #f59e0b;
+      --warn-tx: #fef3c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.4;
+      padding: 16px;
+      max-width: 1120px;
+      margin-inline: auto;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 36px; height: 36px; border-radius: 8px; }
+    .brand h1 { font-size: 18px; margin: 0; letter-spacing: 0.04em; }
+    .meta { font-size: 12px; color: var(--muted); }
+    .summary-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text);
+      min-height: 36px;
+    }
+    .update-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      border-radius: 10px;
+      background: var(--frz-bg);
+      border: 1px solid var(--frz-bd);
+      color: var(--frz-tx);
+      font-size: 13px;
+    }
+    .update-banner.show { display: flex; }
+    .btn {
+      background: #2563eb;
+      color: #fff;
+      border: 1px solid #60a5fa;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      min-height: 36px;
+    }
+    .btn-ghost {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .games-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 14px;
+    }
+    .game-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .game-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .matchup { font-weight: 700; font-size: 16px; }
+    .score { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 14px; color: var(--accent); }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.2;
+      border: 1px solid transparent;
+    }
+    .badge-frozen { background: var(--frz-bg); border-color: var(--frz-bd); color: var(--frz-tx); }
+    .badge-review { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn-tx); }
+    .badge-out { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn-tx); }
+    .badge-pos { background: var(--pos-bg); border-color: var(--pos-bd); color: var(--pos-tx); }
+    .badge-neg { background: var(--neg-bg); border-color: var(--neg-bd); color: var(--neg-tx); }
+    .badge-muted { background: var(--card-2); border-color: var(--border); color: var(--muted); }
+    .pick-row {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pick-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pick-label { font-weight: 600; font-size: 14px; }
+    .pick-nums {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    .clv-row { font-size: 12px; color: var(--muted); }
+    .empty {
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    @media (max-width: 900px) {
+      body { padding: 12px; }
+      .games-grid { grid-template-columns: 1fr; }
+      .game-head, .pick-top, .badges { flex-wrap: wrap; gap: 6px; }
+      .btn, .pill { min-height: 40px; }
+      .badge { font-size: 12px; padding: 4px 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="./assets/mavericks-icon.png" alt="MAVERICKS" onerror="this.src='./assets/mavericks-logo.svg'">
+      <div>
+        <h1>MAVERICKS · Match Center</h1>
+        <div class="meta" id="meta-line">Cargando snapshot estático...</div>
+      </div>
+    </div>
+    <button type="button" class="btn btn-ghost" id="btn-refresh">Actualizar</button>
+  </header>
+
+  <div class="update-banner" id="update-banner" role="status">
+    <span>Hay una nueva versión disponible en caché.</span>
+    <button type="button" class="btn" id="btn-apply-update">Recargar</button>
+  </div>
+
+  <div class="summary-strip" id="summary-strip"></div>
+  <main id="games-root" class="games-grid"></main>
+
+  <script>
+    const STATE_URL = "./data/state.json";
+    let lastGeneratedAt = null;
+    let waitingWorker = null;
+
+    function esc(v) {
+      return String(v ?? "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function fmtEv(ev) {
+      if (ev === null || ev === undefined) return "EV pendiente";
+      const n = Number(ev);
+      if (!Number.isFinite(n)) return "EV pendiente";
+      return `EV ${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
+    }
+
+    function fmtClv(clv) {
+      if (!clv || !clv.has_closing) return "";
+      const parts = [];
+      if (clv.clv_spread !== null && clv.clv_spread !== undefined) parts.push(`Spread ${clv.clv_spread >= 0 ? "+" : ""}${clv.clv_spread}`);
+      if (clv.clv_total !== null && clv.clv_total !== undefined) parts.push(`Total ${clv.clv_total >= 0 ? "+" : ""}${clv.clv_total}`);
+      if (!parts.length) return "";
+      return `CLV: ${parts.join(" · ")}`;
+    }
+
+    function render(state) {
+      const nba = state.nba || {};
+      const games = Array.isArray(nba.games) ? nba.games : [];
+      document.getElementById("meta-line").textContent =
+        `Fecha ${state.date || "—"} · Actualizado ${state.generated_at ? new Date(state.generated_at).toLocaleString("es") : "—"}`;
+
+      const strip = document.getElementById("summary-strip");
+      strip.innerHTML = [
+        `<span class="pill">NBA: ${(nba.counts || {}).today_games ?? games.length} juegos · ${(nba.counts || {}).today_picks ?? 0} picks</span>`,
+        state.nhl && state.nhl.available ? `<span class="pill">NHL: ${state.nhl.predictions} pred.</span>` : "",
+        state.football && state.football.available ? `<span class="pill">Fútbol: ${state.football.predictions} snap.</span>` : ""
+      ].filter(Boolean).join("");
+
+      const root = document.getElementById("games-root");
+      if (!games.length) {
+        root.innerHTML = `<div class="empty">No hay partidos registrados para ${esc(state.date || "esta fecha")}.</div>`;
+        return;
+      }
+
+      root.innerHTML = games.map((g) => {
+        const inj = g.injury_audit || {};
+        const headBadges = [];
+        if (g.is_frozen) headBadges.push(`<span class="badge badge-frozen">Congelado</span>`);
+        if (inj.high_injury_uncertainty) {
+          headBadges.push(`<span class="badge badge-out">OUT ${esc(inj.total_out_count)} · Revisión</span>`);
+        } else if (inj.total_out_count > 0) {
+          headBadges.push(`<span class="badge badge-muted">OUT ${esc(inj.total_out_count)}</span>`);
+        }
+
+        const score = (g.away_score !== null && g.away_score !== undefined && g.home_score !== null && g.home_score !== undefined)
+          ? `${esc(g.away_score)} - ${esc(g.home_score)}`
+          : esc(g.status_detail || g.status || g.start_time || "Pre-partido");
+
+        const picksHtml = (g.two_picks || []).map((p) => {
+          const isReview = String(p.label || "").includes("Revisión") || p.injury_uncertainty;
+          const evClass = p.ev_pct === null || p.ev_pct === undefined
+            ? "badge-muted"
+            : (p.ev_pct > 0 ? "badge-pos" : "badge-neg");
+          const pBadges = [
+            `<span class="badge ${evClass}">${esc(fmtEv(p.ev_pct))}</span>`
+          ];
+          if (p.is_frozen) pBadges.push(`<span class="badge badge-frozen">Congelado</span>`);
+          if (isReview) pBadges.push(`<span class="badge badge-review">Revisión</span>`);
+
+          return `
+            <div class="pick-row">
+              <div class="pick-top">
+                <span class="pick-label">${esc(String(p.market || "").toUpperCase())} · ${esc(p.label || p.selection || "")}</span>
+                <div class="badges">${pBadges.join("")}</div>
+              </div>
+              <div class="pick-nums">
+                <span>Prob ${p.prob !== null && p.prob !== undefined ? (p.prob * 100).toFixed(1) + "%" : "—"}</span>
+                <span>Cuota ${p.odds !== null && p.odds !== undefined ? Number(p.odds).toFixed(2) : "pendiente"}</span>
+                ${p.line !== null && p.line !== undefined ? `<span>Línea ${esc(p.line)}</span>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("") || `<div class="pick-row"><span class="meta">Sin picks congelados registrados</span></div>`;
+
+        const clvText = fmtClv(g.clv);
+        return `
+          <article class="game-card">
+            <div class="game-head">
+              <div>
+                <div class="matchup">${esc(g.away_abbr)} @ ${esc(g.home_abbr)}</div>
+                <div class="score">${score}</div>
+              </div>
+              <div class="badges">${headBadges.join("")}</div>
+            </div>
+            ${picksHtml}
+            ${clvText ? `<div class="clv-row">${esc(clvText)}</div>` : ""}
+          </article>
+        `;
+      }).join("");
+    }
+
+    async function loadState(force = false) {
+      const url = force ? `${STATE_URL}?t=${Date.now()}` : STATE_URL;
+      const res = await fetch(url, { cache: force ? "no-store" : "default" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (lastGeneratedAt && data.generated_at && data.generated_at !== lastGeneratedAt) {
+        document.getElementById("update-banner").classList.add("show");
+      }
+      lastGeneratedAt = data.generated_at || lastGeneratedAt;
+      render(data);
+    }
+
+    document.getElementById("btn-refresh").addEventListener("click", () => {
+      loadState(true).catch(() => {
+        document.getElementById("meta-line").textContent = "Sin conexión (mostrando caché).";
+      });
+    });
+
+    document.getElementById("btn-apply-update").addEventListener("click", () => {
+      if (waitingWorker) {
+        waitingWorker.postMessage({ type: "SKIP_WAITING" });
+      }
+      window.location.reload();
+    });
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").then((reg) => {
+        if (reg.waiting) {
+          waitingWorker = reg.waiting;
+          document.getElementById("update-banner").classList.add("show");
+        }
+        reg.addEventListener("updatefound", () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener("statechange", () => {
+            if (nw.state === "installed" && navigator.serviceWorker.controller) {
+              waitingWorker = nw;
+              document.getElementById("update-banner").classList.add("show");
+            }
+          });
+        });
+      }).catch(() => {});
+    }
+
+    loadState(false).catch(() => {
+      document.getElementById("games-root").innerHTML =
+        `<div class="empty">No se pudo cargar ./data/state.json.</div>`;
+    });
+  </script>
+</body>
+</html>

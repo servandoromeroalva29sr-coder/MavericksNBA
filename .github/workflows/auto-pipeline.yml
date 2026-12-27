@@ -84,13 +84,21 @@ jobs:
           print("Validación de tamaños: PASS")
           EOF
 
+      - name: Export static state for GitHub Pages
+        env:
+          MAVERICKS_TZ: America/Caracas
+          MAVERICKS_READ_ONLY: "1"
+        run: |
+          python scripts/export_static_state.py
+          python -c "import json; json.load(open('docs/data/state.json', encoding='utf-8')); print('state.json OK')"
+
       - name: Commit and push slim DBs
         env:
           MAVERICKS_TZ: America/Caracas
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add nba_slim.db nhl_slim.db football_slim.db logs/reanalyze_audit.jsonl 2>/dev/null || true
+          git add nba_slim.db nhl_slim.db football_slim.db docs/data/state.json docs/manifest.json docs/sw.js docs/assets logs/reanalyze_audit.jsonl 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "No hay cambios que commitear."
           else
