@@ -1366,10 +1366,16 @@ class Database:
                 elif market == "ml" and selection == "away":
                     closing_ml_away = line.get("odds")
             
-            # Update prediction with closing lines
+            # Update prediction with closing lines (COALESCE: nunca sobrescribe
+            # un cierre ya guardado con None; 0.0 se considera cierre válido).
             if any(v is not None for v in [closing_spread, closing_total, closing_ml_home, closing_ml_away]):
                 self.execute(
-                    "UPDATE predictions SET closing_spread=?, closing_total=?, closing_ml_home=?, closing_ml_away=? WHERE game_id=?",
+                    "UPDATE predictions SET "
+                    "closing_spread = COALESCE(?, closing_spread), "
+                    "closing_total = COALESCE(?, closing_total), "
+                    "closing_ml_home = COALESCE(?, closing_ml_home), "
+                    "closing_ml_away = COALESCE(?, closing_ml_away) "
+                    "WHERE game_id=?",
                     (closing_spread, closing_total, closing_ml_home, closing_ml_away, game_id),
                 )
         return captured
