@@ -260,6 +260,7 @@
     safe(() => renderDailyLearning(d.daily_learning));
     safe(() => renderLearning(d.learning_insights));
     safe(() => renderModelInfo(d));
+    safe(() => renderFreshnessIndicator(d));
     safe(() => renderLegs());
   }
 
@@ -2222,6 +2223,39 @@
       <div class="metric"><label>ENTRENADO</label><b>${esc(m.trained_at||"—")}</b></div>
       <div class="metric"><label>PARTIDOS</label><b>${esc(m.train_games||"—")}</b></div>
       <div class="metric"><label>CALIBRACIÓN</label><b>${esc(c.method||"Platt")}</b></div>`;
+  }
+
+  function renderFreshnessIndicator(data) {
+    const el = $("#freshness-indicator");
+    if (!el) return;
+    const mode = data?.mode || "";
+    const gen = data?.generated_at || null;
+    let label = "Desconocido";
+    let cls = "freshness-unknown";
+    if (gen) {
+      try {
+        const d = new Date(gen.replace("Z", "+00:00"));
+        const now = new Date();
+        const hours = (now - d) / (1000 * 60 * 60);
+        const absHours = Math.abs(hours);
+        if (absHours <= 6) {
+          label = `Fresco (${hours.toFixed(1)}h)`;
+          cls = "freshness-fresh";
+        } else if (absHours <= 12) {
+          label = `Moderado (${hours.toFixed(1)}h)`;
+          cls = "freshness-moderate";
+        } else {
+          label = `Desfasado (${hours.toFixed(1)}h)`;
+          cls = "freshness-stale";
+        }
+        const modeLabel = mode === "static_slim" ? " · solo lectura" : "";
+        el.innerHTML = `<span class="freshness-badge ${cls}" title="${label}${modeLabel}">${label}</span>`;
+      } catch (e) {
+        el.innerHTML = `<span class="freshness-badge freshness-unknown" title="generated_at inválido">Inválido</span>`;
+      }
+    } else {
+      el.innerHTML = `<span class="freshness-badge freshness-unknown" title="Sin metadatos de frescura">Sin datos</span>`;
+    }
   }
 
   // ---- INJURY MODAL ----

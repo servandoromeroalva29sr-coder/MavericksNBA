@@ -124,6 +124,82 @@ def test_export_static_state_read_only_and_rules(tmp_path: Path) -> None:
             assert p["ev_pct"] is None
 
 
+def test_export_state_has_sport_health_normalized(tmp_path: Path) -> None:
+    """sport_health debe estar presente con claves normalizadas para nba, nhl y football."""
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    out_path = export_static_state(root=tmp_path, target_date="2026-12-27", sync_assets=False)
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+
+    sh = data.get("sport_health")
+    assert sh is not None, "sport_health debe estar presente"
+    for sport in ("nba", "nhl", "football"):
+        assert sport in sh, f"sport_health debe tener bloque '{sport}'"
+        block = sh[sport]
+        assert "available" in block
+        assert "games" in block
+        assert "predictions" in block
+        assert "source" in block
+
+
+def test_export_state_retrocompatibility_counts_preserved(tmp_path: Path) -> None:
+    """Las claves existentes (nba.counts, nhl.games, football.games) deben conservarse."""
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    out_path = export_static_state(root=tmp_path, target_date="2026-12-27", sync_assets=False)
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+
+    # NBA conserva counts anidado
+    assert "counts" in data["nba"]
+    assert data["nba"]["counts"]["games"] >= 1
+
+    # NHL y football conservan claves en raíz
+    assert "games" in data["nhl"]
+    assert "games" in data["football"]
+
+    # mode y generated_at presentes para el indicador de frescura UI
+    assert data["mode"] == "static_slim"
+    assert isinstance(data.get("generated_at"), str)
+    assert data["generated_at"].endswith("Z")
+
+
+def test_export_health_consumes_sport_health_block() -> None:
+    """_check_export_health debe consumir sport_health normalizado."""
+    payload = {
+        "schema_version": "3.0-static",
+        "mode": "static_slim",
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "date": "2026-12-28",
+        "sport_health": {
+            "nba": {"available": True, "games": 4, "predictions": 4, "source": "nba_slim.db"},
+            "nhl": {"available": True, "games": 7, "predictions": 7, "source": "nhl_slim.db"},
+            "football": {"available": False, "games": 0, "predictions": 0, "source": "football_slim.db"},
+        },
+    }
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert any("football" in w and "caída de fuente" in w for w in warnings), warnings
+    assert not any("nba" in w and "0 juegos" in w for w in warnings)
+    assert not any("nhl" in w and "0 juegos" in w for w in warnings)
+
+
+def test_export_health_sport_health_fallback_to_raw() -> None:
+    """Si no hay sport_health, debe hacer fallback a la estructura raw de cada deporte."""
+    payload = {
+        "schema_version": "3.0-static",
+        "mode": "static_slim",
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "date": "2026-12-28",
+        "nba": {"counts": {"games": 0, "predictions": 0}, "games": []},
+        "nhl": {"games": 18, "predictions": 18},
+        "football": {"games": 494, "predictions": 19},
+    }
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    # NBA con 0 juegos y available=True -> INFO (no warning)
+    assert not any("nba" in w and "0 juegos" in w for w in warnings)
+    assert not any("nhl" in w for w in warnings)
+    assert not any("football" in w for w in warnings)
+
+
 def _healthy_payload() -> Dict[str, Any]:
     """Payload base saludable para tests de _check_export_health."""
     now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

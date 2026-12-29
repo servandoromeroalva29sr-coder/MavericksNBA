@@ -340,12 +340,18 @@ def _check_export_health(
             warnings.append("WARN [export_health]: generated_at no se pudo parsear en state.json")
 
     # 2. Cobertura por deporte esperado (nba, nhl, football)
-    #    NBA trae counts anidado; NHL y fútbol traen games/predictions en raíz.
-    sport_blocks: Dict[str, Dict[str, Any]] = {
-        "nba": payload.get("nba") or {},
-        "nhl": payload.get("nhl") or {},
-        "football": payload.get("football") or {},
-    }
+    #    Consume sport_health normalizado cuando exista, con fallback a la
+    #    estructura actual (counts anidado / claves en raíz).
+    sport_blocks: Dict[str, Dict[str, Any]] = {}
+    sh = payload.get("sport_health") or {}
+    for sport in ("nba", "nhl", "football"):
+        sh_block = sh.get(sport) or {}
+        if sh_block:
+            sport_blocks[sport] = sh_block
+        else:
+            raw = payload.get(sport) or {}
+            sport_blocks[sport] = raw
+
     for sport, block in sport_blocks.items():
         if not isinstance(block, dict):
             warnings.append(
@@ -356,20 +362,18 @@ def _check_export_health(
 
         available = block.get("available", True)
 
-        # Extraer conteos según el formato de cada bloque
-        counts = block.get("counts") or {}
-        if counts:
-            # Formato NBA (counts anidado)
-            games_count = counts.get("games", 0)
-            preds_count = counts.get("predictions", 0)
-            today_games = counts.get("today_games", 0)
-            today_picks = counts.get("today_picks", 0)
+        # Extraer conteos (sport_health ya está normalizado)
+        raw_games = block.get("games", 0)
+        if isinstance(raw_games, list):
+            games_count = len(raw_games)
         else:
-            # Formato NHL / fútbol (claves en raíz)
-            games_count = block.get("games", 0)
-            preds_count = block.get("predictions", 0)
-            today_games = games_count
-            today_picks = preds_count
+            try:
+                games_count = int(raw_games)
+            except (TypeError, ValueError):
+                games_count = 0
+        preds_count = int(block.get("predictions", 0) or 0)
+        today_games = int(block.get("today_games", games_count) or 0)
+        today_picks = int(block.get("today_picks", preds_count) or 0)
 
         # a) Bloque inválido o no disponible -> posible caída de fuente
         if not available:
@@ -470,6 +474,37 @@ def export_static_state(
     nhl_summary = _summarize_sport_db(root / "nhl_slim.db", "nhl_games", "nhl_predictions")
     football_summary = _summarize_sport_db(root / "football_slim.db", "matches", "prediction_snapshots")
 
+    # Bloque normalizado de salud por deporte (aditivo, retrocompatible con
+    # nba.counts / nhl.games / football.games existentes).
+    def _sport_health_block(block: Dict[str, Any], sport_key: str) -> Dict[str, Any]:
+        if not isinstance(block, dict):
+            return {"available": False, "games": 0, "predictions": 0, "source": "unknown"}
+        counts = block.get("counts") or {}
+        if counts:
+            # Formato NBA (counts anidado)
+            return {
+                "available": bool(block.get("available", True)),
+                "games": int(counts.get("games", block.get("games", 0))),
+                "predictions": int(counts.get("predictions", 0)),
+                "today_games": int(counts.get("today_games", 0)),
+                "today_picks": int(counts.get("today_picks", 0)),
+                "source": "nba_slim.db",
+            }
+        # Formato NHL / fútbol (claves en raíz)
+        return {
+            "available": bool(block.get("available", True)),
+            "games": int(block.get("games", 0)),
+            "predictions": int(block.get("predictions", 0)),
+            "latest_date": block.get("latest_date"),
+            "source": "nhl_slim.db" if sport_key == "nhl" else "football_slim.db",
+        }
+
+    sport_health = {
+        "nba": _sport_health_block(nba_payload, "nba"),
+        "nhl": _sport_health_block(nhl_summary, "nhl"),
+        "football": _sport_health_block(football_summary, "football"),
+    }
+
     payload: Dict[str, Any] = {
         "schema_version": "3.0-static",
         "mode": "static_slim",
@@ -478,6 +513,7 @@ def export_static_state(
         "nba": nba_payload,
         "nhl": nhl_summary,
         "football": football_summary,
+        "sport_health": sport_health,
     }
     _validate_state_payload(payload)
 
