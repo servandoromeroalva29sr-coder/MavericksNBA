@@ -266,7 +266,7 @@ class TestStoredSnapshotLiveGames:
             assert total_p["odds"] == pytest.approx(1.89)
             assert total_p["ev_pct"] == pytest.approx(-2.2)
             assert side_p["selection"] == "home"
-            assert side_p["label"] == "IND +1.5"
+            assert side_p["label"] == "IND +1.5 · EV atípico / Revisión"
             assert side_p["line"] == 1.5
             assert side_p["odds"] == pytest.approx(1.94)
             assert side_p["ev_pct"] == pytest.approx(15.0)

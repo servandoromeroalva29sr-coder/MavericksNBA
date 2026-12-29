@@ -43,6 +43,7 @@ def _set_state_cache(key: str, value: Dict[str, Any]) -> None:
     _STATE_CACHE_TS = time.time()
 
 from analytics_service import (
+    _extract_frozen_picks,
     _is_pre_game,
     _market_pick_view,
     _pick_result_from_scores,
@@ -1290,37 +1291,12 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "odds": _round_odds(c.get("odds")),
                 "ev_pct": c["ev_pct"],
                 "odds_missing": bool(c.get("odds_missing") or c.get("odds") is None),
-                "informational": c["ev_pct"] is None or float(c["ev_pct"]) <= 0,
+                "informational": bool(c.get("informational")) or c["ev_pct"] is None or float(c["ev_pct"]) <= 0,
                 "line_source": "model" if c["market"] == "total" and total_line_is_model else "market",
                 "frozen": True,
                 "frozen_source": "bake",
                 "reason": reason,
             })
-
-        # ==== GARANTÍA DE NEGOCIO: Pick 1 es Total obligatorio si hay línea de total ====
-        # _primary_market_picks solo elige mercados con EV>0, así que un Total con
-        # EV negativo se descarta y el lado (ML/Spread) subiría a Pick 1, violando
-        # la regla "Pick 1 = Total". Se reordena/crea el Total primero.
-        _tp_idx = next((i for i, _p in enumerate(two_picks) if _p.get("market") == "total"), None)
-        _side_picks = [p for p in two_picks if p.get("market") != "total"]
-        _tp = two_picks[_tp_idx] if _tp_idx is not None else None
-        if total_line is not None and _tp is None:
-            _tc = next((c for c in (total_candidatos or []) if c.get("market") == "total"), None)
-            if _tc is not None:
-                _sel = _tc.get("selection") or "over"
-                _tp = {
-                    "market": "total", "selection": _sel,
-                    "label": f"{_sel.capitalize()} {_tc.get('line')}" if _tc.get("line") is not None else _sel.capitalize(),
-                    "line": _tc.get("line"), "prob": _tc.get("prob"), "odds": _tc.get("odds"),
-                    "ev_pct": _tc.get("ev_pct"), "edge": _tc.get("edge"),
-                    "informational": True, "line_source": "market", "frozen": True,
-                    "frozen_source": "bake", "reason": "Total obligatorio (sin valor de mercado).",
-                }
-        if total_line is not None and _tp is not None:
-            two_picks = [_tp] + _side_picks[:1]
-        else:
-            two_picks = _side_picks[:1]
-        # ================================================================================
 
         _game_pre_check = _is_pre_game({
             "status": g["status"], "start_time": g["start_time"],
@@ -1332,150 +1308,12 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
         # 3) Vacío (nunca fallback a análisis en vivo).
         if not _game_pre_check:
             two_picks = []
-            # 1) Usar predicción almacenada (fuente oficial horneada en bake)
+            # 1) Usar predicción almacenada (fuente oficial vía _extract_frozen_picks + _primary_market_picks)
             if _pred_stored:
-                _frozen_odds_map = _parse_json_map(pred.get("odds_json"))
-                _frozen_ev_map = _parse_json_map(pred.get("ev_json"))
-
-                def _frozen_pick(market, sel, prob, line, odds_v, ev_v):
-                    if prob is None or (line is None and market != "ml"):
-                        return None
-                    try:
-                        prob_value = float(prob)
-                        odds_value = float(odds_v) if odds_v is not None else None
-                    except (TypeError, ValueError):
-                        return None
-                    ev_value = None
-                    if ev_v is not None:
-                        if isinstance(ev_v, dict):
-                            ev_v = ev_v.get("ev", ev_v.get("ev_pct"))
-                        try:
-                            ev_value = float(ev_v)
-                            if abs(ev_value) <= 1.0:
-                                ev_value *= 100.0
-                            ev_value = round(ev_value, 1)
-                        except (TypeError, ValueError):
-                            ev_value = None
-                    if not 0.0 <= prob_value <= 1.0 or (odds_value is not None and odds_value <= 1.0):
-                        return None
-                    team_v = g["home_abbr"] if sel == "home" else g["away_abbr"]
-                    if market == "total":
-                        label_v = f"{sel.capitalize()} {line:g}" if line is not None else sel.capitalize()
-                    elif market == "spread":
-                        label_v = f"{team_v} {float(line):+.1f}" if line is not None else team_v
-                    elif market == "ml":
-                        label_v = team_v
-                    else:
-                        label_v = f"{team_v} {sel.capitalize()} {line:g}" if line is not None else team_v
-                    return {
-                        "market": market, "selection": sel, "label": label_v,
-                        "key": f"{market}:{sel}",
-                        "line": line, "prob": prob_value,
-                        "odds": _round_odds(odds_value), "ev_pct": None if odds_value is None else ev_value,
-                        "odds_missing": odds_value is None,
-                        "informational": (None if odds_value is None else ev_value) is None or (None if odds_value is None else ev_value) <= 0,
-                        "frozen": True,
-                        "frozen_source": "stored_prediction",
-                        "market_line": line if market != "ml" else None,
-                        "reason": "Pick pre-partido congelado (desde predicción almacenada).",
-                    }
-
-                def _stored_pair_picks(market, selections, line, line_key=None):
-                    if market != "ml" and line is None:
-                        return []
-                    out = []
-                    # Tope de EV unificado (config.max_ev_cap = 0.15 = 15%)
-                    max_ev_cap_pct = float(DEFAULT_WEIGHTS.get("max_ev_cap", 0.15)) * 100.0
-                    # Pre-cargar ambos lados para aplicar shrunk_pair y obtener
-                    # probabilidades calibradas (no crudas) para EV y display.
-                    raw_probs = {}
-                    raw_odds = {}
-                    for selection, probability_key, opposite in selections:
-                        try:
-                            raw_probs[selection] = float(pred[probability_key])
-                        except (KeyError, TypeError, ValueError):
-                            raw_probs[selection] = None
-                        try:
-                            _oe = _frozen_odds_map.get(f"{market}:{selection}")
-                            odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
-                            if odds_v is not None and odds_v <= 1.0:
-                                odds_v = None
-                            raw_odds[selection] = odds_v
-                        except (KeyError, TypeError, ValueError, AttributeError):
-                            raw_odds[selection] = None
-                    # Aplicar shrink para obtener probabilidades calibradas
-                    sel_keys = [s[0] for s in selections]
-                    shrunk_probs = dict(raw_probs)
-                    if len(sel_keys) == 2:
-                        a, b = sel_keys[0], sel_keys[1]
-                        pa, pb = raw_probs.get(a), raw_probs.get(b)
-                        oa, ob = raw_odds.get(a), raw_odds.get(b)
-                        if pa is not None and pb is not None and oa and ob:
-                            shrunk_a, shrunk_b = shrunk_pair(pa, pb, oa, ob, market)
-                            shrunk_probs = {a: shrunk_a, b: shrunk_b}
-                    for selection, probability_key, opposite in selections:
-                        key = f"{market}:{selection}"
-                        prob_v = shrunk_probs.get(selection)
-                        if prob_v is None:
-                            continue
-                        try:
-                            _oe = _frozen_odds_map.get(key)
-                            odds_v = float(_oe.get("odds")) if isinstance(_oe, dict) else float(_oe) if _oe is not None else None
-                            if odds_v is not None and odds_v <= 1.0:
-                                odds_v = None
-                        except (KeyError, TypeError, ValueError, AttributeError):
-                            odds_v = None
-                        ev_v = _frozen_ev_map.get(key)
-                        if odds_v is not None:
-                            push = _push_total(line) if market in ("total", "tt_home", "tt_away") else (
-                                _push_spread(line) if market == "spread" else 0.0
-                            )
-                            ev_v = _est_ev(prob_v, odds_v, push)
-                            # Clamp al tope configurado (15%)
-                            if ev_v is not None and ev_v > max_ev_cap_pct:
-                                ev_v = round(max_ev_cap_pct, 1)
-                        elif ev_v is None:
-                            ev_v = None
-                        if market == "ml":
-                            pick_line = None
-                        else:
-                            pick_line = -float(line) if market == "spread" and selection == "away" else line
-                        candidate = _frozen_pick(market, selection, prob_v, pick_line, odds_v, ev_v)
-                        if candidate:
-                            out.append(candidate)
-                    return out
-
-                def _candidate_rank(candidate):
-                    ev = candidate.get("ev_pct")
-                    return (
-                        ev is not None and float(ev) > 0,
-                        ev is not None,
-                        float(ev) if ev is not None else float("-inf"),
-                        float(candidate.get("prob") or 0),
-                    )
-
-                _total_line_frozen = pred["total_line"] if pred.get("total_line") is not None else total_line
-                _total_frozen = _stored_pair_picks(
-                    "total", [("over", "prob_over", "under"), ("under", "prob_under", "over")],
-                    _total_line_frozen,
-                )
-                if _total_frozen:
-                    _total_pick = max(_total_frozen, key=_candidate_rank)
-                    two_picks = [_total_pick]
-                    _secondary = []
-                    for _market, _line_key, _selections in (
-                        ("ml", None, [("home", "prob_home_ml", "away"), ("away", "prob_away_ml", "home")]),
-                        ("spread", "spread_line", [("home", "prob_home_spread", "away"), ("away", "prob_away_spread", "home")]),
-                        ("tt_home", "home_tt_line", [("over", "prob_home_tt_over", "under"), ("under", "prob_home_tt_under", "over")]),
-                        ("tt_away", "away_tt_line", [("over", "prob_away_tt_over", "under"), ("under", "prob_away_tt_under", "over")]),
-                    ):
-                        if _market == "ml":
-                            _line_frozen = None
-                        else:
-                            _line_frozen = pred[_line_key] if _line_key in pred.keys() else None
-                        _secondary.extend(_stored_pair_picks(_market, _selections, _line_frozen))
-                    if _secondary:
-                        two_picks.append(max(_secondary, key=_candidate_rank))
+                _pred_frozen = dict(pred)
+                if _pred_frozen.get("total_line") is None and total_line is not None:
+                    _pred_frozen["total_line"] = total_line
+                two_picks = _extract_frozen_picks(_pred_frozen, dict(g), DEFAULT_WEIGHTS)
                 for pick in two_picks:
                     pick["frozen"] = True
                     pick["frozen_source"] = "stored_prediction"
