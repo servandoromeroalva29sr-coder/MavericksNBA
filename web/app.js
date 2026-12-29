@@ -13,6 +13,7 @@
     gameFilter: "ALL",
     view: "dashboard",
     detailTab: "analysis",
+    pickFilter: "ALL",
   injuryTarget: null,
   quickOpen: null,
   compactView: false,
@@ -282,6 +283,7 @@
       <div class="ds-controls">
         <button type="button" id="btn-closing" class="ds-closing" title="Fijar cierre de programados (no toca live/final)">Fijar cierre</button>
         <button type="button" id="btn-view-toggle" class="ds-toggle" title="Alternar vista">${compact}</button>
+        <button type="button" id="btn-pick-filter" class="ds-pick-filter" title="Alternar picks auditables / todos">${state.pickFilter === "AUDITABLE" ? "Solo auditables" : "Todos los picks"}</button>
       </div>`;
   }
 
@@ -631,19 +633,36 @@
       <div class="dream-note">Parley de fantasía (6 selecciones, 1 por partido). Alto riesgo; solo con fines de simulación.</div>`;
   }
 
+  function isAuditablePick(p) {
+    if (!p) return false;
+    if (p.informational === true) return false;
+    const label = String(p.label || "");
+    if (label.includes("EV atípico / Revisión")) return false;
+    return true;
+  }
+
   function renderGames(games) {
     const filtered = (games||[]).filter(g => {
       if (state.gameFilter === "ev") return g.best_ev != null && Number(g.best_ev) > 5;
       if (state.gameFilter === "conf") return (g.home_win_prob >= 0.65 || g.home_win_prob <= 0.35);
       return true;
     });
+    // Filtro de nivel pick: cuando pickFilter === "AUDITABLE", excluye picks
+    // informational o con etiqueta "EV atípico / Revisión" (no altera el juego,
+    // solo qué selecciones se muestran dentro de cada tarjeta).
+    const viewGames = state.pickFilter === "AUDITABLE"
+      ? filtered.map(g => ({ ...g, two_picks: (g.two_picks || []).filter(isAuditablePick) }))
+      : filtered;
     const cnt = $("#game-count");
     if (cnt) cnt.textContent = filtered.length;
     const list = $("#game-list");
     if (!list) return;
 
     if (!filtered.length) {
-      list.innerHTML = '<div class="empty">No hay partidos</div>';
+      let emptyMsg = "Sin partidos programados para esta fecha";
+      if (state.gameFilter === "ev") emptyMsg = "Sin partidos con +EV > 5%";
+      if (state.gameFilter === "conf") emptyMsg = "Sin partidos con alta confianza";
+      list.innerHTML = `<div class="empty">${esc(emptyMsg)}</div>`;
       return;
     }
 
@@ -695,7 +714,7 @@
     }
 
     const frag = document.createDocumentFragment();
-    for (const g of filtered) {
+    for (const g of viewGames) {
       let info = statusInfo(g.status);
       if (info.kind === "scheduled" && ((g.home_score || 0) > 0 || (g.away_score || 0) > 0)) {
         info = { kind: "live", label: "EN VIVO", cls: "live" };
@@ -871,7 +890,7 @@
               <div class="gc-trend"><span class="t-team">${esc(g.away)}</span>${aTrend}</div>
               <div class="gc-trend"><span class="t-team">${esc(g.home)}</span>${hTrend}</div>
             </div>
-            <div class="gc-pick-list">${rows}</div>
+            <div class="gc-pick-list">${rows.length > 0 ? rows : state.pickFilter === "AUDITABLE" ? '<div class="gc-pick-empty">Sin picks auditables</div>' : '<div class="gc-pick-empty">Sin picks</div>'}</div>
             ${sidePick ? "" : `<div class="gc-pick-optional-empty">Sin pick de ML/Spread</div>`}
           </div>`;
       } else {
@@ -1173,6 +1192,13 @@
     if (g.closing_total != null) closingParts.push(`Cierre O/U ${n(Number(g.closing_total),1)}`);
     const closingLine = closingParts.length ? `<div class="qa-closing-line">🔒 ${closingParts.join(" · ")}</div>` : "";
 
+    // CLV: tratar 0.0 como cierre válido (sin movimiento), nunca como dato faltante
+    const clvParts = [];
+    if (g.clv_spread != null) clvParts.push(`CLV SPR ${sgn(Number(g.clv_spread),1,"%")}`);
+    if (g.clv_total != null) clvParts.push(`CLV O/U ${sgn(Number(g.clv_total),1,"%")}`);
+    if (g.clv_ml != null) clvParts.push(`CLV ML ${sgn(Number(g.clv_ml),1,"%")}`);
+    const clvLine = clvParts.length ? `<div class="qa-clv-line">📊 ${clvParts.join(" · ")}</div>` : "";
+
     return `
       ${frozen ? `<div class="qa-frozen-line">${esc(info.label)} · picks congelados (pre-partido)</div>` : ""}
       ${g.pick_label ? `<div class="qa-pick-label">Pick Principal: <b>${esc(g.pick_label)}</b></div>` : ""}
@@ -1181,7 +1207,8 @@
         ${card("SPREAD", spCls, spMain, spSub)}
         ${card("ALTA / BAJA", ouCls, ouMain, ouSub)}
       </div>
-      ${closingLine}`;
+      ${closingLine}
+      ${clvLine}`;
   }
 
   function renderQuickAnalysis(g) {
@@ -1704,6 +1731,16 @@
       if (state.data?.games) renderGames(state.data.games);
     });
   });
+
+  // Toggle picks auditables vs todos
+  const btnPickFilter = $("#btn-pick-filter");
+  if (btnPickFilter) {
+    btnPickFilter.addEventListener("click", () => {
+      state.pickFilter = state.pickFilter === "AUDITABLE" ? "ALL" : "AUDITABLE";
+      btnPickFilter.textContent = state.pickFilter === "AUDITABLE" ? "Solo auditables" : "Todos los picks";
+      if (state.data?.games) renderGames(state.data.games);
+    });
+  }
 
   // ---- DATE NAV ----
   async function refreshSecondaryViews() {
