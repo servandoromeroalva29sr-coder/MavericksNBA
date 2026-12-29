@@ -310,6 +310,12 @@ def _check_export_health(
     Devuelve una lista de warnings (strings) sin lanzar excepciones, para que
     el exportador nunca falle por salud solo-lectura. Los warnings son útiles
     en logs de GitHub Actions y no rompen el contrato JSON de state.json.
+
+    Distingue entre:
+      * "día sin calendario real" (games == 0 pero available == True): solo
+        informativo, no es fallo de fuente.
+      * "posible caída de fuente" (available == False o bloque inválido): sí
+        es señal de alarma para revisar la conexión a ESPN/la slim DB.
     """
     warnings: List[str] = []
 
@@ -334,6 +340,7 @@ def _check_export_health(
             warnings.append("WARN [export_health]: generated_at no se pudo parsear en state.json")
 
     # 2. Cobertura por deporte esperado (nba, nhl, football)
+    #    NBA trae counts anidado; NHL y fútbol traen games/predictions en raíz.
     sport_blocks: Dict[str, Dict[str, Any]] = {
         "nba": payload.get("nba") or {},
         "nhl": payload.get("nhl") or {},
@@ -342,26 +349,58 @@ def _check_export_health(
     for sport, block in sport_blocks.items():
         if not isinstance(block, dict):
             warnings.append(
-                f"WARN [export_health]: bloque '{sport}' ausente o inválido en state.json"
+                f"WARN [export_health]: bloque '{sport}' ausente o inválido en state.json "
+                f"(posible caída de fuente)"
             )
             continue
-        if sport == "nba":
-            counts = block.get("counts") or {}
+
+        available = block.get("available", True)
+
+        # Extraer conteos según el formato de cada bloque
+        counts = block.get("counts") or {}
+        if counts:
+            # Formato NBA (counts anidado)
             games_count = counts.get("games", 0)
             preds_count = counts.get("predictions", 0)
+            today_games = counts.get("today_games", 0)
+            today_picks = counts.get("today_picks", 0)
         else:
+            # Formato NHL / fútbol (claves en raíz)
             games_count = block.get("games", 0)
             preds_count = block.get("predictions", 0)
+            today_games = games_count
+            today_picks = preds_count
+
+        # a) Bloque inválido o no disponible -> posible caída de fuente
+        if not available:
+            warnings.append(
+                f"WARN [export_health]: deporte '{sport}' no disponible "
+                f"(available=False; posible caída de fuente o DB vacía)"
+            )
+            continue
+
+        # b) Sin juegos para la fecha -> día sin calendario real (no es fallo)
         if games_count == 0:
-            warnings.append(
-                f"WARN [export_health]: deporte '{sport}' con 0 juegos en state.json "
-                f"(posible fallo de fuente o DB vacía)"
+            print(
+                f"INFO [export_health]: deporte '{sport}' con 0 juegos para la fecha "
+                f"(día sin calendario real, sin acción requerida)",
+                file=sys.stderr,
             )
-        if preds_count == 0 and games_count > 0:
+            continue
+
+        # c) Juegos pero sin predicciones -> revisar si es normal o caída de fuente
+        if preds_count == 0:
             warnings.append(
-                f"WARN [export_health]: deporte '{sport}' con juegos pero 0 predicciones "
-                f"en state.json"
+                f"WARN [export_health]: deporte '{sport}' con {games_count} juegos "
+                f"pero 0 predicciones en state.json (verificar captura de cierres)"
             )
+
+        # d) Resumen de cobertura para logs de GitHub Actions
+        print(
+            f"INFO [export_health]: {sport} juegos={games_count} "
+            f"predicciones={preds_count} picks_hoy={today_picks}",
+            file=sys.stderr,
+        )
 
     # 3. sw.js coincide entre web/ y docs/
     docs_sw = root / "docs" / "sw.js"

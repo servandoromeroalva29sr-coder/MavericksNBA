@@ -210,3 +210,114 @@ def test_fallback_market_lines_not_overwriting_persisted_closing(tmp_db: Databas
     assert by_market["total"]["n"] == 1
     assert by_market["total"]["mean_pct"] == pytest.approx(15.0)
     assert by_market["total"]["beat_pct"] == 100.0
+
+
+def test_clv_by_market_mix_real_and_no_closing(tmp_db: Database):
+    """Mezcla de juegos: unos con cierre real en todos los mercados, otros
+    solo en total, y uno sin cierre. compute_clv_by_market debe contar solo
+    los mercados con closing_* no None por mercado."""
+    from training_engine import compute_clv_by_market
+
+    tmp_db.upsert_games([
+        {
+            "game_id": "g_mix_1",
+            "game_date": "2026-12-28",
+            "start_time": "2026-12-28T20:00:00",
+            "home_abbr": "CHA",
+            "away_abbr": "PHI",
+            "status": "Final",
+            "home_score": 110,
+            "away_score": 105,
+            "source": "espn",
+        },
+        {
+            "game_id": "g_mix_2",
+            "game_date": "2026-12-28",
+            "start_time": "2026-12-28T20:00:00",
+            "home_abbr": "LAL",
+            "away_abbr": "BOS",
+            "status": "Final",
+            "home_score": 99,
+            "away_score": 102,
+            "source": "espn",
+        },
+        {
+            "game_id": "g_mix_3",
+            "game_date": "2026-12-28",
+            "start_time": "2026-12-28T20:00:00",
+            "home_abbr": "MIL",
+            "away_abbr": "DEN",
+            "status": "Final",
+            "home_score": 105,
+            "away_score": 100,
+            "source": "espn",
+        },
+    ])
+    # g_mix_1: cierre real en total y spread
+    tmp_db.execute(
+        "INSERT INTO predictions(game_id, closing_spread, closing_total, "
+        "clv_spread, clv_total, clv_spread_pct, clv_total_pct, "
+        "clv_spread_beat, clv_total_beat, settled) "
+        "VALUES (?, -2.0, 215.0, 0.3, 0.7, 3.0, 7.0, 1, 1, 1)",
+        ("g_mix_1",),
+    )
+    # g_mix_2: cierre real solo en total (sin spread)
+    tmp_db.execute(
+        "INSERT INTO predictions(game_id, closing_total, clv_total, "
+        "clv_total_pct, clv_total_beat, settled) "
+        "VALUES (?, 201.0, -0.4, -4.0, 1, 1)",
+        ("g_mix_2",),
+    )
+    # g_mix_3: sin cierre en ningún mercado (closing_* son NULL)
+    tmp_db.execute(
+        "INSERT INTO predictions(game_id, settled) VALUES (?, 1)",
+        ("g_mix_3",),
+    )
+
+    rows = tmp_db.get_settled_predictions()
+    by_market = compute_clv_by_market(rows)
+
+    # Total: g_mix_1 y g_mix_2 tienen closing_total (2 juegos)
+    assert by_market["total"]["n"] == 2
+    assert by_market["total"]["mean_pct"] == pytest.approx(1.5)  # (7.0 + -4.0) / 2
+
+    # Spread: solo g_mix_1 tiene closing_spread (1 juego)
+    assert by_market["spread"]["n"] == 1
+    assert by_market["spread"]["mean_pct"] == pytest.approx(3.0)
+
+    # ML: ninguno tiene cierre real
+    assert by_market["ml"]["n"] == 0
+    assert by_market["ml"]["mean_pct"] is None
+
+
+def test_clv_by_market_zero_closing_is_valid(tmp_db: Database):
+    """closing_spread = 0.0 es un cierre válido (cero movimiento de línea),
+    no debe tratarse como 'sin cierre'. compute_clv_by_market debe incluirlo."""
+    from training_engine import compute_clv_by_market
+
+    tmp_db.upsert_games([{
+        "game_id": "g_zero_close",
+        "game_date": "2026-12-28",
+        "start_time": "2026-12-28T20:00:00",
+        "home_abbr": "CHA",
+        "away_abbr": "PHI",
+        "status": "Final",
+        "home_score": 100,
+        "away_score": 100,
+        "source": "espn",
+    }])
+    # closing_spread = 0.0 (cierre real, sin movimiento de línea)
+    tmp_db.execute(
+        "INSERT INTO predictions(game_id, closing_spread, clv_spread, "
+        "clv_spread_pct, clv_spread_beat, settled) "
+        "VALUES (?, 0.0, 0.0, 0.0, 1, 1)",
+        ("g_zero_close",),
+    )
+
+    rows = tmp_db.get_settled_predictions()
+    by_market = compute_clv_by_market(rows)
+
+    # spreading con closing_spread = 0.0 debe contarse como cierre real
+    assert by_market["spread"]["n"] == 1
+    assert by_market["spread"]["mean_pct"] == pytest.approx(0.0)
+    assert by_market["spread"]["beat_pct"] == 100.0

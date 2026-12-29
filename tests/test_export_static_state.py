@@ -154,12 +154,38 @@ def test_export_health_stale_generated_at_warning() -> None:
     assert any("generated_at" in w and "desfasado" in w for w in warnings), warnings
 
 
-def test_export_health_zero_games_warning() -> None:
-    """Deporte con 0 juegos: warning de cobertura."""
+def test_export_health_freshness_boundary_not_warning() -> None:
+    """generated_at exactamente en el umbral (12h): no debe ser warning."""
     payload = _healthy_payload()
-    payload["nba"] = {"counts": {"games": 0, "predictions": 0}, "games": []}
+    old = datetime.now(timezone.utc) - timedelta(hours=FRESHNESS_THRESHOLD_HOURS)
+    payload["generated_at"] = old.isoformat().replace("+00:00", "Z")
     warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
-    assert any("nba" in w and "0 juegos" in w for w in warnings), warnings
+    assert not any("desfasado" in w for w in warnings), warnings
+
+
+def test_export_health_zero_games_available_is_info_not_warning() -> None:
+    """0 juegos con available=True es día sin calendario (INFO), no WARN."""
+    payload = _healthy_payload()
+    payload["nba"] = {"available": True, "counts": {"games": 0, "predictions": 0}, "games": []}
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    # No debe haber warning de "0 juegos" para available=True
+    assert not any("0 juegos" in w for w in warnings), warnings
+
+
+def test_export_health_available_false_source_failure() -> None:
+    """available=False: posible caída de fuente, debe ser WARN."""
+    payload = _healthy_payload()
+    payload["nhl"] = {"available": False, "games": 0, "predictions": 0}
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert any("nhl" in w and "caída de fuente" in w for w in warnings), warnings
+
+
+def test_export_health_nhl_games_no_predictions_warning() -> None:
+    """NHL con juegos pero 0 predicciones: warning de cobertura."""
+    payload = _healthy_payload()
+    payload["nhl"] = {"available": True, "games": 7, "predictions": 0}
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert any("nhl" in w and "0 predicciones" in w for w in warnings), warnings
 
 
 def test_export_health_missing_generated_at_warning() -> None:
