@@ -1599,7 +1599,18 @@ def sample_progress(db, goal: int = 200) -> Dict[str, Any]:
 
 
 def compute_clv_by_market(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Agrega CLV real por mercado (total, spread, ml) excluyendo fallbacks sin cierre real."""
+    """Agrega CLV real por mercado (total, spread, ml) excluyendo fallbacks sin cierre real.
+
+    Nota de trazabilidad: el CLV se calcula a partir de las cuotas de cierre
+    (``closing_spread``, ``closing_total``, ``closing_ml_home/away``) y las cuotas
+    de apertura del mercado, NUNCA a partir de los picks mostrados en UI.
+    Los picks marcados como ``informational`` o con etiqueta ``EV atípico / Revisión``
+    son solo una señal de visualización; no entran en el cálculo de CLV, ROI ni
+    promedios de métricas principales. Para NHL y fútbol, que no tienen captura
+    de cierre equivalente a NBA, el estado de cobertura se expone vía
+    ``sport_health`` en ``scripts/export_static_state.py`` (campos ``available``,
+    ``games``, ``predictions``, ``source``) en lugar de asumir ``0.0``.
+    """
     buckets: Dict[str, Dict[str, Any]] = {
         m: {"pcts": [], "beats": []} for m in ("total", "spread", "ml")
     }

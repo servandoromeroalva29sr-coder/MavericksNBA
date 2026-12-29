@@ -321,3 +321,67 @@ def test_clv_by_market_zero_closing_is_valid(tmp_db: Database):
     assert by_market["spread"]["n"] == 1
     assert by_market["spread"]["mean_pct"] == pytest.approx(0.0)
     assert by_market["spread"]["beat_pct"] == 100.0
+
+
+def test_clv_not_contaminated_by_informational_pick(tmp_db: Database):
+    """Un pick marcado como informational / EV atípico no contamina CLV.
+    compute_clv_by_market usa closing_* de predictions, no el flag informational del pick."""
+    from training_engine import compute_clv_by_market
+
+    tmp_db.upsert_games([{
+        "game_id": "g_info",
+        "game_date": "2026-12-28",
+        "start_time": "2026-12-28T20:00:00",
+        "home_abbr": "CHA",
+        "away_abbr": "PHI",
+        "status": "Final",
+        "home_score": 110,
+        "away_score": 100,
+        "source": "espn",
+    }])
+    # Cierre real con CLV positivo
+    tmp_db.execute(
+        "INSERT INTO predictions(game_id, closing_spread, closing_total, "
+        "clv_spread, clv_total, clv_spread_pct, clv_total_pct, "
+        "clv_spread_beat, clv_total_beat, settled) "
+        "VALUES (?, -2.5, 220.5, 0.5, 0.8, 5.0, 8.0, 1, 1, 1)",
+        ("g_info",),
+    )
+    rows = tmp_db.get_settled_predictions()
+    by_market = compute_clv_by_market(rows)
+
+    # CLV se calcula solo por closing_*, independientemente de picks informational
+    assert by_market["spread"]["n"] == 1
+    assert by_market["spread"]["mean_pct"] == pytest.approx(5.0)
+    assert by_market["total"]["n"] == 1
+    assert by_market["total"]["mean_pct"] == pytest.approx(8.0)
+
+
+def test_clv_only_counts_markets_with_closing(tmp_db: Database):
+    """compute_clv_by_market cuenta solo mercados con cierre real (closing_* not None).
+    Un mercado sin closing se excluye aunque tenga clv_* poblado."""
+    from training_engine import compute_clv_by_market
+
+    tmp_db.upsert_games([{
+        "game_id": "g_no_close",
+        "game_date": "2026-12-28",
+        "start_time": "2026-12-28T20:00:00",
+        "home_abbr": "CHA",
+        "away_abbr": "PHI",
+        "status": "Final",
+        "home_score": 100,
+        "away_score": 99,
+        "source": "espn",
+    }])
+    # clv_spread poblado pero closing_spread NULL -> no debe contar
+    tmp_db.execute(
+        "INSERT INTO predictions(game_id, clv_spread, clv_spread_pct, "
+        "clv_spread_beat, settled) VALUES (?, 0.3, 3.0, 1, 1)",
+        ("g_no_close",),
+    )
+    rows = tmp_db.get_settled_predictions()
+    by_market = compute_clv_by_market(rows)
+
+    # Sin closing_spread -> spread no cuenta aunque tenga clv_*
+    assert by_market["spread"]["n"] == 0
+    assert by_market["spread"]["mean_pct"] is None

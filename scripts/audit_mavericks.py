@@ -203,6 +203,43 @@ def check_bake_config():
     return out
 
 
+def check_state_json():
+    """Valida docs/data/state.json: campos requeridos, sport_health y tipos válidos."""
+    out = []
+    path = BASE / "docs" / "data" / "state.json"
+    if not path.exists():
+        return [_check("Payload", "state.json existe", False, "ausente", warn=True)]
+    try:
+        import json as _json
+        data = _json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [_check("Payload", "state.json válido", False, f"{type(exc).__name__}: {exc}")]
+
+    # Campos requeridos de nivel raíz
+    out.append(_check("Payload", "generated_at presente",
+                      isinstance(data.get("generated_at"), str) and data["generated_at"].endswith("Z"),
+                      str(data.get("generated_at"))))
+    out.append(_check("Payload", "mode presente",
+                      data.get("mode") == "static_slim", str(data.get("mode"))))
+
+    # sport_health con los tres deportes
+    sh = data.get("sport_health")
+    if not isinstance(sh, dict):
+        out.append(_check("Payload", "sport_health presente", False, "ausente o inválido"))
+        sh = {}
+    for sport in ("nba", "nhl", "football"):
+        block = sh.get(sport)
+        ok = isinstance(block, dict) and "games" in block and "predictions" in block and "available" in block
+        out.append(_check("Payload", f"sport_health.{sport}", ok, str(block)))
+
+    # Ausencia de NaN / Infinity / tipos inválidos (json.loads de Python no produce
+    # NaN/Infinity por defecto, pero validamos que no haya valores inesperados)
+    text = path.read_text(encoding="utf-8")
+    has_nan = "NaN" in text or "Infinity" in text or "-Infinity" in text
+    out.append(_check("Payload", "sin NaN/Infinity", not has_nan, ""))
+    return out
+
+
 def run_checks(root=BASE):
     checks = []
     checks += check_databases(root)
@@ -212,6 +249,7 @@ def run_checks(root=BASE):
         checks += check_nba_payload(tmp)
         checks += check_readonly_no_write(tmp)
     checks += check_bake_config()
+    checks += check_state_json()
     return checks
 
 

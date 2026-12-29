@@ -270,3 +270,108 @@ def test_export_health_missing_generated_at_warning() -> None:
     payload.pop("generated_at", None)
     warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
     assert any("generated_at" in w for w in warnings), warnings
+
+
+# ============================================================================
+# Pruebas de auditoría de state.json (scripts/audit_mavericks.py)
+# ============================================================================
+
+def test_audit_state_json_valid(tmp_path: Path) -> None:
+    """state.json válido con todos los campos requeridos pasa la auditoría."""
+    from scripts.audit_mavericks import check_state_json
+    state_path = tmp_path / "docs" / "data" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({
+            "schema_version": "3.0-static",
+            "mode": "static_slim",
+            "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "date": "2026-12-28",
+            "sport_health": {
+                "nba": {"available": True, "games": 10, "predictions": 10, "source": "nba_slim.db"},
+                "nhl": {"available": True, "games": 7, "predictions": 7, "source": "nhl_slim.db"},
+                "football": {"available": True, "games": 5, "predictions": 5, "source": "football_slim.db"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    # Temporarily redirect BASE
+    import scripts.audit_mavericks as am
+    orig_base = am.BASE
+    am.BASE = tmp_path
+    try:
+        checks = check_state_json()
+    finally:
+        am.BASE = orig_base
+    names = [c["name"] for c in checks]
+    assert "generated_at presente" in names
+    assert "mode presente" in names
+    assert "sport_health.nba" in names
+    assert "sport_health.nhl" in names
+    assert "sport_health.football" in names
+    assert "sin NaN/Infinity" in names
+    assert all(c["status"] == "PASS" for c in checks), [c for c in checks if c["status"] != "PASS"]
+
+
+def test_audit_state_json_missing_generated_at(tmp_path: Path) -> None:
+    """generated_at ausente: la auditoría falla."""
+    from scripts.audit_mavericks import check_state_json
+    state_path = tmp_path / "docs" / "data" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({"mode": "static_slim", "sport_health": {}}),
+        encoding="utf-8",
+    )
+    import scripts.audit_mavericks as am
+    orig_base = am.BASE
+    am.BASE = tmp_path
+    try:
+        checks = check_state_json()
+    finally:
+        am.BASE = orig_base
+    gen_check = next(c for c in checks if c["name"] == "generated_at presente")
+    assert gen_check["status"] == "FAIL"
+
+
+def test_audit_state_json_missing_sport_health(tmp_path: Path) -> None:
+    """sport_health ausente: la auditoría falla para los deportes."""
+    from scripts.audit_mavericks import check_state_json
+    state_path = tmp_path / "docs" / "data" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({
+            "mode": "static_slim",
+            "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }),
+        encoding="utf-8",
+    )
+    import scripts.audit_mavericks as am
+    orig_base = am.BASE
+    am.BASE = tmp_path
+    try:
+        checks = check_state_json()
+    finally:
+        am.BASE = orig_base
+    for sport in ("nba", "nhl", "football"):
+        chk = next(c for c in checks if c["name"] == f"sport_health.{sport}")
+        assert chk["status"] == "FAIL", f"{sport} debería fallar: {chk}"
+
+
+def test_audit_state_json_with_nan(tmp_path: Path) -> None:
+    """state.json con NaN literal: la auditoría detecta el problema."""
+    from scripts.audit_mavericks import check_state_json
+    state_path = tmp_path / "docs" / "data" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        '{"mode": "static_slim", "generated_at": "2026-12-28T00:00:00Z", "value": NaN}',
+        encoding="utf-8",
+    )
+    import scripts.audit_mavericks as am
+    orig_base = am.BASE
+    am.BASE = tmp_path
+    try:
+        checks = check_state_json()
+    finally:
+        am.BASE = orig_base
+    nan_check = next(c for c in checks if c["name"] == "sin NaN/Infinity")
+    assert nan_check["status"] == "FAIL"
