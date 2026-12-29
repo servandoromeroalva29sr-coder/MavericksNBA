@@ -8,6 +8,7 @@ escribir jamás en SQLite y sincroniza los assets PWA mínimos desde ``web/``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -34,6 +35,7 @@ from config import DEFAULT_WEIGHTS, local_today  # noqa: E402
 
 ALLOWED_MARKETS = {"total", "ml", "spread", "tt_home", "tt_away"}
 MAX_STATE_BYTES = 5 * 1024 * 1024  # 5 MB
+FRESHNESS_THRESHOLD_HOURS = 12  # Umbral razonable de desfaso de generated_at
 SYNC_FILES = ("manifest.json", "sw.js")
 SYNC_ASSETS = ("mavericks-icon.png", "mavericks-logo.png", "mavericks-logo.svg", "favicon.png")
 
@@ -298,6 +300,95 @@ def sync_static_assets(web_dir: Path, docs_dir: Path) -> List[str]:
     return synced
 
 
+def _check_export_health(
+    payload: Dict[str, Any],
+    now_utc: datetime,
+    root: Path = ROOT,
+) -> List[str]:
+    """Diagnóstico ligero de frescura y cobertura del exportador estático.
+
+    Devuelve una lista de warnings (strings) sin lanzar excepciones, para que
+    el exportador nunca falle por salud solo-lectura. Los warnings son útiles
+    en logs de GitHub Actions y no rompen el contrato JSON de state.json.
+    """
+    warnings: List[str] = []
+
+    # 1. Frescura de generated_at
+    gen = payload.get("generated_at")
+    if not gen or not isinstance(gen, str) or not gen.endswith("Z"):
+        warnings.append(
+            "WARN [export_health]: generated_at ausente o con formato inválido en state.json"
+        )
+    else:
+        try:
+            gen_dt = datetime.fromisoformat(gen.replace("Z", "+00:00"))
+            if now_utc.tzinfo is None:
+                now_utc = now_utc.replace(tzinfo=timezone.utc)
+            delta_hours = (now_utc - gen_dt).total_seconds() / 3600.0
+            if abs(delta_hours) > FRESHNESS_THRESHOLD_HOURS:
+                warnings.append(
+                    f"WARN [export_health]: generated_at desfasado {delta_hours:.1f}h del ahora "
+                    f"(umbral {FRESHNESS_THRESHOLD_HOURS}h)"
+                )
+        except (ValueError, TypeError):
+            warnings.append("WARN [export_health]: generated_at no se pudo parsear en state.json")
+
+    # 2. Cobertura por deporte esperado (nba, nhl, football)
+    sport_blocks: Dict[str, Dict[str, Any]] = {
+        "nba": payload.get("nba") or {},
+        "nhl": payload.get("nhl") or {},
+        "football": payload.get("football") or {},
+    }
+    for sport, block in sport_blocks.items():
+        if not isinstance(block, dict):
+            warnings.append(
+                f"WARN [export_health]: bloque '{sport}' ausente o inválido en state.json"
+            )
+            continue
+        if sport == "nba":
+            counts = block.get("counts") or {}
+            games_count = counts.get("games", 0)
+            preds_count = counts.get("predictions", 0)
+        else:
+            games_count = block.get("games", 0)
+            preds_count = block.get("predictions", 0)
+        if games_count == 0:
+            warnings.append(
+                f"WARN [export_health]: deporte '{sport}' con 0 juegos en state.json "
+                f"(posible fallo de fuente o DB vacía)"
+            )
+        if preds_count == 0 and games_count > 0:
+            warnings.append(
+                f"WARN [export_health]: deporte '{sport}' con juegos pero 0 predicciones "
+                f"en state.json"
+            )
+
+    # 3. sw.js coincide entre web/ y docs/
+    docs_sw = root / "docs" / "sw.js"
+    web_sw = root / "web" / "sw.js"
+    if web_sw.exists():
+        if not docs_sw.exists():
+            warnings.append(
+                "WARN [export_health]: docs/sw.js ausente mientras web/sw.js existe "
+                f"(PWA desactualizada; ejecutar export con --sync-assets)"
+            )
+        else:
+            try:
+                docs_hash = hashlib.sha256(docs_sw.read_bytes()).hexdigest()
+                web_hash = hashlib.sha256(web_sw.read_bytes()).hexdigest()
+                if docs_hash != web_hash:
+                    warnings.append(
+                        "WARN [export_health]: docs/sw.js no coincide con web/sw.js "
+                        f"(PWA desactualizada; ejecutar export con --sync-assets)"
+                    )
+            except OSError:
+                warnings.append(
+                    "WARN [export_health]: no se pudo comparar docs/sw.js con web/sw.js"
+                )
+
+    return warnings
+
+
 def _validate_state_payload(payload: Dict[str, Any]) -> None:
     """Valida el esquema mínimo y reglas clave antes de escribir docs/data/state.json."""
     if payload.get("mode") != "static_slim":
@@ -362,6 +453,12 @@ def export_static_state(
 
     if sync_assets:
         sync_static_assets(root / "web", docs_dir)
+
+    # Chequeos de salud no destructivos (warnings en stdout, no rompen el JSON)
+    now_utc = datetime.now(timezone.utc)
+    health_warnings = _check_export_health(payload, now_utc, root=root)
+    for w in health_warnings:
+        print(w, file=sys.stderr)
 
     return out_path
 

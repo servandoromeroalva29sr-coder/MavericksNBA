@@ -5,13 +5,20 @@ import hashlib
 import json
 import sqlite3
 import sys
+from datetime import datetime, timezone, timedelta
+from typing import Any, Dict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.export_static_state import ALLOWED_MARKETS, export_static_state
+from scripts.export_static_state import (
+    ALLOWED_MARKETS,
+    _check_export_health,
+    export_static_state,
+    FRESHNESS_THRESHOLD_HOURS,
+)
 
 
 def _create_mini_nba_db(db_path: Path) -> None:
@@ -115,3 +122,49 @@ def test_export_static_state_read_only_and_rules(tmp_path: Path) -> None:
         assert p["market"] in ALLOWED_MARKETS
         if p["odds"] is None:
             assert p["ev_pct"] is None
+
+
+def _healthy_payload() -> Dict[str, Any]:
+    """Payload base saludable para tests de _check_export_health."""
+    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return {
+        "schema_version": "3.0-static",
+        "mode": "static_slim",
+        "generated_at": now_iso,
+        "date": "2026-12-28",
+        "nba": {"counts": {"games": 4, "predictions": 4}, "games": []},
+        "nhl": {"games": 7, "predictions": 7},
+        "football": {"games": 10, "predictions": 10},
+    }
+
+
+def test_export_health_healthy_payload_zero_warnings() -> None:
+    """Payload sano: _check_export_health no retorna warnings."""
+    payload = _healthy_payload()
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert warnings == [], f"Esperaba 0 warnings, obtuve: {warnings}"
+
+
+def test_export_health_stale_generated_at_warning() -> None:
+    """generated_at desfasado más de 12h: warning de frescura."""
+    payload = _healthy_payload()
+    old = datetime.now(timezone.utc) - timedelta(hours=FRESHNESS_THRESHOLD_HOURS + 1)
+    payload["generated_at"] = old.isoformat().replace("+00:00", "Z")
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert any("generated_at" in w and "desfasado" in w for w in warnings), warnings
+
+
+def test_export_health_zero_games_warning() -> None:
+    """Deporte con 0 juegos: warning de cobertura."""
+    payload = _healthy_payload()
+    payload["nba"] = {"counts": {"games": 0, "predictions": 0}, "games": []}
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert any("nba" in w and "0 juegos" in w for w in warnings), warnings
+
+
+def test_export_health_missing_generated_at_warning() -> None:
+    """generated_at ausente: warning de frescura."""
+    payload = _healthy_payload()
+    payload.pop("generated_at", None)
+    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    assert any("generated_at" in w for w in warnings), warnings
