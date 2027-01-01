@@ -38,7 +38,7 @@ jobs:
       - name: Ensure Capacitor Android project & sync
         working-directory: mobile
         run: |
-          if [ ! -d android ] || [ ! -f android/gradlew ]; then
+          if [ ! -d android ]; then
             echo "Capacitor Android project not fully set up, generating..."
             npx cap add android
           else
@@ -52,8 +52,11 @@ jobs:
           if [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew assembleDebug --no-daemon
+          elif [ -f gradlew.sh ]; then
+            chmod +x gradlew.sh
+            cd .. && ./gradlew assembleDebug --no-daemon
           else
-            echo "ERROR: gradlew not found in mobile/android/"
+            echo "ERROR: gradlew not found in mobile/android or its parent directories"
             exit 1
           fi
 
