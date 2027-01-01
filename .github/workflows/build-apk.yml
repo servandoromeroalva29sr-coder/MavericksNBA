@@ -7,22 +7,26 @@ on:
     paths:
       - 'mobile/**'
       - 'web/**'
-      - 'scripts/export_static_state.py'
       - 'scripts/prepare_mobile_web.py'
       - 'analytics_service.py'
       - 'config.py'
       - 'requirements.txt'
       - '*_slim.db'
-      - '.github/workflows/build-apk.yml'
+  workflow_run:
+    workflows: ["Auto Pipeline Picks (MAVERICKS)"]
+    types: [completed]
+    branches: [main]
 
 jobs:
   build-apk:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           lfs: true
+          ref: ${{ github.event_name == 'workflow_run' && 'main' || github.ref }}
 
       - name: Set up Node.js 20 LTS
         uses: actions/setup-node@v4
@@ -44,10 +48,36 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Export mobile snapshot from read-only SQLite databases
+        env:
+          MAVERICKS_TZ: America/Caracas
+          MAVERICKS_READ_ONLY: "1"
         run: python scripts/export_static_state.py --no-sync --output web/assets/mobile-snapshot.json
 
       - name: Render the mobile web directory from the snapshot
         run: python scripts/prepare_mobile_web.py
+
+      - name: Verify bundled snapshot and offline Capacitor configuration
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from tzutil import local_today
+
+          config = json.loads(Path("mobile/capacitor.config.json").read_text(encoding="utf-8"))
+          if (config.get("server") or {}).get("url"):
+              raise SystemExit("El APK no debe depender de server.url para mostrar el snapshot.")
+
+          snapshot = json.loads(Path("web/assets/mobile-snapshot.json").read_text(encoding="utf-8"))
+          if snapshot.get("date") != local_today().isoformat():
+              raise SystemExit(f"El snapshot móvil no es del día: {snapshot.get('date')}")
+          games = (snapshot.get("nba") or {}).get("games")
+          if not isinstance(games, list):
+              raise SystemExit("El snapshot móvil no contiene nba.games.")
+          for game in games:
+              if not game.get("two_picks"):
+                  raise SystemExit(f"{game.get('game_id')} no tiene picks exportables.")
+          print(f"Snapshot offline OK: {len(games)} juegos para {snapshot['date']}")
+          PY
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3

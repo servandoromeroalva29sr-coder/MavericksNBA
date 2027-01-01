@@ -37,6 +37,18 @@ python scripts/update_slim_db.py
 - Base de solo lectura: `nba_slim.db` (descargada desde Git LFS durante el checkout)
 - Los pushes a `main` activan el auto-deploy configurado en Render.
 
+## Espejo estático para móvil (GitHub Pages)
+
+Abre [MAVERICKS Match Center](https://servandoromeroalva29sr-coder.github.io/MavericksNBA/)
+desde el móvil para consultar el snapshot estático publicado. La página carga
+`docs/data/state.json`, generado desde las bases slim; el workflow de publicación
+valida que el HTML no conserve marcadores Jinja y que cada partido publicado
+tenga picks.
+
+El APK incluye su propio snapshot generado al compilar y no requiere
+`127.0.0.1:8765` para mostrar los picks. El backend local queda como opción
+para funciones en vivo, no como dependencia de lectura.
+
 ## Base de datos
 
 - `nba_analytics.db` — BD local completa (SQLite WAL)

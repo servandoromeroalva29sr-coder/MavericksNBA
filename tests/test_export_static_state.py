@@ -124,6 +124,31 @@ def test_export_static_state_read_only_and_rules(tmp_path: Path) -> None:
             assert p["ev_pct"] is None
 
 
+def test_export_keeps_requested_date_when_it_has_no_games(tmp_path: Path) -> None:
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+
+    out_path = export_static_state(root=tmp_path, target_date="2026-12-28", sync_assets=False)
+    data = json.loads(out_path.read_text(encoding="utf-8"))
+
+    assert data["date"] == "2026-12-28"
+    assert data["nba"]["games"] == []
+
+
+def test_export_rejects_games_without_exportable_picks(tmp_path: Path) -> None:
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM predictions")
+
+    try:
+        export_static_state(root=tmp_path, target_date="2026-12-27", sync_assets=False)
+    except ValueError as exc:
+        assert "no hay picks exportables" in str(exc)
+    else:
+        raise AssertionError("El export no debe producir juegos con picks vacíos.")
+
+
 def test_export_mobile_snapshot_to_custom_path_without_size_limit(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

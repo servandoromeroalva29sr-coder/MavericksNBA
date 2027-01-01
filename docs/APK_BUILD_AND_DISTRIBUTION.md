@@ -24,7 +24,7 @@ La app web se sirve desde `web/` (PWA) y se empaqueta como APK instalable con Ca
 ```
 mobile/
   package.json                 # Capacitor 6.2.4 (dev only, no se commitea node_modules/)
-  capacitor.config.json        # appId, webDir="web-build", server.url configurable
+  capacitor.config.json        # appId y webDir="web-build", sin server.url obligatoria
   android/
     gradlew, gradle/wrapper/   # wrapper Gradle 8.7 versionado
     app/src/main/AndroidManifest.xml           # permisos INTERNET, cleartext solo LAN/túnel
@@ -70,7 +70,7 @@ Resultado: `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
 
 En GitHub Actions, un push a `main` que cambie `mobile/`, `web/`, los exportadores del snapshot o este workflow compila y publica el artefacto `mavericks-debug-apk`. El job verifica que `app-debug.apk` exista y no esté vacío antes de subirlo.
 
-> El APK debug apunta por defecto a `http://127.0.0.1:8765` (configurado en `capacitor.config.json`). Para pasar el APK a amigos en otra red, cambia `server.url` en `capacitor.config.json` (IP del anfitrión, ngrok o cloudflare) y vuelve a ejecutar `npx cap sync` + `assembleDebug`. La UI también permite sobrescribir la URL base por `localStorage` (`mavericks-api-base`) sin recompilar.
+> El APK no configura `server.url` y no fuerza `127.0.0.1:8765`: muestra el snapshot incluido dentro del APK sin depender del backend local. Para consultar la versión estática más reciente desde cualquier móvil, abre https://servandoromeroalva29sr-coder.github.io/MavericksNBA/. La UI permite configurar opcionalmente otra URL backend por `localStorage` (`mavericks-api-base`) para funciones en vivo.
 
 ---
 
@@ -107,7 +107,7 @@ Firmar con `apksigner` y alinear con `zipalign` antes de distribuir.
 
 ## 6. Configuración del backend accesible desde el APK
 
-El APK corre en el móvil del amigo y debe alcanzar el backend MAVERICKS (ejecutado en la PC del anfitrión o en un túnel):
+El backend MAVERICKS es opcional para leer los picks congelados incluidos en el snapshot o para consultar el espejo estático de GitHub Pages. Solo se necesita para funciones en vivo:
 
 - Red Wi-Fi local: usar la IP privada del anfitrión (p. ej. `http://192.168.1.45:8765`).
 - Túnel público (ngrok / cloudflare): usar la URL del túnel.

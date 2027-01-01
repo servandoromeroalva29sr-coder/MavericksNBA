@@ -90,23 +90,22 @@ def freeze(mode: str, dates: dict, env: dict) -> int:
             cmd = [sys.executable, "run_engine.py"]
             if sport_arg:
                 cmd += [sport_arg]
-            cmd += [d, "--slim", "--freeze-only"]
+            cmd += [d, "--slim", "--reanalyze", "--freeze-only"]
             rc = _run(cmd, f"{sport_name} FREEZE {d}")
             codes |= rc
     # Fútbol: sincroniza y congela partidos pre con odds reales
     fb_code = """
 import sys; sys.path.insert(0, '.')
-from football_connectors import FootballConnector
+from football_connectors import sync_football_date
 from football_db import connect
 from datetime import date, timedelta
 from tzutil import local_today
 today = local_today().isoformat()
 conn = connect(readonly=False)
-fc = FootballConnector(conn)
 for d in (today, (date.fromisoformat(today) + timedelta(days=1)).isoformat()):
     try:
-        fc.sync_date(d)
-        print(f'Fútbol sync {d}: OK')
+        result = sync_football_date(conn, d)
+        print(f'Fútbol sync {d}: {result}')
     except Exception as e:
         print(f'Fútbol sync {d}: {e}')
 conn.close()
@@ -124,7 +123,7 @@ def watch(dates: dict, env: dict) -> int:
             cmd = [sys.executable, "run_engine.py"]
             if sport_arg:
                 cmd += [sport_arg]
-            cmd += [d, "--slim", "--watch-only"]
+            cmd += [d, "--slim", "--reanalyze", "--watch-only"]
             rc = _run(cmd, f"{sport_name} WATCH {d}")
             codes |= rc
     # Fútbol: vigila cambios en alineaciones/lesiones/cuotas

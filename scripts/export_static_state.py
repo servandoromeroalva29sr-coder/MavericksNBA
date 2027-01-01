@@ -166,17 +166,6 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
             "SELECT * FROM games WHERE game_date=? ORDER BY start_time_utc, start_time, game_id",
             (target_date,),
         ).fetchall()
-        # Si no hay juegos para target_date, usar la fecha más reciente con predicciones/juegos
-        if not rows:
-            fallback_date_row = conn.execute(
-                "SELECT MAX(game_date) FROM games"
-            ).fetchone()
-            if fallback_date_row and fallback_date_row[0]:
-                target_date = str(fallback_date_row[0])
-                rows = conn.execute(
-                    "SELECT * FROM games WHERE game_date=? ORDER BY start_time_utc, start_time, game_id",
-                    (target_date,),
-                ).fetchall()
 
         reader = _SlimROReader(conn)
         has_preds = _table_exists(conn, "predictions")
@@ -457,6 +446,8 @@ def _validate_state_payload(payload: Dict[str, Any]) -> None:
         picks = g["two_picks"]
         if not isinstance(picks, list) or len(picks) > 2:
             raise ValueError(f"Juego {g['game_id']}: two_picks inválido ({len(picks) if isinstance(picks, list) else type(picks)})")
+        if not picks:
+            raise ValueError(f"Juego {g['game_id']}: no hay picks exportables")
         for p in picks:
             if p.get("market") not in ALLOWED_MARKETS:
                 raise ValueError(f"Mercado no permitido en state.json: {p.get('market')!r}")

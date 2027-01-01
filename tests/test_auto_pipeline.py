@@ -300,3 +300,25 @@ class TestPipelineCoverage:
             size_mb = p.stat().st_size / (1024 * 1024)
             assert size_mb <= limit_mb, f"{fname}={size_mb:.1f} MB supera {limit_mb} MB"
 
+    def test_nba_freeze_and_watch_use_reanalyze_modes(self, monkeypatch):
+        from scripts import auto_pipeline
+
+        commands = []
+        monkeypatch.setattr(
+            auto_pipeline,
+            "_run",
+            lambda cmd, description: commands.append(cmd) or 0,
+        )
+        monkeypatch.setattr(auto_pipeline, "_run_inline", lambda code, description: 0)
+        dates = {"hoy": "2027-01-01", "manana": "2027-01-02", "ayer": "2026-12-31"}
+
+        auto_pipeline.freeze("all", dates, {})
+        auto_pipeline.watch(dates, {})
+
+        nba_commands = [
+            cmd for cmd in commands
+            if len(cmd) > 1 and Path(cmd[1]).name == "run_engine.py" and "nhl" not in cmd
+        ]
+        assert len(nba_commands) == 5
+        assert all("--reanalyze" in cmd for cmd in nba_commands)
+

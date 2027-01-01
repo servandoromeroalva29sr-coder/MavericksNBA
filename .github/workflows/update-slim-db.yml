@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: mavericks-main-mutators
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -15,6 +19,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           lfs: true
+
+      - name: Update checkout to latest main
+        run: git pull --rebase origin main
 
       - uses: actions/setup-python@v5
         with:
