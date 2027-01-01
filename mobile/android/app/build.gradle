@@ -21,7 +21,7 @@ android {
             signingConfig null // Nunca commitear keystore; configurar en local.properties o CI
         }
         debug {
-            signingConfig null
+            signingConfig signingConfigs.debug
         }
     }
 
