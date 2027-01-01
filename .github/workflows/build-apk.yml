@@ -51,7 +51,11 @@ jobs:
             ls -la
             gradle wrapper --gradle-version 8.7 --no-daemon
           fi
-          chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+          chmod +x gradlew
+          if ! ./gradlew :app:assembleDebug --no-daemon; then
+            ./gradlew projects --no-daemon
+            exit 1
+          fi
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
