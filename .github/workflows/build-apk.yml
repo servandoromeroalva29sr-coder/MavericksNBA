@@ -1,0 +1,64 @@
+name: Build MAVERICKS V3.0 test APK (app-debug.apk)
+
+on:
+  workflow_dispatch:               # desencadenado manualmente por el usuario
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - 'web/**'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up JDK 17 Temurin
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies in mobile/
+        working-directory: mobile
+        run: npm install
+
+      - name: Ensure Capacitor Android plugin (add android if missing)
+        if: ! -f mobile/android/gradle/wrapper/gradle-wrapper/bin/gradle || ! -f mobile/android/gradle/wrapper/gradle-wrapper/properties
+        run: |
+          if [ -f mobile/android/gradle/wrapper/gradle-wrapper/bin/gradle ]; then
+            echo "Using existing gradlew"
+          else
+            echo "Generating gradlew with npx cap add android"
+            npx cap add android
+          fi
+
+      - name: Sync web assets
+        run: npx cap sync android
+
+      - name: Build debug APK
+        run: |
+          if [ -f mobile/android/gradlew.sh ]; then
+            chmod +x mobile/android/gradlew.sh
+            cd mobile/android && ./gradlew assembleDebug
+          elif [ -f mobile/gradlew.sh ]; then
+            chmod +x mobile/gradlew.sh
+            cd mobile && ./gradlew assembleDebug
+          else
+            echo "ERROR: no gradlew found in mobile/"
+            exit 1
+          fi
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mavericks-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
