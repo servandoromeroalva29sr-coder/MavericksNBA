@@ -124,6 +124,28 @@ def test_export_static_state_read_only_and_rules(tmp_path: Path) -> None:
             assert p["ev_pct"] is None
 
 
+def test_export_mobile_snapshot_to_custom_path_without_size_limit(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    before_hash = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    mobile_path = tmp_path / "web" / "assets" / "mobile-snapshot.json"
+    monkeypatch.setattr("scripts.export_static_state.MAX_STATE_BYTES", 1)
+
+    out_path = export_static_state(
+        root=tmp_path,
+        target_date="2026-12-27",
+        sync_assets=False,
+        output_path=mobile_path,
+    )
+
+    assert out_path == mobile_path
+    assert out_path.exists()
+    assert not (tmp_path / "docs" / "data" / "state.json").exists()
+    assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before_hash
+
+
 def test_export_state_has_sport_health_normalized(tmp_path: Path) -> None:
     """sport_health debe estar presente con claves normalizadas para nba, nhl y football."""
     db_path = tmp_path / "nba_slim.db"

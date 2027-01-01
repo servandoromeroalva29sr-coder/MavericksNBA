@@ -40,3 +40,4 @@ mobile/www/
 *.jks
 *.keystore
 *.key
+web/assets/mobile-snapshot.json

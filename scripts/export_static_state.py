@@ -468,6 +468,7 @@ def export_static_state(
     root: Path = ROOT,
     target_date: Optional[str] = None,
     sync_assets: bool = True,
+    output_path: Optional[Path] = None,
 ) -> Path:
     date_str = str(target_date or local_today())
     nba_payload = _build_nba_payload(root / "nba_slim.db", date_str)
@@ -518,16 +519,14 @@ def export_static_state(
     _validate_state_payload(payload)
 
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
-    if len(encoded) > MAX_STATE_BYTES:
-        raise ValueError(f"docs/data/state.json supera {MAX_STATE_BYTES} bytes ({len(encoded)} bytes)")
-
-    docs_dir = root / "docs"
-    out_path = docs_dir / "data" / "state.json"
+    out_path = output_path or (root / "docs" / "data" / "state.json")
+    if output_path is None and len(encoded) > MAX_STATE_BYTES:
+        raise ValueError(f"{out_path} supera {MAX_STATE_BYTES} bytes ({len(encoded)} bytes)")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(encoded)
 
     if sync_assets:
-        sync_static_assets(root / "web", docs_dir)
+        sync_static_assets(root / "web", root / "docs")
 
     # Chequeos de salud no destructivos (warnings en stdout, no rompen el JSON)
     now_utc = datetime.now(timezone.utc)
@@ -539,12 +538,25 @@ def export_static_state(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Exporta docs/data/state.json en modo solo lectura.")
+    parser = argparse.ArgumentParser(
+        description="Exporta el estado estático de solo lectura (docs/data/state.json por defecto)."
+    )
     parser.add_argument("--date", default=None, help="Fecha YYYY-MM-DD (default: hoy en America/Caracas)")
     parser.add_argument("--no-sync", action="store_true", help="No copiar manifest.json/sw.js/iconos a docs/")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Ruta alternativa de salida (sin el límite de tamaño de docs/data/state.json).",
+    )
     args = parser.parse_args()
 
-    out = export_static_state(ROOT, target_date=args.date, sync_assets=not args.no_sync)
+    out = export_static_state(
+        ROOT,
+        target_date=args.date,
+        sync_assets=not args.no_sync,
+        output_path=args.output,
+    )
     print(f"Exportado: {out} ({out.stat().st_size} bytes)")
     return 0
 
