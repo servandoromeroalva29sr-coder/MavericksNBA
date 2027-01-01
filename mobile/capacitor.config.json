@@ -2,7 +2,7 @@
   "appId": "com.mavericks.matchcenter",
   "appName": "MAVERICKS",
   "version": "3.0.0",
-  "webDir": "../web",
+  "webDir": "web-build",
   "bundledWebRuntime": false,
   "android": {
     "allowMixedContent": true,

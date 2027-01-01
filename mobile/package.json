@@ -5,8 +5,7 @@
   "description": "Predicciones deportivas NBA / NHL / Fútbol. Modo acceso directo para grupo de amigos (sin login, sin registro).",
   "main": "index.js",
   "scripts": {
-    "postinstall": "npx cap sync",
-    "sync": "npx cap sync",
+    "sync": "python ../scripts/prepare_mobile_web.py && npx cap sync",
     "open:android": "npx cap open android",
     "build:debug": "cd android && ./gradlew assembleDebug",
     "build:release": "cd android && ./gradlew assembleRelease"

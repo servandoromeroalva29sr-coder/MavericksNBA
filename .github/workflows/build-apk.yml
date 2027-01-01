@@ -8,6 +8,7 @@ on:
       - 'mobile/**'
       - 'web/**'
       - 'scripts/export_static_state.py'
+      - 'scripts/prepare_mobile_web.py'
       - 'analytics_service.py'
       - 'config.py'
       - 'requirements.txt'
@@ -45,6 +46,9 @@ jobs:
       - name: Export mobile snapshot from read-only SQLite databases
         run: python scripts/export_static_state.py --no-sync --output web/assets/mobile-snapshot.json
 
+      - name: Render the mobile web directory from the snapshot
+        run: python scripts/prepare_mobile_web.py
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -54,9 +58,13 @@ jobs:
       - name: Check web assets for databases and caches
         working-directory: mobile
         run: |
-          if find ../web \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print -quit | grep -q .; then
+          if [ ! -s web-build/index.html ] || grep -Eq '\{%|\{\{' web-build/index.html; then
+            echo "::error::Capacitor webDir is missing or still contains unrendered Jinja."
+            exit 1
+          fi
+          if find web-build \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print -quit | grep -q .; then
             echo "::error::Found a database or cache in the Capacitor web assets."
-            find ../web \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print
+            find web-build \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print
             exit 1
           fi
 
@@ -116,6 +124,13 @@ jobs:
             exit 1
           fi
           ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Verify debug APK before upload
+        run: |
+          if [ ! -s mobile/android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            echo "::error::Expected debug APK is missing or empty; refusing to upload."
+            exit 1
+          fi
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4

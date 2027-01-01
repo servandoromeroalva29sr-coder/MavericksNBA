@@ -24,7 +24,7 @@ La app web se sirve desde `web/` (PWA) y se empaqueta como APK instalable con Ca
 ```
 mobile/
   package.json                 # Capacitor 6.2.4 (dev only, no se commitea node_modules/)
-  capacitor.config.json        # appId, webDir="../web", server.url configurable
+  capacitor.config.json        # appId, webDir="web-build", server.url configurable
   android/
     gradlew, gradle/wrapper/   # wrapper Gradle 8.7 versionado
     app/src/main/AndroidManifest.xml           # permisos INTERNET, cleartext solo LAN/túnel
@@ -34,7 +34,7 @@ mobile/
     build.gradle, settings.gradle              # proyecto Android/Capacitor
 ```
 
-`web/` contiene la PWA (HTML/CSS/JS/service-worker/manifest). Capacitor la sirve directamente (`webDir: "../web"`).
+`web/` contiene la PWA (HTML/CSS/JS/service-worker/manifest) y su plantilla Jinja para el servidor de escritorio. Antes de sincronizar Android, `scripts/prepare_mobile_web.py` copia sus assets a `mobile/web-build/`, renderiza `index.html` con la fecha del snapshot móvil y conserva intacta la PWA de escritorio. `app.js` carga los datos de `assets/mobile-snapshot.json` en la APK.
 
 ---
 
@@ -49,8 +49,11 @@ cd mobile
 # 2) Instalar dependencias de Capacitor (solo local; node_modules NO se commitea)
 npm install
 
-# 3) Sincronizar plataforma y web (copia web/ a los assets Android)
-npx cap sync android
+# 3) Desde la raíz del repositorio, exportar el snapshot y preparar/sincronizar webDir móvil
+cd ..
+python scripts/export_static_state.py --no-sync --output web/assets/mobile-snapshot.json
+cd mobile
+npm run sync
 
 # 4) Abrir en Android Studio (opcional, para firmar/revisar)
 npx cap open android
@@ -65,7 +68,7 @@ cd mobile/android
 
 Resultado: `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
 
-En GitHub Actions, un push a `main` que cambie `mobile/`, `web/` o este workflow compila y publica el artefacto `mavericks-debug-apk`.
+En GitHub Actions, un push a `main` que cambie `mobile/`, `web/`, los exportadores del snapshot o este workflow compila y publica el artefacto `mavericks-debug-apk`. El job verifica que `app-debug.apk` exista y no esté vacío antes de subirlo.
 
 > El APK debug apunta por defecto a `http://127.0.0.1:8765` (configurado en `capacitor.config.json`). Para pasar el APK a amigos en otra red, cambia `server.url` en `capacitor.config.json` (IP del anfitrión, ngrok o cloudflare) y vuelve a ejecutar `npx cap sync` + `assembleDebug`. La UI también permite sobrescribir la URL base por `localStorage` (`mavericks-api-base`) sin recompilar.
 

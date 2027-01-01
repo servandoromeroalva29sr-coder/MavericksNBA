@@ -15,6 +15,7 @@ _archive_diag/
 
 # Mobile / Capacitor (no commitear dependencias de node ni binarios)
 mobile/node_modules/
+mobile/web-build/
 mobile/android/app/build/
 mobile/android/app/*.iml
 mobile/android/*.iml
