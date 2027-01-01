@@ -26,6 +26,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Setup Gradle CLI
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install dependencies in mobile/
         working-directory: mobile
         run: |
@@ -38,28 +41,17 @@ jobs:
       - name: Ensure Capacitor Android project & sync
         working-directory: mobile
         run: |
-          if [ ! -d android ]; then
-            echo "Capacitor Android project not fully set up, generating..."
-            npx cap add android
-          else
-            echo "Android project already configured; skipping npx cap add."
-          fi
+          if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
 
       - name: Build debug APK
         working-directory: mobile/android
         run: |
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon
-          elif [ -f gradlew.sh ]; then
-            chmod +x gradlew.sh
-            cd .. && ./gradlew assembleDebug --no-daemon
-          else
-            echo "ERROR: gradlew not found in mobile/android or its parent directories"
-            count=$(find . -maxdepth 6 -type f -name gradlew -print | wc -l)
-            exit 1
+          if [ ! -f ./gradlew ]; then
+            ls -la
+            gradle wrapper --gradle-version 8.7 --no-daemon
           fi
+          chmod +x gradlew && ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
