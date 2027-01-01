@@ -36,5 +36,8 @@ android {
 
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
-    // Capacitor se añade al ejecutar: npx cap add android
+    implementation project(':capacitor-android')
+    implementation project(':capacitor-cordova-android-plugins')
 }
+
+apply from: 'capacitor.build.gradle'

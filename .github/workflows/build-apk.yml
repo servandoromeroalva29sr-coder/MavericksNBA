@@ -7,6 +7,7 @@ on:
     paths:
       - 'mobile/**'
       - 'web/**'
+      - '.github/workflows/build-apk.yml'
 
 jobs:
   build-apk:
@@ -26,8 +27,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle CLI
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Check web assets for databases and caches
+        working-directory: mobile
+        run: |
+          if find ../web \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print -quit | grep -q .; then
+            echo "::error::Found a database or cache in the Capacitor web assets."
+            find ../web \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print
+            exit 1
+          fi
 
       - name: Install dependencies in mobile/
         working-directory: mobile
@@ -41,32 +54,50 @@ jobs:
       - name: Ensure Capacitor Android project & sync
         working-directory: mobile
         run: |
-          if [ ! -d android ]; then npx cap add android; fi
+          if [ ! -f android/gradlew ]; then
+            echo "::error::The checked-in Gradle wrapper is missing."
+            exit 1
+          fi
           npx cap sync android
+          if find android/app/src/main/assets \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print -quit | grep -q .; then
+            echo "::error::A database or cache was synchronized into Android assets."
+            find android/app/src/main/assets \( -type d \( -name node_modules -o -name .cache -o -name cache -o -name caches -o -name __pycache__ -o -name .git \) -o -type f \( -iname '*.db*' -o -iname '*.bak' -o -iname '*.pyc' \) \) -print
+            exit 1
+          fi
 
       - name: Build debug APK
         working-directory: mobile/android
         run: |
-          if [ -z "${ANDROID_HOME:-}" ]; then
-            export ANDROID_HOME="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          fi
+          ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME
           if [ ! -d "$ANDROID_HOME" ]; then
             echo "::error::Android SDK directory not found: $ANDROID_HOME"
             exit 1
           fi
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          if [ ! -f ./gradlew ]; then
-            ls -la
-            gradle wrapper --gradle-version 8.7 --no-daemon
-          fi
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           chmod +x gradlew
-          if ./gradlew :app:assembleDebug --no-daemon --stacktrace; then
-            :
-          else
-            build_status=$?
-            ./gradlew :app:tasks --all | grep -i assemble || true
+          set +e
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace > build.log 2>&1
+          build_status=$?
+          set -e
+          cat build.log
+          if [ "$build_status" -ne 0 ]; then
+            awk '/^FAILURE:/{show=1} show{print}' build.log
+            if ! grep -q '^FAILURE:' build.log; then
+              grep -n 'Caused by:' build.log || true
+            fi
             exit "$build_status"
           fi
+          if [ ! -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            echo "::error::Expected debug APK was not created."
+            exit 1
+          fi
+          if unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -Ei '(^|/)([^/]*\.db([.-][^/]*)?|[^/]*\.bak|node_modules|\.cache|cache|caches|__pycache__)(/|$)'; then
+            echo "::error::The APK contains a database or cache."
+            exit 1
+          fi
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4

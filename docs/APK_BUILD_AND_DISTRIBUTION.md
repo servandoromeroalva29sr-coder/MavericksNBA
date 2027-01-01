@@ -14,7 +14,7 @@ La app web se sirve desde `web/` (PWA) y se empaqueta como APK instalable con Ca
 | Node.js | >= 18 | Para Capacitor CLI |
 | npm | incluido con Node | |
 | Android Studio | Flamingo o superior | SDK 34, build-tools |
-| JDK | 17 | Para Gradle / Android |
+| JDK | 17 | Gradle 8.7, AGP 8.5.2 y compileSdk 34 |
 | Python 3.12 | — | Backend MAVERICKS (se ejecuta por separado) |
 
 ---
@@ -23,14 +23,15 @@ La app web se sirve desde `web/` (PWA) y se empaqueta como APK instalable con Ca
 
 ```
 mobile/
-  package.json                 # dependencias Capacitor (dev only, no se commitea node_modules/)
+  package.json                 # Capacitor 6.2.4 (dev only, no se commitea node_modules/)
   capacitor.config.json        # appId, webDir="../web", server.url configurable
   android/
+    gradlew, gradle/wrapper/   # wrapper Gradle 8.7 versionado
     app/src/main/AndroidManifest.xml           # permisos INTERNET, cleartext solo LAN/túnel
     app/src/main/res/xml/network_security_config.xml  # cleartext solo localhost/privados/ngrok
     app/src/main/java/com/mavericks/matchcenter/MainActivity.java
     app/src/main/res/values/{strings,styles}.xml
-    build.gradle, settings.gradle              # andamiaje Gradle (se completa con cap add)
+    build.gradle, settings.gradle              # proyecto Android/Capacitor
 ```
 
 `web/` contiene la PWA (HTML/CSS/JS/service-worker/manifest). Capacitor la sirve directamente (`webDir: "../web"`).
@@ -48,25 +49,23 @@ cd mobile
 # 2) Instalar dependencias de Capacitor (solo local; node_modules NO se commitea)
 npm install
 
-# 3) Añadir plataforma Android (genera el proyecto Android completo con Capacitor)
-npx cap add android
+# 3) Sincronizar plataforma y web (copia web/ a los assets Android)
+npx cap sync android
 
-# 4) Sincronizar la web (copia web/ -> android/app/src/main/assets/www)
-npx cap sync
-
-# 5) Abrir en Android Studio (opcional, para firmar/revisar)
+# 4) Abrir en Android Studio (opcional, para firmar/revisar)
 npx cap open android
 ```
 
-Desde Android Studio (o línea de comandos con el wrapper de Gradle que genera `cap add`):
+Compilar el APK debug con el wrapper incluido:
 
 ```powershell
 cd mobile/android
-# APK de prueba (debug, sin firmar para producción)
-./gradlew assembleDebug
+.\gradlew.bat :app:assembleDebug --no-daemon --stacktrace
 ```
 
 Resultado: `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+
+En GitHub Actions, un push a `main` que cambie `mobile/`, `web/` o este workflow compila y publica el artefacto `mavericks-debug-apk`.
 
 > El APK debug apunta por defecto a `http://127.0.0.1:8765` (configurado en `capacitor.config.json`). Para pasar el APK a amigos en otra red, cambia `server.url` en `capacitor.config.json` (IP del anfitrión, ngrok o cloudflare) y vuelve a ejecutar `npx cap sync` + `assembleDebug`. La UI también permite sobrescribir la URL base por `localStorage` (`mavericks-api-base`) sin recompilar.
 

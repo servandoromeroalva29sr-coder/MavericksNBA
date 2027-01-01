@@ -12,9 +12,9 @@
     "build:release": "cd android && ./gradlew assembleRelease"
   },
   "devDependencies": {
-    "@capacitor/android": "^7.1.0",
-    "@capacitor/cli": "^7.1.0",
-    "@capacitor/core": "^7.1.0"
+    "@capacitor/android": "6.2.4",
+    "@capacitor/cli": "6.2.4",
+    "@capacitor/core": "6.2.4"
   },
   "engines": {
     "node": ">=18"
