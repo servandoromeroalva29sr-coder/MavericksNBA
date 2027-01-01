@@ -57,6 +57,7 @@ jobs:
             cd .. && ./gradlew assembleDebug --no-daemon
           else
             echo "ERROR: gradlew not found in mobile/android or its parent directories"
+            find . -maxdepth 6 -type f -name gradlew || exit 1
             exit 1
           fi
 
