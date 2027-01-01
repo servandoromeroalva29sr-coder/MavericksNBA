@@ -2,7 +2,7 @@
 // Se completa al ejecutar:  cd mobile && npm install && npx cap add android
 buildscript {
     repositories { google(); mavenCentral() }
-    dependencies { classpath 'com.android.tools.build:gradle:8.2.0' }
+    dependencies { classpath 'com.android.tools.build:gradle:8.5.2' }
 }
 allprojects {
     repositories { google(); mavenCentral() }

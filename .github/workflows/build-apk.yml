@@ -47,14 +47,25 @@ jobs:
       - name: Build debug APK
         working-directory: mobile/android
         run: |
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            export ANDROID_HOME="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          fi
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "::error::Android SDK directory not found: $ANDROID_HOME"
+            exit 1
+          fi
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
           if [ ! -f ./gradlew ]; then
             ls -la
             gradle wrapper --gradle-version 8.7 --no-daemon
           fi
           chmod +x gradlew
-          if ! ./gradlew :app:assembleDebug --no-daemon; then
-            ./gradlew projects --no-daemon
-            exit 1
+          if ./gradlew :app:assembleDebug --no-daemon; then
+            :
+          else
+            build_status=$?
+            ./gradlew :app:tasks --all --no-daemon | head -n 60 || true
+            exit "$build_status"
           fi
 
       - name: Upload debug APK artifact
