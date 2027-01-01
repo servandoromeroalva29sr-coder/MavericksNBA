@@ -31,14 +31,7 @@ jobs:
         run: npm install
 
       - name: Ensure Capacitor Android plugin (add android if missing)
-        if: ! -f mobile/android/gradle/wrapper/gradle-wrapper/bin/gradle || ! -f mobile/android/gradle/wrapper/gradle-wrapper/properties
-        run: |
-          if [ -f mobile/android/gradle/wrapper/gradle-wrapper/bin/gradle ]; then
-            echo "Using existing gradlew"
-          else
-            echo "Generating gradlew with npx cap add android"
-            npx cap add android
-          fi
+        run: npx cap add android
 
       - name: Sync web assets
         run: npx cap sync android
