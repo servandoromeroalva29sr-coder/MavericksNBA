@@ -29,7 +29,7 @@ jobs:
       - name: Install dependencies in mobile/
         working-directory: mobile
         run: |
-          if [ -f mobile/package-lock.json ]; then
+          if [ -f package-lock.json ]; then
             npm ci
           else
             npm install
