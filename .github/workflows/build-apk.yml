@@ -60,11 +60,11 @@ jobs:
             gradle wrapper --gradle-version 8.7 --no-daemon
           fi
           chmod +x gradlew
-          if ./gradlew :app:assembleDebug --no-daemon; then
+          if ./gradlew :app:assembleDebug --no-daemon --stacktrace; then
             :
           else
             build_status=$?
-            ./gradlew :app:tasks --all --no-daemon | head -n 60 || true
+            ./gradlew :app:tasks --all | grep -i assemble || true
             exit "$build_status"
           fi
 
