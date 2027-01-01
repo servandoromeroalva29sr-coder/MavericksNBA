@@ -28,24 +28,32 @@ jobs:
 
       - name: Install dependencies in mobile/
         working-directory: mobile
-        run: npm install
+        run: |
+          if [ -f mobile/package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
-      - name: Ensure Capacitor Android plugin (add android if missing)
-        run: npx cap add android
-
-      - name: Sync web assets
-        run: npx cap sync android
+      - name: Ensure Capacitor Android project & sync
+        working-directory: mobile
+        run: |
+          if [ ! -d android ] || [ ! -f android/gradlew ]; then
+            echo "Capacitor Android project not fully set up, generating..."
+            npx cap add android
+          else
+            echo "Android project already configured; skipping npx cap add."
+          fi
+          npx cap sync android
 
       - name: Build debug APK
+        working-directory: mobile/android
         run: |
-          if [ -f mobile/android/gradlew.sh ]; then
-            chmod +x mobile/android/gradlew.sh
-            cd mobile/android && ./gradlew assembleDebug
-          elif [ -f mobile/gradlew.sh ]; then
-            chmod +x mobile/gradlew.sh
-            cd mobile && ./gradlew assembleDebug
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon
           else
-            echo "ERROR: no gradlew found in mobile/"
+            echo "ERROR: gradlew not found in mobile/android/"
             exit 1
           fi
 
