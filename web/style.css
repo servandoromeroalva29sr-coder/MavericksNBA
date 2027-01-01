@@ -3461,3 +3461,30 @@ body[data-density-live="expanded"] .nhl-live-detail { display: inline; }
   border-radius: 6px;
   background: #120c26;
 }
+
+/* ===== Re-analisis T-30m (boton, badge y toast) ===== */
+.gc-action.reanalyze {
+  background: var(--accent, #2563eb);
+  color: #fff;
+  border: 1px solid rgba(255,255,255,0.25);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  margin-left: 6px;
+}
+.gc-action.reanalyze:disabled { opacity: 0.55; cursor: not-allowed; }
+.gc-action.reanalyze:hover:not(:disabled) { filter: brightness(1.15); }
+.reanalyze-badge {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: #7c3aed;
+  color: #fff;
+  margin-left: 6px;
+  border: 1px solid rgba(255,255,255,0.3);
+}
+.reanalyze-toast {
+  box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+}

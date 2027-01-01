@@ -16,7 +16,7 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urlparse
 
 try:
@@ -1663,7 +1663,12 @@ READ_ONLY = os.environ.get("MAVERICKS_READ_ONLY") == "1"
 AUTH_TOKEN = os.environ.get("MAVERICKS_TOKEN") or ""
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: Dict[str, List[float]] = {}
-_RATES_LIMITS = {"/api/refresh": (3, 60), "/api/explain": (10, 60)}
+_RATES_LIMITS = {"/api/refresh": (3, 60), "/api/explain": (10, 60), "/api/reanalyze": (10, 60)}
+
+# Cooldown independiente para re-análisis manual por game_id (4 min)
+_REANALYZE_COOLDOWN_SECONDS = 4 * 60
+_REANALYZE_COOLDOWN: Dict[str, str] = {}
+_REANALYZE_COOLDOWN_LOCK = threading.Lock()
 
 # ---- Adaptador de solo lectura (mode=ro + PRAGMA query_only=ON) ----
 _RO_ADAPTER: Optional[_ROAdapter] = None
@@ -5028,6 +5033,16 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 _code, _payload = _admin_reanalyze_payload(_abody, self.headers)
                 self._json(_code, _payload)
                 return
+            if self.path == "/api/reanalyze":
+                try:
+                    _rlen = int(self.headers.get("Content-Length") or 0)
+                    _rbody = json.loads(self.rfile.read(_rlen) or b"{}") if _rlen else {}
+                except Exception:
+                    self._json(400, {"error": "JSON inválido."})
+                    return
+                _code, _payload = _reanalyze_payload(_rbody, client_ip)
+                self._json(_code, _payload)
+                return
             if READ_ONLY:
                 self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
                 return
@@ -5099,6 +5114,85 @@ def _start_refresh_loop(dashboard: "Dashboard", interval_sec: int = 8) -> None:
                 LOG.warning("Refresh loop falló: %s", exc)
 
     threading.Thread(target=_loop, name="mavericks-refresh", daemon=True).start()
+
+
+def _reanalyze_payload(body: Dict[str, Any], client_ip: str) -> Tuple[int, Dict[str, Any]]:
+    """POST /api/reanalyze: re-análisis manual de un partido (T-30m).
+
+    Protegido por AUTH_TOKEN (verificado en do_POST) y rate-limit independiente
+    (10/min, ya aplicado por _rate_ok en do_POST). Cooldown por game_id (4 min).
+    Devuelve estado claro: queued/updated/no_change/cooldown/source_unavailable.
+    """
+    gid = str(body.get("game_id") or "")
+    date_str = str(body.get("date") or local_today().isoformat())
+    reason = str(body.get("reason") or "manual_ui")
+    if not gid:
+        return 400, {"error": "game_id requerido.", "status": "error"}
+
+    # Cooldown por game_id (estado en memoria)
+    now = datetime.now().astimezone()
+    with _REANALYZE_COOLDOWN_LOCK:
+        last = _REANALYZE_COOLDOWN.get(gid)
+        if last:
+            try:
+                elapsed = (now - datetime.fromisoformat(last)).total_seconds()
+            except Exception:
+                elapsed = 999.0
+            if elapsed < _REANALYZE_COOLDOWN_SECONDS:
+                return 429, {
+                    "status": "cooldown",
+                    "game_id": gid,
+                    "message": "Espera unos minutos antes de reanalizar este partido.",
+                }
+
+    # Cargar despachador (lazy import para evitar dependencia circular con run_engine)
+    try:
+        import sys as _sys
+        _scripts = str(BASE_DIR / "scripts")
+        if _scripts not in _sys.path:
+            _sys.path.insert(0, _scripts)
+        from reanalyze_t30_dispatcher import reanalyze_one  # type: ignore
+    except Exception as exc:
+        return 500, {"status": "error", "error": f"No se pudo cargar el despachador: {exc}"}
+
+    db = Database()
+    game = db.get_game(gid)
+    if not game:
+        return 404, {"status": "not_found", "game_id": gid, "error": "Partido no encontrado."}
+
+    try:
+        result = reanalyze_one(db, game, date_str, reason)
+    except Exception as exc:
+        return 500, {"status": "error", "game_id": gid, "error": str(exc)}
+
+    # Marcar cooldown si se ejecutó (sea cual sea el resultado)
+    with _REANALYZE_COOLDOWN_LOCK:
+        _REANALYZE_COOLDOWN[gid] = _iso_now()
+
+    if result.get("source_unavailable"):
+        return 200, {
+            "status": "source_unavailable", "game_id": gid,
+            "message": result.get("reason", "fuente no disponible"),
+            "previous": result.get("previous", []), "new": [],
+        }
+    if result.get("cooldown"):
+        return 429, {
+            "status": "cooldown", "game_id": gid,
+            "message": "Espera unos minutos antes de reanalizar este partido.",
+        }
+    if not result.get("changed"):
+        return 200, {
+            "status": "no_change", "game_id": gid,
+            "message": "Sin cambio real; no se modificaron picks.",
+            "previous": result.get("previous", []), "new": result.get("new", []),
+        }
+    return 200, {
+        "status": "updated", "game_id": gid,
+        "message": "Partido reanalizado y picks actualizados.",
+        "diff": result.get("diff", []),
+        "previous": result.get("previous", []), "new": result.get("new", []),
+        "persisted": bool(result.get("persisted")),
+    }
 
 
 def serve(host: str = "0.0.0.0", port: int = 8765, open_browser: bool = True) -> None:

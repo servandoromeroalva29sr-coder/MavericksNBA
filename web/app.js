@@ -706,6 +706,7 @@
           <div class="gc-actions">
             <button class="gc-action details" type="button">Detalles</button>
             <button class="gc-action parlay" type="button">+ Parley</button>
+            <button class="gc-action reanalyze" type="button" data-id="">Reanalizar</button>
           </div>
           <div class="gc-quick" hidden></div>
           <div class="gc-settlement"></div>
@@ -744,6 +745,8 @@
       const node = tpl.content.cloneNode(true);
       const card = node.querySelector(".game-card");
       card.dataset.id = g.game_id;
+      const reBtn = card.querySelector(".gc-action.reanalyze");
+      if (reBtn) reBtn.dataset.id = g.game_id;
       if (g.game_id === state.gameId) card.classList.add("selected");
       if (state.compactView) card.classList.add("compact");
 
@@ -864,6 +867,7 @@
             const evCls = p.ev_pct == null ? "ev-missing" : (p.ev_pct > 0 ? "ev-pos" : "ev-neg");
             const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV pendiente</span>`;
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
+            const reanalyzeBadge = p.reanalyze_reason ? `<span class="reanalyze-badge" title="${esc(String(p.reanalyze_reason))}">Reanalizado</span>` : "";
             const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
             const alt = (!isTotal && p.alt_market_ev_pct != null) ? `<span class="gc-pick-alt">Alt: ${esc(String(p.alt_market || "").toUpperCase())} ${sgn(p.alt_market_ev_pct, 1, "%")}</span>` : "";
             const resTxt = (p.result_label && p.result_label !== "Pendiente") ? `<span class="gc-pick-result rs-${p.settlement_status || "pending"}">${esc(p.result_label)}</span>` : "";
@@ -873,7 +877,7 @@
                 <span class="gc-pick-type">${isTotal ? "ALTA / BAJA · TOTAL" : marketLabel}${(p.ev_pct != null && Number(p.ev_pct) <= 0) ? " · Informativo (-EV)" : ""}</span>
                 ${selectionHtml}
               </div>
-              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${alt}${resTxt}</div>
+              <div class="gc-pick-nums pick-right">${prob}${ev}${valueBadge}${reanalyzeBadge}${alt}${resTxt}</div>
               ${reason}
             </div>`;
         }).join("");
@@ -976,6 +980,8 @@
         getState();
       } else if (btn.classList.contains("parlay")) {
         handleParlayAdd(id);
+      } else if (btn.classList.contains("reanalyze")) {
+        handleReanalyze(id);
       }
       e.stopPropagation();
       return;
@@ -986,6 +992,47 @@
       getState();
     }
   });
+
+  async function handleReanalyze(gameId) {
+    const btn = document.querySelector(`.gc-action.reanalyze[data-id="${gameId}"]`);
+    const prev = btn ? btn.textContent : "Reanalizar";
+    try {
+      btn.textContent = "Reanalizando…";
+      btn.disabled = true;
+      const r = await fetch("/api/reanalyze", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({game_id: gameId, reason: "manual_ui"}),
+      });
+      const json = await r.json().catch(() => ({}));
+      if (r.status === 429) {
+        showToast(`Reanálisis en cooldown: ${json.message || "espera un momento"}`);
+      } else if (json.status === "source_unavailable") {
+        showToast(`Sin datos de fuente: ${json.message || "reintenta más tarde"}`);
+      } else if (json.status === "no_change") {
+        showToast("Sin cambios reales; picks sin modificar");
+      } else if (json.status === "updated") {
+        showToast("Partido reanalizado · picks actualizados");
+        await getState();
+      } else {
+        showToast(`Respuesta: ${json.status || r.status}`);
+      }
+    } catch (err) {
+      showToast("Error al reanalizar: " + (err && err.message ? err.message : err));
+    } finally {
+      if (btn) { btn.textContent = prev; btn.disabled = false; }
+    }
+  }
+
+  function showToast(msg) {
+    const el = document.createElement("div");
+    el.textContent = msg;
+    el.className = "reanalyze-toast";
+    el.style.cssText = "position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2000;background:#111;color:#fff;padding:6px 10px;border-radius:4px;font-size:12px;opacity:0;transition:opacity .25s;pointer-events:none;white-space:nowrap;";
+    document.body.appendChild(el);
+    requestAnimationFrame(() => { el.style.opacity = "1"; });
+    setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 2200);
+  }
 
   async function handleParlayAdd(gameId) {
     const g = state.data?.selected;
