@@ -1670,6 +1670,13 @@ _REANALYZE_COOLDOWN_SECONDS = 4 * 60
 _REANALYZE_COOLDOWN: Dict[str, str] = {}
 _REANALYZE_COOLDOWN_LOCK = threading.Lock()
 
+
+def _iso_now() -> str:
+    """Timestamp ISO-8601 local (con zona) para marcas de cooldown/auditoría."""
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
+
 # ---- Adaptador de solo lectura (mode=ro + PRAGMA query_only=ON) ----
 _RO_ADAPTER: Optional[_ROAdapter] = None
 _RO_ADAPTER_LOCK = threading.Lock()
@@ -5012,16 +5019,29 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
             self._send(200, path.read_bytes(), content_type)
 
         def do_POST(self) -> None:
-            # --- Seguridad P0 ---
+            # --- Seguridad P0 (sin login/registro: solo token de operador opcional) ---
             client_ip = self.headers.get("CF-Connecting-IP") or (
                 self.client_address[0] if self.client_address else ""
             )
+            path_only = self.path.split("?", 1)[0]
             if AUTH_TOKEN:
                 provided = self.headers.get("X-Auth-Token") or ""
                 if not hmac.compare_digest(provided, AUTH_TOKEN):
-                    self._json(403, {"error": "Token inválido o ausente."})
+                    if path_only == "/api/reanalyze":
+                        # La UI distingue 401 (falta token) de 403 (token inválido)
+                        # y muestra "Solo lectura / Requiere token de operador"
+                        # sin abrir ningún modal de login.
+                        self._json(
+                            401 if not provided else 403,
+                            {
+                                "error": "Solo lectura / Requiere token de operador (X-Auth-Token).",
+                                "status": "auth_required",
+                            },
+                        )
+                    else:
+                        self._json(403, {"error": "Token inválido o ausente."})
                     return
-            if self.path == "/api/admin/reanalyze":
+            if path_only == "/api/admin/reanalyze":
                 # Endpoint privado del dueño (sin botón en la UI pública):
                 # token propio siempre; en READ_ONLY calcula sin escribir.
                 try:
@@ -5033,9 +5053,30 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
                 _code, _payload = _admin_reanalyze_payload(_abody, self.headers)
                 self._json(_code, _payload)
                 return
-            if self.path == "/api/reanalyze":
+            if path_only == "/api/reanalyze":
+                if READ_ONLY:
+                    self._json(
+                        403,
+                        {
+                            "error": "Solo lectura / Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1).",
+                            "status": "read_only",
+                        },
+                    )
+                    return
+                if not _rate_ok(client_ip, path_only):
+                    self._json(
+                        429,
+                        {
+                            "error": "Demasiadas peticiones; espera un momento.",
+                            "status": "rate_limited",
+                        },
+                    )
+                    return
                 try:
                     _rlen = int(self.headers.get("Content-Length") or 0)
+                    if _rlen > 64_000:
+                        self._json(413, {"error": "Solicitud demasiado grande."})
+                        return
                     _rbody = json.loads(self.rfile.read(_rlen) or b"{}") if _rlen else {}
                 except Exception:
                     self._json(400, {"error": "JSON inválido."})
@@ -5046,7 +5087,7 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
             if READ_ONLY:
                 self._json(403, {"error": "Servidor en modo solo lectura (MAVERICKS_READ_ONLY=1)."})
                 return
-            if not _rate_ok(client_ip, self.path):
+            if not _rate_ok(client_ip, path_only):
                 self._json(429, {"error": "Demasiadas peticiones; espera un momento."})
                 return
             try:
@@ -5123,6 +5164,11 @@ def _reanalyze_payload(body: Dict[str, Any], client_ip: str) -> Tuple[int, Dict[
     (10/min, ya aplicado por _rate_ok en do_POST). Cooldown por game_id (4 min).
     Devuelve estado claro: queued/updated/no_change/cooldown/source_unavailable.
     """
+    if READ_ONLY:
+        return 403, {
+            "status": "read_only",
+            "error": "Solo lectura / Servidor en modo solo lectura.",
+        }
     gid = str(body.get("game_id") or "")
     date_str = str(body.get("date") or local_today().isoformat())
     reason = str(body.get("reason") or "manual_ui")

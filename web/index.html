@@ -151,7 +151,7 @@
             <!-- Equipo visitante (izquierda) + su marcador -->
             <div class="team-side side-away">
               <div class="team-cell">
-                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|espn_logo }}.png" alt="{{ game.away.abbr }}" onerror="this.style.display='none'">
+                <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.away.abbr|espn_logo }}.png" alt="{{ game.away.abbr }}">
                 <div class="team-info">
                   <div class="t-abbr">{{ game.away.abbr }}</div>
                   <div class="t-record">{{ game.away.record.wins }}-{{ game.away.record.losses }}{% if game.away.recent and game.away.recent|length == 5 %} · L5 {{ away_l5w }}-{{ away_l5l }}{% endif %}</div>
@@ -201,7 +201,7 @@
                   {% endif %}
                 </div>
                 <div class="team-cell">
-                  <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" alt="{{ game.home.abbr }}" onerror="this.style.display='none'">
+                  <img class="team-logo" src="https://a.espncdn.com/i/teamlogos/nba/500/{{ game.home.abbr|espn_logo }}.png" alt="{{ game.home.abbr }}">
                   <div class="team-info">
                     <div class="t-abbr">{{ game.home.abbr }}</div>
                     <div class="t-record">{{ game.home.record.wins }}-{{ game.home.record.losses }}{% if game.home.recent and game.home.recent|length == 5 %} · L5 {{ home_l5w }}-{{ home_l5l }}{% endif %}</div>

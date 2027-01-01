@@ -25,6 +25,47 @@
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => document.querySelectorAll(s);
 
+  // ---- URL base del servidor (modo APK / túnel) ----
+  // Se lee de localStorage (ajuste opcional, colapsable). Nunca se hardcodea
+  // una IP privada obligatoria. Si está vacío, las fetch van al mismo origen
+  // (compatible con WebView/Capacitor y con la UI de escritorio).
+  let API_BASE = "";
+  try { API_BASE = localStorage.getItem("mavericks-api-base") || ""; } catch(e) {}
+  if (API_BASE && !API_BASE.endsWith("/")) API_BASE += "/";
+
+  function apiPath(p) {
+    return (API_BASE || "") + p.replace(/^\//, "");
+  }
+
+  // ---- Fallback de logos para WebView/APK sin red ----
+  // Si ESPN CDN (u otro origen externo) no carga, muestra iniciales del equipo
+  // en lugar de imagen rota o espacio vacío. Cubre team-logo, matchup-logo,
+  // mini-logo y football-logo (tanto HTML estático como JS dinámico).
+  const LOGO_CLASSES = new Set(["team-logo","matchup-logo","mini-logo","football-logo","cs-logo"]);
+  function logoInitials(abbr) {
+    const a = String(abbr || "").toUpperCase().replace(/[^A-Z]/g, "");
+    return a ? a.slice(0, 2) : "??";
+  }
+  function logoSvg(initials) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">` +
+      `<rect width="40" height="40" fill="#1a1730" rx="8"/>` +
+      `<text x="50%" y="56%" dominant-baseline="middle" text-anchor="middle" ` +
+      `font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-weight="800" ` +
+      `font-size="15" fill="#b7c9e6">${esc(initials)}</text></svg>`;
+    return "data:image/svg+xml;utf-8," + encodeURIComponent(svg);
+  }
+  document.addEventListener("error", (ev) => {
+    const img = ev.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.dataset.mavLogoFallback === "1") return;
+    const cls = img.className || "";
+    if (!LOGO_CLASSES.has(cls) && !cls.split(" ").some(c => LOGO_CLASSES.has(c))) return;
+    img.dataset.mavLogoFallback = "1";
+    img.src = logoSvg(logoInitials(img.alt || ""));
+    img.style.display = "block";
+    img.style.background = "#1a1730";
+  }, true);
+
   // ---- THEME ----
   const THEME_KEY = "mavericks-theme";
   function applyTheme(t) {
@@ -214,7 +255,7 @@
     const q = new URLSearchParams({ date: state.date, days: String(state.days) });
     if (state.gameId) q.set("game_id", state.gameId);
     try {
-      const r = await fetch(`/api/state?${q}`, { cache:"no-store" });
+      const r = await fetch(apiPath(`/api/state?${q}`), { cache:"no-store" });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
       state.data = d;
@@ -303,7 +344,7 @@
     const clock = $("#live-clock");
     if (clock) clock.textContent = `${g.period ? "Q" + g.period : ""}${g.clock ? " · " + g.clock : ""}`;
     try {
-      const r = await fetch(`/api/live?game_id=${encodeURIComponent(g.game_id)}`, { cache: "no-store" });
+      const r = await fetch(apiPath(`/api/live?game_id=${encodeURIComponent(g.game_id)}`, { cache: "no-store" });
       const d = await r.json();
       const leaders = $("#live-leaders");
       if (leaders) {
@@ -341,7 +382,7 @@
     if (fb) fb.hidden = !frozen;
     let d = {};
     try {
-      const r = await fetch(`/api/live?game_id=${encodeURIComponent(g.game_id)}`, { cache: "no-store" });
+      const r = await fetch(apiPath(`/api/live?game_id=${encodeURIComponent(g.game_id)}`, { cache: "no-store" });
       d = await r.json();
     } catch (e) { d = {}; }
 
@@ -999,7 +1040,7 @@
     try {
       btn.textContent = "Reanalizando…";
       btn.disabled = true;
-      const r = await fetch("/api/reanalyze", {
+      const r = await fetch(apiPath("/api/reanalyze", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({game_id: gameId, reason: "manual_ui"}),
@@ -1792,7 +1833,7 @@
   // ---- DATE NAV ----
   async function refreshSecondaryViews() {
     try {
-      const perf = await fetch(`/api/performance?days=7`, { cache:"no-store" }).then(r=>r.json());
+      const perf = await fetch(apiPath(`/api/performance?days=7`, { cache:"no-store" }).then(r=>r.json());
       const perfSection = $("#performance-view");
       if (perfSection && perf.history) {
         const tbody = perfSection.querySelector(".data-table tbody");
@@ -1804,7 +1845,7 @@
       }
     } catch(e) { console.error("perf refresh:", e); }
     try {
-      const learn = await fetch(`/api/learning?days=7`, { cache:"no-store" }).then(r=>r.json());
+      const learn = await fetch(apiPath(`/api/learning?days=7`, { cache:"no-store" }).then(r=>r.json());
       const learnSection = $("#learning-view");
       if (learnSection && Array.isArray(learn)) {
         const container = learnSection.querySelector(".lessons");
@@ -1928,7 +1969,7 @@
       const b = e.target.closest("#btn-closing");
       if (b) b.disabled = true;
       try {
-        const r = await fetch("/api/closing", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const r = await fetch(apiPath("/api/closing", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || "Error");
         toast(`Cierre fijado (${d.updated ?? 0} programados)`);
@@ -2353,7 +2394,7 @@
     const status = $("#injury-status")?.value;
     if (!team || !player) return toast("Completa campos");
     try {
-      const r = await fetch("/api/injury/adjust", {
+      const r = await fetch(apiPath("/api/injury/adjust", {
         method:"POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({team,player,impact,status})
       });
@@ -2385,7 +2426,7 @@
     const dateInput = $("#parlay-history-date");
     const date = dateInput ? dateInput.value : (state.date || localTodayISO());
     try {
-      const r = await fetch(`/api/parlays_history?date=${encodeURIComponent(date)}`);
+      const r = await fetch(apiPath(`/api/parlays_history?date=${encodeURIComponent(date)}`);
       if (!r.ok) throw new Error("Error al cargar historial de parleys");
       const data = await r.json();
       renderParlayHistory(data);
@@ -2501,7 +2542,7 @@
     btn.textContent = "⏳";
     btn.disabled = true;
     try {
-      const resp = await fetch(`/api/refresh_injuries?game_id=${gameId}`);
+      const resp = await fetch(apiPath(`/api/refresh_injuries?game_id=${gameId}`);
       const data = await resp.json();
       if (data.injuries && data.injuries.length > 0) {
         // Update the injury info in the panel
@@ -2570,7 +2611,7 @@
     const date = params.get("date") || state.date;
     if (!date) return;
     try {
-      const resp = await fetch(`/api/state?date=${encodeURIComponent(date)}&days=1`, { cache: "no-store" });
+      const resp = await fetch(apiPath(`/api/state?date=${encodeURIComponent(date)}&days=1`, { cache: "no-store" });
       const data = await resp.json();
       updateLiveScoreDom(data.games || data.live_games || []);
       if (typeof renderNbaStrips === "function") renderNbaStrips(data);
@@ -2586,7 +2627,7 @@
       if (footballTomorrow) params.set("tomorrow", "1");
       else if (footballDate) params.set("date", footballDate);
       const qs = params.toString() ? `?${params.toString()}` : "";
-      const resp = await fetch(`/api/football/matches${qs}`, { cache: "no-store" });
+      const resp = await fetch(apiPath(`/api/football/matches${qs}`, { cache: "no-store" });
       const data = await resp.json();
       (data.matches || []).forEach((m) => {
         const row = document.querySelector(`.football-row[data-match-id="${m.id}"]`);
@@ -2681,7 +2722,7 @@
   // con fallback a monograma circular si falta/falla la imagen.
   function footballLogoHtml(name, logoUrl, teamId) {
     const mono = `<span class="football-mono">${esc(footballMonogram(name))}</span>`;
-    const src = teamId ? `/api/football/logo/${teamId}` : (logoUrl || "");
+    const src = teamId ? apiPath(`/api/football/logo/${teamId}`) : (logoUrl || "");
     if (!src) return mono;
     return `<span class="football-logo-wrap"><img class="football-logo" src="${esc(src)}" alt="${esc(name)}" loading="lazy" onerror="this.remove()">${mono}</span>`;
   }
@@ -2749,7 +2790,7 @@
     bindFootballControls();
     try {
       if (!footballChipsBuilt) {
-        const resp = await fetch("/api/football/competitions", { cache: "no-store" });
+        const resp = await fetch(apiPath("/api/football/competitions", { cache: "no-store" });
         const data = await resp.json();
         const comps = (data.competitions || []).slice().sort((x, y) => FOOTBALL_ORDER.indexOf(x.code) - FOOTBALL_ORDER.indexOf(y.code));
         const all = [{ code: "", name: "Todas" }].concat(comps);
@@ -2774,7 +2815,7 @@
         // Primera carga: descubrir fechas futuras (>= hoy) para que la
         // navegacion Hoy -> manana tenga paradas reales; la lista visible
         // sigue filtrada al dia seleccionado en renderFootballList.
-        const fres = await fetch(`/api/football/matches?from=${encodeURIComponent(dateKey())}`, { cache: "no-store" });
+        const fres = await fetch(apiPath(`/api/football/matches?from=${encodeURIComponent(dateKey())}`, { cache: "no-store" });
         const fdata = await fres.json();
         footballMatches = fdata.matches || [];
         footballMatches.forEach((m) => { const d = String(m.match_date || "").slice(0, 10); if (d) footballKnownDates.add(d); });
@@ -2790,7 +2831,7 @@
           params.set("date", footballDate);
         }
         const qs = params.toString() ? `?${params.toString()}` : "";
-        const mresp = await fetch(`/api/football/matches${qs}`, { cache: "no-store" });
+        const mresp = await fetch(apiPath(`/api/football/matches${qs}`, { cache: "no-store" });
         const mdata = await mresp.json();
         footballMatches = mdata.matches || [];
         footballMatches.forEach((m) => { const d = String(m.match_date || "").slice(0, 10); if (d) footballKnownDates.add(d); });
@@ -2920,7 +2961,7 @@
     try {
       let a = footballDetailCache.get(m.id);
       if (!a) {
-        const resp = await fetch(`/api/football/analysis?match_id=${encodeURIComponent(m.id)}`, { cache: "no-store" });
+        const resp = await fetch(apiPath(`/api/football/analysis?match_id=${encodeURIComponent(m.id)}`, { cache: "no-store" });
         a = await resp.json();
         footballDetailCache.set(m.id, a);
       }
@@ -3118,7 +3159,7 @@
     const dateInput = document.getElementById("nhl-date");
     if (dateInput && dateInput.value !== nhlDate) dateInput.value = nhlDate;
     try {
-      const resp = await fetch(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}`);
+      const resp = await fetch(apiPath(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}`);
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || "NHL no disponible");
       nhlGames = data.games || [];
@@ -3173,7 +3214,7 @@
     const box = document.getElementById("nhl-performance");
     if (!box) return;
     try {
-      const resp = await fetch("/api/nhl/performance");
+      const resp = await fetch(apiPath("/api/nhl/performance");
       const m = await resp.json();
       if (!resp.ok || !m.n_settled) {
         box.innerHTML = `<span class="nhl-performance-badge">Auditoría NHL · En recopilación (n=0 snapshots liquidados)${nhlAudit.synthesized ? " · sintetizado" : ""}${nhlAudit.n_predictions ? ` · ${nhlAudit.n_predictions} predicciones` : ""}</span>`;
@@ -3252,7 +3293,7 @@
     const box = document.getElementById("live-nba");
     if (!box) return;
     try {
-      const resp = await fetch("/api/state");
+      const resp = await fetch(apiPath("/api/state");
       const data = await resp.json();
       const live = (data.games || []).filter((g) => {
         const s = String(g.status || "").toLowerCase();
@@ -3270,7 +3311,7 @@
     const box = document.getElementById("live-nhl");
     if (!box) return;
     try {
-      const resp = await fetch(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}&fresh=1`);
+      const resp = await fetch(apiPath(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}&fresh=1`);
       const data = await resp.json();
       if (!resp.ok) throw new Error("NHL live no disponible");
       const now = Date.now();
@@ -3305,7 +3346,7 @@
     const box = document.getElementById("standings-nhl");
     if (!box) return;
     try {
-      const resp = await fetch("/api/nhl/standings");
+      const resp = await fetch(apiPath("/api/nhl/standings");
       const data = await resp.json();
       if (!resp.ok || !(data.groups || []).length) throw new Error("sin standings");
       const pct = (v) => (v != null ? `${(Number(v) * 100).toFixed(1)}%` : "—");
@@ -3319,7 +3360,7 @@
     const box = document.getElementById("performance-nhl");
     if (!box) return;
     try {
-      const resp = await fetch("/api/nhl/performance");
+      const resp = await fetch(apiPath("/api/nhl/performance");
       const m = await resp.json();
       if (!resp.ok || !m.n_settled) {
         box.innerHTML = `<span class="nhl-performance-badge">Auditoría NHL · En recopilación (n=0 snapshots liquidados)${nhlAudit.synthesized ? " · sintetizado" : ""}</span>`;
@@ -3338,7 +3379,7 @@
     const box = document.getElementById("learning-nhl");
     if (!box) return;
     try {
-      const resp = await fetch("/api/nhl/learning");
+      const resp = await fetch(apiPath("/api/nhl/learning");
       const d = await resp.json();
       if (!resp.ok) throw new Error("learning no disponible");
       const params = d.params || {};
@@ -3354,7 +3395,7 @@
     if (nhlH2hTeamsLoaded) return;
     nhlH2hTeamsLoaded = true;
     try {
-      const resp = await fetch("/api/nhl/standings");
+      const resp = await fetch(apiPath("/api/nhl/standings");
       const data = await resp.json();
       const rows = data.rows || [];
       const opts = rows.map((r) => `<option value="${esc(r.team_abbr)}">${esc(r.team_abbr)} — ${esc(r.team_name || r.team_abbr)}</option>`).join("");
@@ -3376,7 +3417,7 @@
     const away = (document.getElementById("nhl-h2h-away") || {}).value || "";
     box.innerHTML = `<div class="empty-state">Consultando…</div>`;
     try {
-      const resp = await fetch(`/api/nhl/h2h?home=${encodeURIComponent(home)}&away=${encodeURIComponent(away)}`);
+      const resp = await fetch(apiPath(`/api/nhl/h2h?home=${encodeURIComponent(home)}&away=${encodeURIComponent(away)}`);
       const d = await resp.json();
       if (!resp.ok) throw new Error(d.error || "H2H no disponible");
       const s = d.summary || {};
@@ -3394,7 +3435,7 @@
     const box = document.getElementById("matchups-nhl");
     if (!box) return;
     try {
-      const resp = await fetch(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}`);
+      const resp = await fetch(apiPath(`/api/state?sport=NHL&date=${encodeURIComponent(nhlDate)}`);
       const data = await resp.json();
       if (!resp.ok) throw new Error("matchups no disponibles");
       const games = data.games || [];

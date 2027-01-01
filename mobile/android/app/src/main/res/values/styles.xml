@@ -1,0 +1,10 @@
+<resources>
+    <!-- Tema base: sin ActionBar para dejar todo el espacio a la web/PWA. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#080617</item>
+        <item name="colorPrimaryDark">#080617</item>
+        <item name="colorAccent">#ff8a00</item>
+        <item name="android:windowBackground">#080617</item>
+        <item name="android:windowFullscreen">false</item>
+    </style>
+</resources>

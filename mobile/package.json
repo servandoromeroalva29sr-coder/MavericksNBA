@@ -1,0 +1,22 @@
+{
+  "name": "com.mavericks.matchcenter",
+  "displayName": "MAVERICKS Match Center",
+  "version": "3.0.0",
+  "description": "Predicciones deportivas NBA / NHL / Fútbol. Modo acceso directo para grupo de amigos (sin login, sin registro).",
+  "main": "index.js",
+  "scripts": {
+    "postinstall": "npx cap sync",
+    "sync": "npx cap sync",
+    "open:android": "npx cap open android",
+    "build:debug": "cd android && ./gradlew assembleDebug",
+    "build:release": "cd android && ./gradlew assembleRelease"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.1.0",
+    "@capacitor/cli": "^7.1.0",
+    "@capacitor/core": "^7.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

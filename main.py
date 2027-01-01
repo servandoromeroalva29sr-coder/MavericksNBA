@@ -45,10 +45,21 @@ SLIM_MEDIA_URL = (
 )
 
 
+def _slim_timeout_seconds() -> int:
+    try:
+        return max(5, int(os.environ.get("MAVERICKS_SLIM_TIMEOUT", "15")))
+    except (TypeError, ValueError):
+        return 15
+
+
 def _ensure_slim_present(db_path: str) -> None:
     """En Render/Fly sin volumen: si la BD falta o es un puntero LFS (<1 MB),
     descargarla por HTTP antes de validar. Solo en modo solo lectura para
-    no alterar el flujo local escribible."""
+    no alterar el flujo local escribible.
+
+    Nunca cuelga el arranque: si no hay red ni slim, registra degradación
+    explícita y deja que `ensure_database_valid` decida si hay backup válido.
+    """
     if os.environ.get("MAVERICKS_READ_ONLY") != "1":
         return
     try:
@@ -58,16 +69,25 @@ def _ensure_slim_present(db_path: str) -> None:
         pass
     url = os.environ.get("MAVERICKS_SLIM_URL") or SLIM_MEDIA_URL
     try:
+        import shutil
         import urllib.request
 
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:
             os.makedirs(parent, exist_ok=True)
         logger.info("Descargando slim a %s ...", db_path)
-        urllib.request.urlretrieve(url, db_path)
+        req = urllib.request.Request(url, headers={"User-Agent": "mavericks-slim-fetcher/1.0"})
+        with urllib.request.urlopen(req, timeout=_slim_timeout_seconds()) as resp, open(
+            db_path, "wb"
+        ) as out:
+            shutil.copyfileobj(resp, out, length=1024 * 1024)
         logger.info("Slim descargada (%d bytes)", os.path.getsize(db_path))
     except Exception as exc:
-        logger.error("No se pudo descargar la slim: %s", exc)
+        logger.warning(
+            "Modo degradado: no se pudo descargar la slim (%s). "
+            "El servidor arrancará solo si existe una BD local/backup válida.",
+            exc,
+        )
 
 
 def ensure_database_valid(db_path: str, backup_path: str) -> bool:

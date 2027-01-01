@@ -12,3 +12,20 @@ app.log
 .cache/
 .env
 _archive_diag/
+
+# Mobile / Capacitor (no commitear dependencias de node ni binarios)
+mobile/node_modules/
+mobile/android/app/build/
+mobile/android/app/*.iml
+mobile/android/*.iml
+mobile/android/.gradle/
+mobile/android/gradle/
+mobile/android/gradlew
+mobile/android/gradlew.bat
+mobile/android/local.properties
+mobile/www/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.key

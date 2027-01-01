@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      MAVERICKS - Configuración de seguridad de red (Android).
+
+      MODO DESARROLLO / LAN (apk de prueba para el grupo):
+      - Se permite cleartext (HTTP) hacia localhost, 127.0.0.1, rangos privados
+        10.x / 172.16-31.x / 192.168.x y túneles ngrok / cloudflare.
+      - Esto permite conectar al backend local sin HTTPS.
+
+      MODO PRODUCCIÓN (distribución pública):
+      - Quitar cleartextTrafficPermitted y los dominios cleartext.
+      - Usar exclusivamente HTTPS con certificado válido.
+      - Nunca incluir secretos ni MAVERICKS_TOKEN en el APK.
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">10.0.0.0</domain>
+        <domain includeSubdomains="true">172.16.0.0</domain>
+        <domain includeSubdomains="true">192.168.0.0</domain>
+        <domain includeSubdomains="true">ngrok-free.app</domain>
+        <domain includeSubdomains="true">trycloudflare.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

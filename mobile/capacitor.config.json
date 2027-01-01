@@ -1,0 +1,37 @@
+{
+  "appId": "com.mavericks.matchcenter",
+  "appName": "MAVERICKS",
+  "version": "3.0.0",
+  "webDir": "../web",
+  "bundledWebRuntime": false,
+  "server": {
+    "url": "http://127.0.0.1:8765",
+    "cleartext": true,
+    "allowNavigation": [
+      "http://127.0.0.1:*",
+      "http://localhost:*",
+      "https://*.ngrok-free.app",
+      "https://*.trycloudflare.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "buildOptions": {
+      "release": {
+        "keystorePath": null,
+        "keystorePassword": null,
+        "keyAlias": null,
+        "keyPassword": null
+      }
+    }
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "backgroundColor": "#080617",
+      "androidSplashResourceName": "splash",
+      "androidScaleType": "CENTER_CROP"
+    }
+  }
+}

@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.mavericks.matchcenter'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.mavericks.matchcenter"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "3.0.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig null // Nunca commitear keystore; configurar en local.properties o CI
+        }
+        debug {
+            signingConfig null
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    packagingOptions {
+        pickFirst 'META-INF/*'
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    // Capacitor se añade al ejecutar: npx cap add android
+}
