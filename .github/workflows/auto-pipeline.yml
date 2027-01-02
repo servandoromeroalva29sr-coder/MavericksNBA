@@ -105,7 +105,8 @@ jobs:
           print("Validación de tamaños: PASS")
           EOF
 
-      - name: Export static state for GitHub Pages
+      - name: Export static state for scheduled/manual runs
+        if: github.event_name != 'push'
         env:
           MAVERICKS_TZ: America/Caracas
           MAVERICKS_READ_ONLY: "1"
