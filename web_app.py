@@ -13,7 +13,7 @@ import webbrowser
 import os
 import hmac
 from collections import OrderedDict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,6 +43,8 @@ def _set_state_cache(key: str, value: Dict[str, Any]) -> None:
     _STATE_CACHE_TS = time.time()
 
 from analytics_service import (
+    _apply_data_integrity,
+    _data_integrity,
     _extract_frozen_picks,
     _is_pre_game,
     _market_pick_view,
@@ -74,6 +76,7 @@ from model_engine import (
     parlay_metrics,
     parse_odds,
 )
+from nba_schedule import canonical_nba_games
 from training_engine import close_and_learn, compute_clv_by_market, performance_report, settle_predictions, calibrate
 
 def _format_spread(value: Any) -> str:
@@ -782,44 +785,28 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
 
-    games_rows = conn.execute(
-        """
-        SELECT game_id, game_date, start_time, start_time_utc,
-               home_abbr, away_abbr, status,
-               home_score, away_score
-        FROM games
-        WHERE game_date = ?
-        ORDER BY start_time
-        """,
-        (game_date,),
-    ).fetchall()
-
-    result: List[Dict[str, Any]] = []
-
-def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
-    """
-    Consulta los partidos de una fecha con sus predicciones, cuotas y los 2 picks
-    obligatorios (Total + mejor Lado: Spread o Moneyline).
-    Usa SOLO lectura; no modifica la BD.
-    """
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-
+    target_day = date.fromisoformat(game_date)
+    date_start = (target_day - timedelta(days=1)).isoformat()
+    date_end = (target_day + timedelta(days=1)).isoformat()
     games_rows = conn.execute(
         """
         SELECT game_id, game_date, start_time, start_time_utc,
                home_abbr, away_abbr, status,
                home_score, away_score, period, clock
         FROM games
-        WHERE game_date = ?
-        ORDER BY start_time
+        WHERE game_date BETWEEN ? AND ?
+          AND game_id NOT LIKE 'oddsapi_%'
+        ORDER BY start_time_utc, start_time, game_id
         """,
-        (game_date,),
+        (date_start, date_end),
     ).fetchall()
 
     result: List[Dict[str, Any]] = []
 
-    for g in games_rows:
+    canonical_rows = canonical_nba_games(
+        [dict(row) for row in games_rows], {game_date}
+    )
+    for g in canonical_rows:
         gid = g["game_id"]
 
         # Predicción
@@ -938,6 +925,39 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             "SELECT * FROM team_stats WHERE team_abbr = ? ORDER BY as_of_date DESC LIMIT 1",
             (g["away_abbr"],),
         ).fetchone()
+        rest_by_prefix: Dict[str, Optional[int]] = {}
+        game_day = date.fromisoformat(str(g["game_date"]))
+        for prefix, abbr, stats in (
+            ("home", g["home_abbr"], home_stats),
+            ("away", g["away_abbr"], away_stats),
+        ):
+            previous = conn.execute(
+                "SELECT MAX(game_date) d FROM games WHERE game_date<? "
+                "AND lower(status)='final' AND (home_abbr=? OR away_abbr=?)",
+                (g["game_date"], abbr, abbr),
+            ).fetchone()
+            rest_days = None
+            if previous and previous["d"]:
+                rest_days = max(
+                    0, (game_day - date.fromisoformat(previous["d"])).days - 1
+                )
+            elif (
+                stats
+                and "rest_days" in stats.keys()
+                and stats["rest_days"] is not None
+            ):
+                rest_days = int(stats["rest_days"])
+            rest_by_prefix[prefix] = rest_days
+
+        integrity_home = dict(home_stats) if home_stats else {}
+        integrity_away = dict(away_stats) if away_stats else {}
+        integrity_home["rest_days"] = rest_by_prefix["home"]
+        integrity_away["rest_days"] = rest_by_prefix["away"]
+        data_integrity = _data_integrity(integrity_home, integrity_away)
+        _game_pre_check = _is_pre_game({
+            "status": g["status"], "start_time": g["start_time"],
+            "game_date": g["game_date"],
+        })
 
         # Team names
         home_team = conn.execute(
@@ -1260,6 +1280,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             c["market_line"] = True
             _all_picks.append(c)
 
+        if _game_pre_check:
+            _apply_data_integrity(data_integrity, _all_picks, [])
         dos_picks = _primary_market_picks(_all_picks, limit=2) or []
 
         # Construir two_picks con formato esperado por la UI
@@ -1290,6 +1312,9 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "prob": c["prob"],
                 "odds": _round_odds(c.get("odds")),
                 "ev_pct": c["ev_pct"],
+                "data_complete": c.get("data_complete"),
+                "missing_fields": c.get("missing_fields", []),
+                "pick_status": c.get("pick_status"),
                 "odds_missing": bool(c.get("odds_missing") or c.get("odds") is None),
                 "informational": bool(c.get("informational")) or c["ev_pct"] is None or float(c["ev_pct"]) <= 0,
                 "line_source": "model" if c["market"] == "total" and total_line_is_model else "market",
@@ -1298,10 +1323,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                 "reason": reason,
             })
 
-        _game_pre_check = _is_pre_game({
-            "status": g["status"], "start_time": g["start_time"],
-            "game_date": g["game_date"],
-        })
+        if _game_pre_check:
+            _apply_data_integrity(data_integrity, [], two_picks)
         # Para juegos en vivo/final: NO recalcular picks con cuotas actuales.
         # Prioridad: 1) Predicción almacenada (snapshot oficial horneado en bake), 
         # 2) Snapshot en memoria (fallback READ_ONLY sin slim), 
@@ -1523,6 +1546,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             },
             "total_pick": {"side": total_side, "selection": total_sel},
             "two_picks": two_picks,
+            "data_complete": data_integrity["data_complete"],
+            "missing_fields": data_integrity["missing_fields"],
             "prediction_lines_missing": prediction_lines_missing,
             "lines_recomputed_from_market": lines_recomputed,
             "display_probabilities": {
@@ -1550,6 +1575,8 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
                     _side_sel if _side_sel in ("home", "away") else ("home" if _side_ui.get("market") == "tt_home" else "away"),
                 ),
                 "ev_pct": _side_ui.get("ev_pct"),
+                "data_complete": _side_ui.get("data_complete"),
+                "pick_status": _side_ui.get("pick_status"),
             }
         # Fetch injuries for this game
         injuries = db.get_latest_injuries(gid)
@@ -1563,22 +1590,10 @@ def get_games_for_date(db: Database, game_date: str) -> List[Dict[str, Any]]:
             game_dict["injury_count"] = 0
         
         # B2B detection - calculate rest days and B2B status
-        from datetime import date
-        game_date = g["game_date"]
-        for prefix, abbr in [("home", g["home_abbr"]), ("away", g["away_abbr"])]:
-            previous = conn.execute(
-                "SELECT MAX(game_date) d FROM games WHERE game_date<? AND status='Final' "
-                "AND (home_abbr=? OR away_abbr=?)",
-                (game_date, abbr, abbr),
-            ).fetchone()
-            rest_days = None
-            is_b2b = 0
-            if previous and previous["d"]:
-                rest = max(0, (date.fromisoformat(game_date) - date.fromisoformat(previous["d"])).days - 1)
-                rest_days = rest
-                is_b2b = int(rest == 0)
+        for prefix in ("home", "away"):
+            rest_days = rest_by_prefix[prefix]
             game_dict[f"{prefix}_rest_days"] = rest_days
-            game_dict[f"{prefix}_b2b"] = is_b2b
+            game_dict[f"{prefix}_b2b"] = int(rest_days == 0) if rest_days is not None else 0
         
         # H2H - last 5 head-to-head matchups
         h2h_rows = conn.execute(
@@ -2712,7 +2727,12 @@ class Dashboard:
             # predictions, y el análisis RO de /api/state no la guarda
             # (upsert_prediction es no-op en el adaptador read-only).
             if not READ_ONLY:
-                for _g in self.db.get_games(today_iso, days=1):
+                for _g in _dedupe_games(
+                    self.db.get_games(
+                        (today_local - timedelta(days=1)).isoformat(), days=3
+                    ),
+                    {today_iso},
+                ):
                     if str(_g.get("status") or "").lower() not in ("scheduled", "pre", "pregame"):
                         continue
                     if self.db.get_prediction(str(_g["game_id"])):
@@ -2723,8 +2743,15 @@ class Dashboard:
                         LOG.debug("No se pudo persistir predicción de %s: %s", _g.get("game_id"), exc)
             if not self.db.get_daily_top3(today_iso):
                 # Calcular Top 3 de juegos programados de hoy
-                today_games = [g for g in self.db.get_games(today_iso, days=1)
-                               if str(g.get("status") or "").lower() in ("scheduled", "pre", "pregame")]
+                today_games = [
+                    g for g in _dedupe_games(
+                        self.db.get_games(
+                            (today_local - timedelta(days=1)).isoformat(), days=3
+                        ),
+                        {today_iso},
+                    )
+                    if str(g.get("status") or "").lower() in ("scheduled", "pre", "pregame")
+                ]
                 if today_games:
                     ro = _get_ro_adapter()
                     top3_picks = []
@@ -2844,7 +2871,9 @@ class Dashboard:
             return cached
 
         self.request_refresh()
-        games = self.db.get_games(start.isoformat(), days=days)
+        games = self.db.get_games(
+            (start - timedelta(days=1)).isoformat(), days=days + 2
+        )
         # Overlay en vivo (solo lectura): actualiza marcador/estado sin tocar la
         # BD para ver resultados en directo y liquidar picks de juegos que
         # terminaron después del snapshot horneado.
@@ -2868,7 +2897,10 @@ class Dashboard:
                     }
                 merged.append(game)
             games = merged
-        games = _dedupe_games(games)
+        allowed_dates = {
+            (start + timedelta(days=offset)).isoformat() for offset in range(days)
+        }
+        games = _dedupe_games(games, allowed_dates)
         selected_id = _first(query, "game_id")
         selected = next((game for game in games if game["game_id"] == selected_id), None)
         if selected is None and games:
@@ -2917,9 +2949,26 @@ class Dashboard:
             for c in cards
             if str(c.get("status") or "").lower() in ("live", "in_progress", "in progress", "progress")
         ]
+        complete_game_ids = {
+            str(card.get("game_id"))
+            for card in cards
+            if card.get("data_complete") is True
+        }
+        daily_top3 = [
+            pick for pick in (self.db.get_daily_top3(start.isoformat()) or [])
+            if str(pick.get("game_id") or "") in complete_game_ids
+        ]
+        daily_parlay = self.db.get_daily_parlay(start.isoformat()) or {}
+        for parlay_key in ("parley_3", "parley_6"):
+            daily_parlay[parlay_key] = [
+                leg for leg in (daily_parlay.get(parlay_key) or [])
+                if str(leg.get("game_id") or "") in complete_game_ids
+            ]
+        freshness = _data_freshness(self.db)
         return {
             "app_name": APP_NAME,
             "date": start.isoformat(),
+            **freshness,
             "days": days,
             "games": cards,
             "live_games": live_games,
@@ -2931,6 +2980,8 @@ class Dashboard:
                 "last_sync": self.db.get_meta("last_live_sync"),
                 "sources": self.db.get_meta("last_live_sources", []),
                 "error": self._refresh_error or self.db.get_meta("last_live_error"),
+                "age_hours": freshness["age_hours"],
+                "stale_sources": freshness["stale_sources"],
             },
             "performance": _json_safe(report),
             "daily_learning": _json_safe(
@@ -2940,8 +2991,8 @@ class Dashboard:
             "parlays": _json_safe(self.db.get_parlays(20)),
             "weights": _json_safe(self.db.get_active_weights()),
             "training_samples": self.db.count_training_samples(),
-            "daily_top3": _json_safe(self.db.get_daily_top3(start.isoformat())),
-            "daily_parlay": _json_safe(self.db.get_daily_parlay(start.isoformat())),
+            "daily_top3": _json_safe(daily_top3),
+            "daily_parlay": _json_safe(daily_parlay),
         }
 
     def save_injury(self, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -3449,33 +3500,50 @@ def _sanitize_probs(probs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def _dedupe_games(games: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Keep ESPN numeric event IDs; discard synthetic legacy team/date aliases."""
-    winners: Dict[tuple, Dict[str, Any]] = {}
-    for game in games:
-        key = (
-            str(game.get("game_date") or ""),
-            tuple(sorted((str(game.get("home_abbr") or ""), str(game.get("away_abbr") or "")))),
-        )
-        if not all(key):
+def _dedupe_games(
+    games: List[Dict[str, Any]], target_dates: Optional[set[str]] = None
+) -> List[Dict[str, Any]]:
+    """Keep canonical ESPN games grouped by their configured local date."""
+    return canonical_nba_games(games, target_dates)
+
+
+def _data_freshness(db: Database) -> Dict[str, Any]:
+    from tzutil import get_tz, parse_instant_utc
+
+    now_utc = datetime.now(timezone.utc)
+    timestamps: Dict[str, Any] = {
+        "sync": db.get_meta("last_live_sync"),
+    }
+    for source, table, column in (
+        ("schedule", "games", "updated_at"),
+        ("odds", "market_lines", "updated_at"),
+        ("injuries", "injuries_log", "snapshot_ts"),
+        ("statistics", "team_stats", "updated_at"),
+    ):
+        try:
+            row = db.query_one(f"SELECT MAX({column}) AS updated_at FROM {table}")
+        except sqlite3.Error:
+            LOG.exception("No se pudo leer frescura de %s", source)
+            row = None
+        timestamps[source] = row.get("updated_at") if row else None
+
+    ages = []
+    stale_sources = []
+    for source, raw_timestamp in timestamps.items():
+        instant = parse_instant_utc(raw_timestamp)
+        if instant is None:
+            stale_sources.append(source)
             continue
-        candidate = winners.get(key)
-        game_id = str(game.get("game_id") or "")
-        if candidate is None:
-            winners[key] = game
-            continue
-        candidate_id = str(candidate.get("game_id") or "")
-        candidate_numeric = candidate_id.isdigit()
-        candidate_numeric = candidate_numeric
-        if game_id.isdigit() and not candidate_numeric:
-            winners[key] = game
-    ordered = list(winners.values())
-    ordered.sort(key=lambda g: (
-        str(g.get("game_date") or ""),
-        str(g.get("start_time") or "99:99"),
-        str(g.get("game_id") or ""),
-    ))
-    return ordered
+        age_hours = max((now_utc - instant).total_seconds() / 3600.0, 0.0)
+        ages.append(age_hours)
+        if age_hours > 6.0:
+            stale_sources.append(source)
+    return {
+        "generated_at": datetime.now(get_tz()).isoformat(timespec="seconds"),
+        "age_hours": round(max(ages), 2) if ages else None,
+        "stale_sources": sorted(stale_sources),
+        "source_timestamps": timestamps,
+    }
 
 
 def _two_picks_with_results(
@@ -4006,6 +4074,8 @@ def _game_card(
         "home_out_count": int(projection.get("home_out_count") or 0),
         "away_out_count": int(projection.get("away_out_count") or 0),
         "high_injury_uncertainty": bool(projection.get("high_injury_uncertainty")),
+        "data_complete": (analysis.get("data_integrity") or {}).get("data_complete"),
+        "missing_fields": (analysis.get("data_integrity") or {}).get("missing_fields", []),
         "odds_ml_home": next((r.get("odds") for r in markets if r.get("key") == "ml:home"), None),
         "odds_ml_away": next((r.get("odds") for r in markets if r.get("key") == "ml:away"), None),
         "odds_spread_home": next((r.get("odds") for r in markets if r.get("key") == "spread:home"), None),

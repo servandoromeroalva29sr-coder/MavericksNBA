@@ -288,18 +288,22 @@ class TestStoredSnapshotLiveGames:
             assert atl["total_pick"]["side"] == "Under"
             assert atl["total_odds"] == "-110"
             assert atl["best_side"]["odds"] == "+149"
-            assert atl["best_side"]["ev_pct"] == pytest.approx(1.5)
+            assert atl["data_complete"] is False
+            assert atl["best_side"]["ev_pct"] is None
+            assert atl["best_side"]["pick_status"].startswith("Sin base")
             picks = {p["market"]: p for p in atl["two_picks"]}
             total_p = picks["total"]
             side_p = picks["ml"]
             assert total_p["selection"] == "under"
             assert total_p["line"] == 234.5
             assert total_p["odds"] == pytest.approx(1.91)
-            assert total_p["ev_pct"] == pytest.approx(9.5)
+            assert total_p["ev_pct"] is None
+            assert total_p["pick_status"].startswith("Sin base")
             assert side_p["selection"] == "away"
             assert side_p["line"] is None
             assert side_p["odds"] == pytest.approx(2.49)
-            assert side_p["ev_pct"] == pytest.approx(1.5)
+            assert side_p["ev_pct"] is None
+            assert side_p["pick_status"].startswith("Sin base")
             assert side_p["label"] == "ATL"
 
             game_row = db.get_game("401910132")
@@ -310,11 +314,9 @@ class TestStoredSnapshotLiveGames:
             assert card["total_pick"]["side"] == "Under"
             assert card["total_odds"] == pytest.approx(1.91)
             assert card["spread_away_odds"] == pytest.approx(1.89)
-            apicks = {p["market"]: p for p in card["two_picks"]}
-            assert apicks["total"]["ev_pct"] == pytest.approx(6.6)
-            assert apicks["ml"]["odds"] == pytest.approx(2.49)
-            assert apicks["ml"]["ev_pct"] == pytest.approx(2.6)
-            assert apicks["ml"]["line"] is None
+            assert card["data_complete"] is False
+            assert all(p["ev_pct"] is None for p in card["two_picks"])
+            assert all(p["pick_status"].startswith("Sin base") for p in card["two_picks"])
         finally:
             db.close()
 

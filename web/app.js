@@ -313,6 +313,8 @@
     return {
       date: snapshot.date,
       generated_at: snapshot.generated_at,
+      age_hours: snapshot.age_hours,
+      stale_sources: snapshot.stale_sources || [],
       mode: snapshot.mode,
       mobile_snapshot: true,
       read_only: true,
@@ -1045,7 +1047,7 @@
             const selectionHtml = `<span class="gc-pick-selection"><span class="gc-pick-sel-main">${esc(selMain)}</span>${selSecondary ? ` <span class="gc-pick-sel-line">${esc(selSecondary)}</span>` : ""}</span>`;
             const prob = p.prob != null ? `<span class="gc-pick-prob">Prob ${pct(p.prob, 1)}</span>` : "";
             const evCls = p.ev_pct == null ? "ev-missing" : (p.ev_pct > 0 ? "ev-pos" : "ev-neg");
-            const ev = p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV pendiente</span>`;
+            const ev = p.data_complete === false ? `<span class="gc-pick-ev ev-missing">Sin base</span>` : (p.ev_pct != null ? `<span class="gc-pick-ev ${evCls}">EV ${sgn(p.ev_pct,1,"%")}</span>` : `<span class="gc-pick-ev ev-missing">EV pendiente</span>`);
             const valueBadge = p.ev_pct != null && p.ev_pct > 5 && p.ev_pct < 15 ? `<span class="value-badge">VALUE</span>` : "";
             const reanalyzeBadge = p.reanalyze_reason ? `<span class="reanalyze-badge" title="${esc(String(p.reanalyze_reason))}">Reanalizado</span>` : "";
             const reason = p.reason ? `<span class="gc-pick-reason">${esc(p.reason)}</span>` : "";
@@ -2495,15 +2497,21 @@
     if (!el) return;
     const mode = data?.mode || "";
     const gen = data?.generated_at || null;
+    const sourceAge = data?.age_hours == null ? NaN : Number(data.age_hours);
+    const staleSources = Array.isArray(data?.stale_sources) ? data.stale_sources : [];
     let label = "Desconocido";
     let cls = "freshness-unknown";
     if (gen) {
       try {
         const d = new Date(gen.replace("Z", "+00:00"));
         const now = new Date();
-        const hours = (now - d) / (1000 * 60 * 60);
+        const generatedHours = (now - d) / (1000 * 60 * 60);
+        const hours = Number.isFinite(sourceAge) ? sourceAge : generatedHours;
         const absHours = Math.abs(hours);
-        if (absHours <= 6) {
+        if (staleSources.length) {
+          label = `Desfasado (${hours.toFixed(1)}h)`;
+          cls = "freshness-stale";
+        } else if (absHours <= 6) {
           label = `Fresco (${hours.toFixed(1)}h)`;
           cls = "freshness-fresh";
         } else if (absHours <= 12) {
@@ -2514,7 +2522,8 @@
           cls = "freshness-stale";
         }
         const modeLabel = mode === "static_slim" ? " · solo lectura" : "";
-        el.innerHTML = `<span class="freshness-badge ${cls}" title="${label}${modeLabel}">${label}</span>`;
+        const staleLabel = staleSources.length ? ` · Fuentes antiguas: ${staleSources.join(", ")}` : "";
+        el.innerHTML = `<span class="freshness-badge ${cls}" title="${label}${modeLabel}${staleLabel}">${label}</span>`;
       } catch (e) {
         el.innerHTML = `<span class="freshness-badge freshness-unknown" title="generated_at inválido">Inválido</span>`;
       }

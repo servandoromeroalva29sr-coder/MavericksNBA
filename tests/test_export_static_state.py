@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.export_static_state import (
     ALLOWED_MARKETS,
+    _build_nba_payload,
     _check_export_health,
     export_static_state,
     FRESHNESS_THRESHOLD_HOURS,
@@ -208,6 +209,36 @@ def test_export_state_retrocompatibility_counts_preserved(tmp_path: Path) -> Non
     assert data["mode"] == "static_slim"
     assert isinstance(data.get("generated_at"), str)
     assert data["generated_at"].endswith("Z")
+    assert data.get("age_hours") is None or isinstance(data["age_hours"], float)
+    assert isinstance(data.get("stale_sources"), list)
+
+
+def test_nba_export_filters_yesterday_and_duplicate_oddsapi_rows(tmp_path: Path) -> None:
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO games VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "oddsapi_duplicate", "2026-12-27", "2026-12-27T20:00:00",
+                    None, "LAL", "BOS", "scheduled", "", None, None,
+                ),
+                (
+                    "401910123", "2026-12-27", "2026-12-27T20:00:00",
+                    None, "BOS", "LAL", "scheduled", "", None, None,
+                ),
+                (
+                    "401910124", "2026-12-27", "2026-12-27T20:00:00",
+                    "2026-12-27T02:00:00Z", "MIA", "NYK", "scheduled", "", None, None,
+                ),
+            ],
+        )
+
+    payload = _build_nba_payload(db_path, "2026-12-27")
+
+    assert [game["game_id"] for game in payload["games"]] == ["401910123"]
+    assert payload["counts"]["today_games"] == 1
 
 
 def test_export_health_consumes_sport_health_block() -> None:
@@ -280,9 +311,10 @@ def test_export_health_stale_generated_at_warning() -> None:
 def test_export_health_freshness_boundary_not_warning() -> None:
     """generated_at exactamente en el umbral (12h): no debe ser warning."""
     payload = _healthy_payload()
-    old = datetime.now(timezone.utc) - timedelta(hours=FRESHNESS_THRESHOLD_HOURS)
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(hours=FRESHNESS_THRESHOLD_HOURS)
     payload["generated_at"] = old.isoformat().replace("+00:00", "Z")
-    warnings = _check_export_health(payload, datetime.now(timezone.utc), root=ROOT)
+    warnings = _check_export_health(payload, now, root=ROOT)
     assert not any("desfasado" in w for w in warnings), warnings
 
 

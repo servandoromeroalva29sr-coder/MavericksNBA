@@ -92,3 +92,23 @@ class TestEqualWeight:
         picks = _primary_market_picks(rows, limit=2)
         assert [p["market"] for p in picks] == ["total", "ml"]
         assert all(p["odds_pending"] and p["ev_pending"] for p in picks)
+
+    def test_incomplete_data_marks_candidate_sin_base_and_clears_ev(self):
+        missing_fields = ["home.drtg", "away.l10_ortg"]
+        rows = [
+            {**_row("total", "over", 0.62, 18.4, 0.12, line=220.5),
+             "data_complete": False, "missing_fields": missing_fields},
+            {**_row("total", "under", 0.38, -20.0, -0.12, line=220.5),
+             "data_complete": False, "missing_fields": missing_fields},
+            {**_row("ml", "home", 0.64, 15.0, 0.11),
+             "data_complete": False, "missing_fields": missing_fields},
+            {**_row("ml", "away", 0.36, -20.0, -0.11),
+             "data_complete": False, "missing_fields": missing_fields},
+        ]
+
+        picks = _primary_market_picks(rows, limit=2)
+
+        assert len(picks) == 2
+        assert all(pick["pick_status"].startswith("Sin base") for pick in picks)
+        assert all(pick["ev_pct"] is None for pick in picks)
+        assert all(pick["informational"] for pick in picks)

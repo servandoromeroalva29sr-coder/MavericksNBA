@@ -42,6 +42,55 @@ from model_engine import (
 # predicción y las líneas quedan bloqueadas en su versión pre-partido.
 PRE_GAME_STATUSES = {"", "scheduled", "pre", "pregame", "postponed", "canceled"}
 
+_PICK_REQUIRED_TEAM_STATS = (
+    "drtg",
+    "l5_ortg",
+    "l5_drtg",
+    "l5_pace",
+    "l10_ortg",
+    "l10_drtg",
+    "l10_pace",
+    "rest_days",
+)
+
+
+def _data_integrity(home_stats: Dict[str, Any], away_stats: Dict[str, Any]) -> Dict[str, Any]:
+    missing_fields = [
+        f"{side}.{field}"
+        for side, stats in (("home", home_stats), ("away", away_stats))
+        for field in _PICK_REQUIRED_TEAM_STATS
+        if stats.get(field) is None or (field != "rest_days" and stats.get(field) == 0)
+    ]
+    return {
+        "data_complete": not missing_fields,
+        "missing_fields": missing_fields,
+    }
+
+
+def _apply_data_integrity(
+    integrity: Optional[Dict[str, Any]],
+    markets: List[Dict[str, Any]],
+    picks: List[Dict[str, Any]],
+) -> None:
+    if not integrity:
+        return
+    data_complete = bool(integrity.get("data_complete"))
+    missing_fields = list(integrity.get("missing_fields") or [])
+    for row in markets + picks:
+        row["data_complete"] = data_complete
+        row["missing_fields"] = missing_fields
+        if not data_complete:
+            row["ev"] = None
+            row["ev_pct"] = None
+            row["edge_novig"] = None
+            row["informational"] = True
+            row["ev_pending"] = False
+            row["pick_status"] = (
+                "Sin base · faltan " + ", ".join(missing_fields)
+                if missing_fields else "Sin base · integridad no confirmada"
+            )
+            row["alt_market_ev_pct"] = None
+
 
 def shrunk_pair(p_a: Optional[float], p_b: Optional[float],
                 odds_a: Optional[float], odds_b: Optional[float],
@@ -996,6 +1045,12 @@ def _frozen_analysis(
         fb_features: Dict[str, Any] = stored.get("features") or {}
         fb_inj_audit = _injury_audit(fb_features)
         fallback_picks = _generate_fallback_picks(game, stored, weights)
+        fb_integrity = fb_features.get("data_integrity") or {
+            "data_complete": False,
+            "missing_fields": ["integrity_metadata"],
+        }
+        if _is_pre_game(game):
+            _apply_data_integrity(fb_integrity, [], fallback_picks)
         if fb_inj_audit["high_injury_uncertainty"]:
             for _p in fallback_picks:
                 _p["injury_uncertainty"] = True
@@ -1028,6 +1083,7 @@ def _frozen_analysis(
             "stats_coverage": {},
             "injuries": [],
             "injury_audit": fb_inj_audit,
+            "data_integrity": fb_integrity if _is_pre_game(game) else None,
             "clv": _frozen_clv_summary(stored),
             "frozen": 1,
             "frozen_at": stored.get("created_at"),
@@ -1149,6 +1205,13 @@ def _frozen_analysis(
         except (TypeError, ValueError):
             continue
 
+    data_integrity = features.get("data_integrity") or {
+        "data_complete": False,
+        "missing_fields": ["integrity_metadata"],
+    }
+    if _is_pre_game(game):
+        _apply_data_integrity(data_integrity, markets, [])
+
     history = db.get_market_lines_history(str(game["game_id"]))
     consensus = db.get_market_consensus(str(game["game_id"]))
     home_injuries = [
@@ -1190,13 +1253,18 @@ def _frozen_analysis(
     if inj_audit["high_injury_uncertainty"]:
         for _p in two_picks:
             _p["injury_uncertainty"] = True
+    if _is_pre_game(game):
+        _apply_data_integrity(data_integrity, markets, two_picks)
+    picks = _clear_picks(game, projection, probs, markets, lines)
+    if _is_pre_game(game):
+        _apply_data_integrity(data_integrity, [], picks)
     return {
         "features": features,
         "projection": projection,
         "probabilities": probs,
         "markets": markets,
         "reasons": explain_projection(features, projection) if features else [],
-        "picks": _clear_picks(game, projection, probs, markets, lines),
+        "picks": picks,
         "market_summary": _market_summary(game, projection, probs, markets, lines),
         "market_analysis": _analyze_market_movements(
             history, consensus, projection, lines, odds
@@ -1206,6 +1274,7 @@ def _frozen_analysis(
         "market_lines": raw_lines,
         "covers": covers,
         "two_picks": two_picks,
+        "data_integrity": data_integrity if _is_pre_game(game) else None,
         "stats_available": bool(features.get("home") and features.get("away")),
         "prediction_lines_missing": dict(stored_missing_lines),
         "lines_recomputed_from_market": recomputed_line_markets,
@@ -2044,8 +2113,12 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
                 odds_val = None
             if odds_val is not None and odds_val > 1.0:
                 row["odds"] = round(odds_val, 2)
+    data_integrity = _data_integrity(home_stats, away_stats)
+    features["data_integrity"] = data_integrity
+    _apply_data_integrity(data_integrity, markets, [])
     reasons = explain_projection(features, projection)
     picks = _clear_picks(game, projection, probabilities, markets, lines)
+    _apply_data_integrity(data_integrity, [], picks)
     market_summary = _market_summary(game, projection, probabilities, markets, lines)
     
     # Enhanced market analysis
@@ -2068,6 +2141,7 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         _stored_two = _extract_frozen_picks(stored, game, weights)
         if _stored_two:
             _two_picks = _stored_two
+    _apply_data_integrity(data_integrity, [], _two_picks)
     _store_prediction(db, game, features, projection, probabilities, markets, lines,
                       is_frozen=1 if _is_pre_game(game) else 0,
                       frozen_source="bake" if _is_pre_game(game) else None,
@@ -2088,6 +2162,7 @@ def analyze_game(db: Any, game: Dict[str, Any], ro_adapter: Optional[_ROAdapter]
         "covers": covers,
         "market_confidence": market_factors,
         "two_picks": _two_picks,
+        "data_integrity": data_integrity,
         "stats_available": stats_available,
         "stats_coverage": {
             side: {
@@ -2891,6 +2966,8 @@ def _primary_market_picks(
         market = str(row.get("market") or "")
         if market not in {"total", "ml", "spread", "tt_home", "tt_away"}:
             return False
+        if row.get("data_complete") is False:
+            return False
         if not _valid_price(row) or not _has_pair(row):
             return False
         if market != "ml" and (not row.get("market_line") or row.get("line") is None):
@@ -2939,6 +3016,17 @@ def _primary_market_picks(
     ]
     def _informational(row: Dict[str, Any], slot: str) -> Dict[str, Any]:
         pick = {**row, "informational": True}
+        if pick.get("data_complete") is False:
+            missing = list(pick.get("missing_fields") or [])
+            pick["ev_pct"] = None
+            pick["ev"] = None
+            pick["edge_novig"] = None
+            pick["pick_status"] = (
+                "Sin base · faltan " + ", ".join(missing)
+                if missing else "Sin base · integridad no confirmada"
+            )
+            pick["ev_pending"] = False
+            return pick
         if not _valid_odds(pick):
             pick["ev_pct"] = None
             pick["odds_pending"] = True

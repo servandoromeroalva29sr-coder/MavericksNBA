@@ -14,7 +14,7 @@ import os
 import shutil
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("MAVERICKS_READ_ONLY", "1")
 
 from analytics_service import (  # noqa: E402
+    _apply_data_integrity,
     _frozen_analysis,
     _frozen_clv_summary,
     _injury_audit,
@@ -32,10 +33,13 @@ from analytics_service import (  # noqa: E402
     two_picks_from_prediction,
 )
 from config import DEFAULT_WEIGHTS, local_today  # noqa: E402
+from nba_schedule import canonical_nba_games  # noqa: E402
+from tzutil import parse_instant_utc  # noqa: E402
 
 ALLOWED_MARKETS = {"total", "ml", "spread", "tt_home", "tt_away"}
 MAX_STATE_BYTES = 5 * 1024 * 1024  # 5 MB
 FRESHNESS_THRESHOLD_HOURS = 12  # Umbral razonable de desfaso de generated_at
+SOURCE_STALE_HOURS = 6
 SYNC_FILES = ("manifest.json", "sw.js")
 SYNC_ASSETS = ("mavericks-icon.png", "mavericks-logo.png", "mavericks-logo.svg", "favicon.png")
 
@@ -133,10 +137,15 @@ def _sanitize_pick(pick: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "odds": odds_val,
         "ev_pct": ev_val,
         "odds_pending": odds_val is None or bool(pick.get("odds_pending")),
-        "ev_pending": ev_val is None or bool(pick.get("ev_pending")),
+        "ev_pending": (
+            False if pick.get("data_complete") is False
+            else ev_val is None or bool(pick.get("ev_pending"))
+        ),
         "informational": bool(pick.get("informational")),
         "injury_uncertainty": bool(pick.get("injury_uncertainty")),
         "pick_status": pick.get("pick_status"),
+        "data_complete": pick.get("data_complete"),
+        "missing_fields": list(pick.get("missing_fields") or []),
         "frozen": bool(is_frozen),
         "is_frozen": is_frozen,
         "result": pick.get("result"),
@@ -162,16 +171,23 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
         if not _table_exists(conn, "games"):
             return {"available": True, "date": target_date, "games": [], "counts": {"games": total_games, "predictions": total_preds}}
 
+        target_day = date.fromisoformat(target_date)
+        date_start = (target_day - timedelta(days=1)).isoformat()
+        date_end = (target_day + timedelta(days=1)).isoformat()
         rows = conn.execute(
-            "SELECT * FROM games WHERE game_date=? ORDER BY start_time_utc, start_time, game_id",
-            (target_date,),
+            "SELECT * FROM games WHERE game_date BETWEEN ? AND ? "
+            "AND game_id NOT LIKE 'oddsapi_%' "
+            "ORDER BY start_time_utc, start_time, game_id",
+            (date_start, date_end),
         ).fetchall()
+        games_for_date = canonical_nba_games(
+            [dict(row) for row in rows], {target_date}
+        )
 
         reader = _SlimROReader(conn)
         has_preds = _table_exists(conn, "predictions")
         games_out: List[Dict[str, Any]] = []
-        for r in rows:
-            game = dict(r)
+        for game in games_for_date:
             gid = str(game.get("game_id") or "")
             stored: Optional[Dict[str, Any]] = None
             if has_preds:
@@ -186,6 +202,10 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
                 "total_out_count": 0,
                 "high_injury_uncertainty": False,
             }
+            data_integrity: Dict[str, Any] = {
+                "data_complete": False,
+                "missing_fields": ["prediction_missing"],
+            }
             clv: Dict[str, Any] = _frozen_clv_summary({})
             is_frozen = 0
 
@@ -194,12 +214,18 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
                 try:
                     analysis = _frozen_analysis(reader, game, stored, DEFAULT_WEIGHTS)
                     raw_picks = analysis.get("two_picks") or []
+                    data_integrity = analysis.get("data_integrity") or data_integrity
                     injury_audit = analysis.get("injury_audit") or _injury_audit(stored.get("features") or {})
                     clv = analysis.get("clv") or _frozen_clv_summary(stored)
                 except Exception:
                     raw_picks = two_picks_from_prediction(
                         stored, game.get("home_abbr"), game.get("away_abbr"), weights=DEFAULT_WEIGHTS
                     )
+                    data_integrity = stored.get("features", {}).get("data_integrity") or {
+                        "data_complete": False,
+                        "missing_fields": ["integrity_metadata"],
+                    }
+                    _apply_data_integrity(data_integrity, [], raw_picks)
                     injury_audit = _injury_audit(stored.get("features") or {})
                     clv = _frozen_clv_summary(stored, reader.get_market_lines(gid), reader.get_market_lines_history(gid))
 
@@ -226,6 +252,9 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
                 "is_frozen": is_frozen,
                 "two_picks": two_picks[:2],
                 "injury_audit": injury_audit,
+                "data_integrity": data_integrity,
+                "data_complete": data_integrity.get("data_complete"),
+                "missing_fields": data_integrity.get("missing_fields", []),
                 "clv": clv,
             })
 
@@ -239,6 +268,64 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
                 "today_games": len(games_out),
                 "today_picks": sum(len(g["two_picks"]) for g in games_out),
             },
+        }
+    finally:
+        conn.close()
+
+
+def _source_freshness(nba_db: Path, now_utc: datetime) -> Dict[str, Any]:
+    if not nba_db.exists():
+        return {
+            "age_hours": None,
+            "stale_sources": ["sync", "schedule", "odds", "injuries", "statistics"],
+            "source_timestamps": {},
+        }
+    conn = _ro_connect(nba_db)
+    try:
+        timestamps: Dict[str, Any] = {}
+        sources = {
+            "sync": ("settings_meta", None),
+            "schedule": ("games", "updated_at"),
+            "odds": ("market_lines", "updated_at"),
+            "injuries": ("injuries_log", "snapshot_ts"),
+            "statistics": ("team_stats", "updated_at"),
+        }
+        for source, (table, column) in sources.items():
+            timestamp = None
+            if _table_exists(conn, table):
+                if column is None:
+                    row = conn.execute(
+                        "SELECT value FROM settings_meta WHERE key='last_live_sync'"
+                    ).fetchone()
+                    if row:
+                        try:
+                            timestamp = json.loads(row[0])
+                        except (TypeError, ValueError):
+                            timestamp = row[0]
+                else:
+                    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                    if column in columns:
+                        row = conn.execute(
+                            f"SELECT MAX({column}) FROM {table}"
+                        ).fetchone()
+                        timestamp = row[0] if row else None
+            timestamps[source] = timestamp
+
+        ages: List[float] = []
+        stale_sources: List[str] = []
+        for source, timestamp in timestamps.items():
+            instant = parse_instant_utc(timestamp)
+            if instant is None:
+                stale_sources.append(source)
+                continue
+            age_hours = max((now_utc - instant).total_seconds() / 3600.0, 0.0)
+            ages.append(age_hours)
+            if age_hours > SOURCE_STALE_HOURS:
+                stale_sources.append(source)
+        return {
+            "age_hours": round(max(ages), 2) if ages else None,
+            "stale_sources": sorted(stale_sources),
+            "source_timestamps": timestamps,
         }
     finally:
         conn.close()
@@ -497,10 +584,13 @@ def export_static_state(
         "football": _sport_health_block(football_summary, "football"),
     }
 
+    generated_at = datetime.now(timezone.utc)
+    freshness = _source_freshness(root / "nba_slim.db", generated_at)
     payload: Dict[str, Any] = {
         "schema_version": "3.0-static",
         "mode": "static_slim",
-        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "generated_at": generated_at.isoformat().replace("+00:00", "Z"),
+        **freshness,
         "date": nba_payload["date"],
         "nba": nba_payload,
         "nhl": nhl_summary,
@@ -520,8 +610,7 @@ def export_static_state(
         sync_static_assets(root / "web", root / "docs")
 
     # Chequeos de salud no destructivos (warnings en stdout, no rompen el JSON)
-    now_utc = datetime.now(timezone.utc)
-    health_warnings = _check_export_health(payload, now_utc, root=root)
+    health_warnings = _check_export_health(payload, generated_at, root=root)
     for w in health_warnings:
         print(w, file=sys.stderr)
 
