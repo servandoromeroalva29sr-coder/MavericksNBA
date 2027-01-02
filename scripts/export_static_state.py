@@ -26,6 +26,8 @@ os.environ.setdefault("MAVERICKS_READ_ONLY", "1")
 
 from analytics_service import (  # noqa: E402
     _apply_data_integrity,
+    _apply_freshness_integrity,
+    _apply_playability_gate,
     _frozen_analysis,
     _frozen_clv_summary,
     _injury_audit,
@@ -136,6 +138,7 @@ def _sanitize_pick(pick: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "prob": prob_val,
         "odds": odds_val,
         "ev_pct": ev_val,
+        "edge_novig": pick.get("edge_novig"),
         "odds_pending": odds_val is None or bool(pick.get("odds_pending")),
         "ev_pending": (
             False if pick.get("data_complete") is False
@@ -226,6 +229,7 @@ def _build_nba_payload(nba_db: Path, target_date: str) -> Dict[str, Any]:
                         "missing_fields": ["integrity_metadata"],
                     }
                     _apply_data_integrity(data_integrity, [], raw_picks)
+                    _apply_playability_gate(raw_picks)
                     injury_audit = _injury_audit(stored.get("features") or {})
                     clv = _frozen_clv_summary(stored, reader.get_market_lines(gid), reader.get_market_lines_history(gid))
 
@@ -549,7 +553,25 @@ def export_static_state(
     output_path: Optional[Path] = None,
 ) -> Path:
     date_str = str(target_date or local_today())
+    generated_at = datetime.now(timezone.utc)
+    freshness = _source_freshness(root / "nba_slim.db", generated_at)
     nba_payload = _build_nba_payload(root / "nba_slim.db", date_str)
+    for game in nba_payload.get("games") or []:
+        integrity = _apply_freshness_integrity(
+            game.get("data_integrity") or {
+                "data_complete": bool(game.get("data_complete")),
+                "missing_fields": game.get("missing_fields") or [],
+            },
+            freshness,
+            SOURCE_STALE_HOURS,
+        )
+        game["data_integrity"] = integrity
+        game["data_complete"] = integrity["data_complete"]
+        game["missing_fields"] = integrity["missing_fields"]
+        if not integrity["data_complete"]:
+            _apply_data_integrity(integrity, [], game.get("two_picks") or [])
+        else:
+            _apply_playability_gate(game.get("two_picks") or [])
     nhl_summary = _summarize_sport_db(root / "nhl_slim.db", "nhl_games", "nhl_predictions")
     football_summary = _summarize_sport_db(root / "football_slim.db", "matches", "prediction_snapshots")
 
@@ -584,8 +606,6 @@ def export_static_state(
         "football": _sport_health_block(football_summary, "football"),
     }
 
-    generated_at = datetime.now(timezone.utc)
-    freshness = _source_freshness(root / "nba_slim.db", generated_at)
     payload: Dict[str, Any] = {
         "schema_version": "3.0-static",
         "mode": "static_slim",

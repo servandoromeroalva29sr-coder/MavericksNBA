@@ -7,7 +7,12 @@ import pytest
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from analytics_service import _primary_market_picks, _pick_support_score  # noqa: E402
+from analytics_service import (  # noqa: E402
+    _apply_playability_gate,
+    _feature_data_integrity,
+    _primary_market_picks,
+    _pick_support_score,
+)
 
 
 def _row(market, selection, prob, ev, edge, delta=None, line=None, odds=1.91):
@@ -21,6 +26,39 @@ def _row(market, selection, prob, ev, edge, delta=None, line=None, odds=1.91):
 
 
 class TestEqualWeight:
+    def test_feature_metrics_can_establish_integrity_without_metadata(self):
+        required = (
+            "ortg", "drtg", "net_rtg", "pace", "recent_ortg", "recent_drtg",
+            "recent_pace", "rest", "efg_pct", "tov_pct", "orb_pct", "ft_rate",
+        )
+        team_stats = {field: 1.0 for field in required}
+        team_stats.update({"net_rtg": 0.0, "rest": 0.0, "injuries": []})
+        features = {"home": dict(team_stats), "away": dict(team_stats)}
+
+        assert _feature_data_integrity(features)["data_complete"] is True
+
+        del features["away"]["drtg"]
+        integrity = _feature_data_integrity(features)
+        assert integrity["data_complete"] is False
+        assert "away.drtg" in integrity["missing_fields"]
+
+    def test_playability_requires_three_percent_ev_and_devig_edge(self):
+        rows = [
+            {"ev_pct": 5.0, "edge_novig": 0.029},
+            {"ev_pct": 2.9, "edge_novig": 0.08},
+            {"ev_pct": 3.0, "edge_novig": 0.03},
+            {"ev_pct": 5.0, "edge_novig": None},
+            {"ev_pct": 5.0, "edge_novig": 0.08, "injury_uncertainty": True},
+        ]
+
+        _apply_playability_gate(rows)
+
+        assert [row.get("informational", False) for row in rows] == [True, True, False, True, True]
+        assert rows[0]["pick_status"] == "Sin base · edge devig menor a 3.0%"
+        assert rows[1]["pick_status"] == "Sin base · EV menor a +3.0%"
+        assert rows[3]["pick_status"] == "Sin base · edge devig no disponible"
+        assert rows[4]["pick_status"] == "Sin base · incertidumbre de alineación"
+
     def test_support_score_ignores_model_delta(self):
         ml = _row("ml", "home", 0.60, 10.0, 0.08)
         spread = _row("spread", "home", 0.60, 10.0, 0.08, delta=8.0, line=-3.5)

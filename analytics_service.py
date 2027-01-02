@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import copy
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -67,6 +68,73 @@ def _data_integrity(home_stats: Dict[str, Any], away_stats: Dict[str, Any]) -> D
     }
 
 
+def _apply_freshness_integrity(
+    integrity: Optional[Dict[str, Any]],
+    freshness: Dict[str, Any],
+    max_age_hours: float = 6.0,
+) -> Dict[str, Any]:
+    result = dict(integrity or {})
+    missing = list(result.get("missing_fields") or [])
+    age = freshness.get("age_hours")
+    stale_sources = sorted(set(freshness.get("stale_sources") or []))
+    stale = age is None or float(age) > max_age_hours or bool(stale_sources)
+    if stale:
+        if age is None:
+            missing.append("data_age_unknown")
+        elif float(age) > max_age_hours:
+            missing.append(f"data_age_over_{max_age_hours:g}h")
+        missing.extend(f"stale_source:{source}" for source in stale_sources)
+    result["missing_fields"] = sorted(set(missing))
+    result["data_complete"] = bool(result.get("data_complete")) and not stale and not missing
+    return result
+
+
+_PICK_REQUIRED_FEATURE_FIELDS = (
+    "ortg",
+    "drtg",
+    "net_rtg",
+    "pace",
+    "recent_ortg",
+    "recent_drtg",
+    "recent_pace",
+    "rest",
+    "efg_pct",
+    "tov_pct",
+    "orb_pct",
+    "ft_rate",
+)
+
+
+def _feature_data_integrity(
+    features: Dict[str, Any],
+    base: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    source = base if isinstance(base, dict) else features.get("data_integrity")
+    if not isinstance(source, dict):
+        source = {"data_complete": True, "missing_fields": []}
+    missing = list(source.get("missing_fields") or [])
+    for side in ("home", "away"):
+        stats = features.get(side) if isinstance(features.get(side), dict) else {}
+        for field in _PICK_REQUIRED_FEATURE_FIELDS:
+            value = stats.get(field)
+            if value is None or (field not in {"net_rtg", "rest"} and value == 0):
+                missing.append(f"{side}.{field}")
+
+    injury_audit = _injury_audit(features)
+    for player in injury_audit["uncertain_players"]:
+        missing.append(
+            f"injury_status:{player['team_abbr']}:{player['player_name']}"
+        )
+
+    missing = sorted(set(missing))
+    return {
+        **source,
+        "data_complete": bool(source.get("data_complete")) and not missing,
+        "missing_fields": missing,
+        "lineup_uncertainty": bool(injury_audit["lineup_uncertainty"]),
+    }
+
+
 def _apply_data_integrity(
     integrity: Optional[Dict[str, Any]],
     markets: List[Dict[str, Any]],
@@ -90,6 +158,33 @@ def _apply_data_integrity(
                 if missing_fields else "Sin base · integridad no confirmada"
             )
             row["alt_market_ev_pct"] = None
+
+
+def _apply_playability_gate(rows: List[Dict[str, Any]]) -> None:
+    for row in rows:
+        if row.get("data_complete") is False or row.get("informational"):
+            continue
+        if row.get("injury_uncertainty"):
+            row["informational"] = True
+            row["pick_status"] = "Sin base · incertidumbre de alineación"
+            continue
+        try:
+            ev_pct = float(row.get("ev_pct"))
+        except (TypeError, ValueError):
+            continue
+        if ev_pct < 3.0:
+            reason = "EV menor a +3.0%"
+        else:
+            try:
+                edge_novig = float(row.get("edge_novig"))
+            except (TypeError, ValueError):
+                reason = "edge devig no disponible"
+            else:
+                if edge_novig >= 0.03:
+                    continue
+                reason = "edge devig menor a 3.0%"
+        row["informational"] = True
+        row["pick_status"] = f"Sin base · {reason}"
 
 
 def shrunk_pair(p_a: Optional[float], p_b: Optional[float],
@@ -943,11 +1038,41 @@ def _injury_audit(features: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(i, dict) and (str(i.get("status") or "").lower() == "out" or bool(i.get("manual")))
     )
     total_out = _h_out + _a_out
+    uncertain_players = []
+    for side, team_abbr in (
+        ("home", str((_h_feat or {}).get("abbr") or "")),
+        ("away", str((_a_feat or {}).get("abbr") or "")),
+    ):
+        team_features = _h_feat if side == "home" else _a_feat
+        for injury in team_features.get("injuries") or []:
+            if not isinstance(injury, dict):
+                continue
+            status = str(injury.get("status") or "").strip().lower().replace("_", "-")
+            if status not in {"day-to-day", "questionable", "doubtful", "gtd"}:
+                continue
+            try:
+                impact = float(injury.get("impact_pts") or 0)
+            except (TypeError, ValueError):
+                impact = 0.0
+            if not (
+                injury.get("is_key_player")
+                or impact >= 1.0
+                or float(injury.get("minutes_share") or 0) >= 0.08
+            ):
+                continue
+            uncertain_players.append({
+                "team_abbr": str(injury.get("team_abbr") or team_abbr),
+                "player_name": str(injury.get("player_name") or "unknown"),
+                "status": status,
+                "impact_pts": impact,
+            })
     return {
         "home_out_count": _h_out,
         "away_out_count": _a_out,
         "total_out_count": total_out,
         "high_injury_uncertainty": (total_out >= 6) or (_h_out >= 4) or (_a_out >= 4),
+        "lineup_uncertainty": bool(uncertain_players),
+        "uncertain_players": uncertain_players,
     }
 
 
@@ -1040,18 +1165,17 @@ def _frozen_analysis(
     weights: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Devuelve el análisis pre-partido guardado, sin recalcular con el juego en vivo."""
+    pre_game = _is_pre_game(game)
     # Si el partido está en vivo/sin snapshot, generar picks de fallback inmediatamente
     if _need_fallback_picks(game, stored):
         fb_features: Dict[str, Any] = stored.get("features") or {}
         fb_inj_audit = _injury_audit(fb_features)
         fallback_picks = _generate_fallback_picks(game, stored, weights)
-        fb_integrity = fb_features.get("data_integrity") or {
-            "data_complete": False,
-            "missing_fields": ["integrity_metadata"],
-        }
+        fb_integrity = _feature_data_integrity(fb_features)
         if _is_pre_game(game):
             _apply_data_integrity(fb_integrity, [], fallback_picks)
-        if fb_inj_audit["high_injury_uncertainty"]:
+            _apply_playability_gate(fallback_picks)
+        if fb_inj_audit["high_injury_uncertainty"] or fb_inj_audit["lineup_uncertainty"]:
             for _p in fallback_picks:
                 _p["injury_uncertainty"] = True
         return {
@@ -1106,7 +1230,35 @@ def _frozen_analysis(
         "home_pts": float(stored.get("home_pts") or 0),
         "away_pts": float(stored.get("away_pts") or 0),
     }
-    features: Dict[str, Any] = stored.get("features") or {}
+    features: Dict[str, Any] = copy.deepcopy(stored.get("features") or {})
+    get_latest_injuries = getattr(db, "get_latest_injuries", None)
+    if pre_game and callable(get_latest_injuries):
+        for injury in get_latest_injuries(str(game["game_id"])) or []:
+            team_abbr = normalize_abbr(injury.get("team_abbr"))
+            side = (
+                "home" if team_abbr == normalize_abbr(game.get("home_abbr"))
+                else "away" if team_abbr == normalize_abbr(game.get("away_abbr"))
+                else None
+            )
+            if side is None:
+                continue
+            team_features = features.setdefault(side, {})
+            injury_rows = team_features.setdefault("injuries", [])
+            name = normalize_player_name(injury.get("player_name") or "")
+            existing = next(
+                (
+                    row for row in injury_rows
+                    if isinstance(row, dict)
+                    and normalize_player_name(row.get("player_name") or "") == name
+                ),
+                None,
+            )
+            if existing is None:
+                injury_rows.append(dict(injury))
+            else:
+                for key, value in injury.items():
+                    if value is not None:
+                        existing[key] = value
     inj_audit = _injury_audit(features)
     projection["home_out_count"] = inj_audit["home_out_count"]
     projection["away_out_count"] = inj_audit["away_out_count"]
@@ -1132,13 +1284,17 @@ def _frozen_analysis(
     # (partido liquidado sin guardar spread/total en `predictions`) aunque
     # `market_lines` sí la tenga (fuente real, congelada pre-partido). Se
     # reconstruye desde `market_lines` para no mostrar "Sin línea" espurio.
-    raw_market_lines = db.get_market_lines(str(game["game_id"])) or {}
+    raw_market_lines = db.get_market_lines(str(game["game_id"])) or {} if pre_game else {}
     if raw_market_lines:
         fallback_lines, fallback_odds = _market_inputs(raw_market_lines)
         for line_key, line_value in fallback_lines.items():
-            lines.setdefault(line_key, line_value)
+            lines[line_key] = line_value
         for odds_key, odds_value in fallback_odds.items():
-            odds.setdefault(odds_key, odds_value)
+            try:
+                if float(odds_value.get("odds")) > 1.0:
+                    odds[odds_key] = odds_value
+            except (TypeError, ValueError):
+                continue
 
     # Base recalculada con las líneas disponibles (incluidas las de market_lines
     # cuando faltaban en predictions). Luego se restauran las probabilidades
@@ -1146,33 +1302,6 @@ def _frozen_analysis(
     # línea guardada era NULL, la probabilidad almacenada pudo calcularse con
     # una línea sugerida por el modelo y quedaba artificialmente cerca de 50%.
     probs = market_probabilities(projection, lines, weights, odds=odds)
-    _missing_by_prob_key = {
-        "spread_home": stored_missing_lines["spread_home"],
-        "spread_away": stored_missing_lines["spread_home"],
-        "over": stored_missing_lines["total"],
-        "under": stored_missing_lines["total"],
-        "home_tt_over": stored_missing_lines["home_tt"],
-        "home_tt_under": stored_missing_lines["home_tt"],
-        "away_tt_over": stored_missing_lines["away_tt"],
-        "away_tt_under": stored_missing_lines["away_tt"],
-    }
-    for prob_key, column in (
-        ("ml_home", "prob_home_ml"),
-        ("ml_away", "prob_away_ml"),
-        ("spread_home", "prob_home_spread"),
-        ("spread_away", "prob_away_spread"),
-        ("over", "prob_over"),
-        ("under", "prob_under"),
-        ("home_tt_over", "prob_home_tt_over"),
-        ("home_tt_under", "prob_home_tt_under"),
-        ("away_tt_over", "prob_away_tt_over"),
-        ("away_tt_under", "prob_away_tt_under"),
-    ):
-        if _missing_by_prob_key.get(prob_key):
-            continue
-        value = stored.get(column)
-        if value is not None:
-            probs[prob_key] = float(value)
     recomputed_line_markets = [
         key for key, missing in stored_missing_lines.items()
         if missing and lines.get(key) is not None
@@ -1185,32 +1314,13 @@ def _frozen_analysis(
     markets = _team_named_market_rows(
         game, build_market_rows(projection, probs, odds, weights)
     )
-    stored_ev = stored.get("ev") or {}
-    for row in markets:
-        _market_name = row.get("market")
-        _line_missing = (
-            (_market_name == "spread" and stored_missing_lines["spread_home"])
-            or (_market_name == "total" and stored_missing_lines["total"])
-            or (_market_name == "tt_home" and stored_missing_lines["home_tt"])
-            or (_market_name == "tt_away" and stored_missing_lines["away_tt"])
-        )
-        if _line_missing:
-            continue
-        value = stored_ev.get(row.get("key"))
-        if value is None:
-            continue
-        try:
-            row["ev"] = float(value)
-            row["ev_pct"] = float(value) * 100.0
-        except (TypeError, ValueError):
-            continue
-
-    data_integrity = features.get("data_integrity") or {
-        "data_complete": False,
-        "missing_fields": ["integrity_metadata"],
-    }
+    if inj_audit["high_injury_uncertainty"] or inj_audit["lineup_uncertainty"]:
+        for market_row in markets:
+            market_row["injury_uncertainty"] = True
+    data_integrity = _feature_data_integrity(features)
     if _is_pre_game(game):
         _apply_data_integrity(data_integrity, markets, [])
+        _apply_playability_gate(markets)
 
     history = db.get_market_lines_history(str(game["game_id"]))
     consensus = db.get_market_consensus(str(game["game_id"]))
@@ -1222,42 +1332,22 @@ def _frozen_analysis(
         {**record, "team_abbr": game["away_abbr"]}
         for record in (features.get("away") or {}).get("injuries", [])
     ]
-    raw_lines = _raw_lines_from_prediction(stored, lines, odds)
+    raw_lines = raw_market_lines or _raw_lines_from_prediction(stored, lines, odds)
     covers = _covers_stats(db, game, features, history)
-    pred_for_picks = dict(stored)
-    pred_for_picks["spread_line"] = lines.get("spread_home")
-    pred_for_picks["total_line"] = lines.get("total")
-    pred_for_picks["home_tt_line"] = lines.get("home_tt")
-    pred_for_picks["away_tt_line"] = lines.get("away_tt")
-    pred_for_picks["home_abbr"] = game.get("home_abbr")
-    pred_for_picks["away_abbr"] = game.get("away_abbr")
-    pred_for_picks["odds"] = odds
-    # Añadir probabilidades de market_probabilities para _extract_frozen_picks.
-    # OJO: las claves que devuelve market_probabilities NO llevan prefijo "prob_".
-    if probs:
-        pred_for_picks["prob_over"] = probs.get("over")
-        pred_for_picks["prob_under"] = probs.get("under")
-        pred_for_picks["prob_home_spread"] = probs.get("spread_home")
-        pred_for_picks["prob_away_spread"] = probs.get("spread_away")
-        pred_for_picks["prob_home_ml"] = probs.get("ml_home")
-        pred_for_picks["prob_away_ml"] = probs.get("ml_away")
-        pred_for_picks["prob_home_tt_over"] = probs.get("home_tt_over")
-        pred_for_picks["prob_home_tt_under"] = probs.get("home_tt_under")
-        pred_for_picks["prob_away_tt_over"] = probs.get("away_tt_over")
-        pred_for_picks["prob_away_tt_under"] = probs.get("away_tt_under")
-    if pred_for_picks.get("actual_home_score") is None:
-        pred_for_picks["actual_home_score"] = game.get("home_score")
-    if pred_for_picks.get("actual_away_score") is None:
-        pred_for_picks["actual_away_score"] = game.get("away_score")
-    two_picks = _extract_frozen_picks(pred_for_picks, game, weights)
-    if inj_audit["high_injury_uncertainty"]:
+    two_picks = (
+        _primary_market_picks(markets, projection, limit=2) or []
+        if pre_game else _extract_frozen_picks(stored, game, weights)
+    )
+    if inj_audit["high_injury_uncertainty"] or inj_audit["lineup_uncertainty"]:
         for _p in two_picks:
             _p["injury_uncertainty"] = True
-    if _is_pre_game(game):
+    if pre_game:
         _apply_data_integrity(data_integrity, markets, two_picks)
+        _apply_playability_gate(two_picks)
     picks = _clear_picks(game, projection, probs, markets, lines)
-    if _is_pre_game(game):
+    if pre_game:
         _apply_data_integrity(data_integrity, [], picks)
+        _apply_playability_gate(picks)
     return {
         "features": features,
         "projection": projection,
@@ -1274,7 +1364,7 @@ def _frozen_analysis(
         "market_lines": raw_lines,
         "covers": covers,
         "two_picks": two_picks,
-        "data_integrity": data_integrity if _is_pre_game(game) else None,
+        "data_integrity": data_integrity if pre_game else None,
         "stats_available": bool(features.get("home") and features.get("away")),
         "prediction_lines_missing": dict(stored_missing_lines),
         "lines_recomputed_from_market": recomputed_line_markets,

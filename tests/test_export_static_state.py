@@ -125,6 +125,33 @@ def test_export_static_state_read_only_and_rules(tmp_path: Path) -> None:
             assert p["ev_pct"] is None
 
 
+def test_stale_source_marks_static_picks_sin_base(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "nba_slim.db"
+    _create_mini_nba_db(db_path)
+    monkeypatch.setattr(
+        "scripts.export_static_state._source_freshness",
+        lambda _path, _now: {
+            "age_hours": 7.0,
+            "stale_sources": ["odds"],
+            "source_timestamps": {"odds": "2026-12-27T18:00:00Z"},
+        },
+    )
+
+    out_path = export_static_state(
+        root=tmp_path,
+        target_date="2026-12-27",
+        sync_assets=False,
+    )
+    payload = json.loads(out_path.read_text(encoding="utf-8"))
+    game = payload["nba"]["games"][0]
+
+    assert game["data_complete"] is False
+    assert "data_age_over_6h" in game["missing_fields"]
+    assert "stale_source:odds" in game["missing_fields"]
+    assert all(pick["ev_pct"] is None for pick in game["two_picks"])
+    assert all(pick["pick_status"].startswith("Sin base") for pick in game["two_picks"])
+
+
 def test_export_keeps_requested_date_when_it_has_no_games(tmp_path: Path) -> None:
     db_path = tmp_path / "nba_slim.db"
     _create_mini_nba_db(db_path)
